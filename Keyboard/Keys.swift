@@ -29,7 +29,7 @@ func makeGlassView() -> UIVisualEffectView? {
 /// 0 (device screenshot: at 0.35/0.10/0.05 the keycaps
 /// still jumped off a busy background image), and the
 /// solid fallback key colour is applied at 0.25 alpha.
- Clearing the image restores
+/// Clearing the image restores
 /// the defaults through the same apply path.
 enum KeyStyle {
     static var keyColor: UIColor?
