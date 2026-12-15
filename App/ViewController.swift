@@ -90,26 +90,11 @@ private struct HomeView: View {
                     groupTitle("设置")
                     LazyVGrid(columns: gridColumns, spacing: 14) {
                         NavigationLink {
-                            llmPage
+                            modelSettingsPage
                         } label: {
                             card(icon: "sparkles",
-                                 title: "云端大模型",
-                                 subtitle: llmSubtitle)
-                        }
-                        NavigationLink {
-                            localModelPage
-                        } label: {
-                            card(icon: "cpu",
-                                 title: "本地大模型",
-                                 subtitle: localModelSubtitle)
-                        }
-                        NavigationLink {
-                            promptsPage
-                        } label: {
-                            card(icon: "text.bubble",
-                                 title: "云端大模型提示词",
-                                 subtitle: promptsCustomized
-                                     ? "已自定义" : "默认")
+                                 title: "大模型设置",
+                                 subtitle: modelSettingsSubtitle)
                         }
                         NavigationLink {
                             dictionarySettingsPage
@@ -368,6 +353,50 @@ private struct HomeView: View {
             ? "已开启" : "已开启 · \(config.model)"
     }
 
+    private var modelSettingsSubtitle: String {
+        "云端\(config.enabled ? "已开启" : "未开启")"
+            + " · 本地\(localModelSubtitle)"
+    }
+
+    /// 大模型设置：首页一级入口，里面分云端大模型
+    /// 与本地大模型两个入口。
+    private var modelSettingsPage: some View {
+        Form {
+            Section {
+                NavigationLink {
+                    llmPage
+                } label: {
+                    HStack {
+                        Label("云端大模型",
+                              systemImage: "sparkles")
+                        Spacer()
+                        Text(llmSubtitle)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Section {
+                NavigationLink {
+                    localModelPage
+                } label: {
+                    HStack {
+                        Label("本地大模型",
+                              systemImage: "cpu")
+                        Spacer()
+                        Text(localModelSubtitle)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .navigationTitle("大模型设置")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            Settings.refresh()
+            localRerank = Settings.localRerank
+        }
+    }
+
     // MARK: - Sub-pages (existing forms, unchanged logic)
 
     private var testPage: some View {
@@ -470,6 +499,20 @@ private struct HomeView: View {
             } footer: {
                 Text("上屏一个词后，键盘会把光标前最近一小段文字发给云端模型，候选栏出它预测的下个词。只发当前上下文，不发剪贴板。配置保存在本机，键盘通过 App Group 读取。")
             }
+            Section {
+                NavigationLink {
+                    promptsPage
+                } label: {
+                    HStack {
+                        Label("云端大模型提示词",
+                              systemImage: "text.bubble")
+                        Spacer()
+                        Text(promptsCustomized
+                             ? "已自定义" : "默认")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
         }
         .navigationTitle("云端大模型")
         .navigationBarTitleDisplayMode(.inline)
@@ -528,7 +571,7 @@ private struct HomeView: View {
     /// 词库设置：候选在第一位（只剩云端词库候选，
     /// 本地模型重排已挪到本地大模型页）；词库
     /// Section 只留词库内容，大模型相关全部挪到
-    /// 首页一级的本地大模型页。
+    /// 大模型设置里的本地大模型页。
     private var dictionarySettingsPage: some View {
         Form {
             Section {
@@ -622,7 +665,7 @@ private struct HomeView: View {
         }
     }
 
-    /// 本地大模型：从词库设置挪来的一级入口——
+    /// 本地大模型：大模型设置里的入口——
     /// 本地模型重排开关、本地大模型下载、语法模型
     /// 下载。绑定与下载逻辑与挪动前一致。
     private var localModelPage: some View {
