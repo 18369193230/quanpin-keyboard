@@ -32,6 +32,7 @@ private struct HomeView: View {
     @State private var testText = ""
     @State private var promptAlert: String?
     @State private var inputMode = Settings.inputMode
+    @State private var shuangpinScheme = Settings.shuangpinScheme
     @State private var cloudCandidates = Settings.cloudCandidates
     @State private var localRerank = Settings.localRerank
     @State private var fallingLeaves = Settings.fallingLeaves
@@ -43,6 +44,8 @@ private struct HomeView: View {
     @State private var dictionaryStatus: [String: String] = [:]
     @State private var dictionaryBusy = false
     @State private var dictionaryMessage = ""
+    @State private var dictionaryProgress: Double?
+    @State private var dictionaryProgressText = ""
     @State private var modelBusy = false
     @State private var modelMessage = ""
     @State private var gramBusy = false
@@ -69,6 +72,8 @@ private struct HomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
                     header
+                    groupTitle("输入方式")
+                    inputModeBlocks
                     groupTitle("功能")
                     LazyVGrid(columns: gridColumns, spacing: 14) {
                         NavigationLink {
@@ -104,11 +109,18 @@ private struct HomeView: View {
                                      ? "已自定义" : "默认")
                         }
                         NavigationLink {
-                            keyboardSettingsPage
+                            dictionarySettingsPage
                         } label: {
-                            card(icon: "slider.horizontal.3",
-                                 title: "键盘设置",
-                                 subtitle: "词库、云端、落叶")
+                            card(icon: "books.vertical",
+                                 title: "词库设置",
+                                 subtitle: "词库、模型、云端候选")
+                        }
+                        NavigationLink {
+                            personalizationPage
+                        } label: {
+                            card(icon: "paintpalette",
+                                 title: "个性化设置",
+                                 subtitle: "落叶、小猫")
                         }
                         NavigationLink {
                             aboutPage
@@ -128,6 +140,9 @@ private struct HomeView: View {
             .toolbar(.hidden, for: .navigationBar)
             .onChange(of: config.enabled) { _ in save() }
             .onAppear {
+                Settings.refresh()
+                inputMode = Settings.inputMode
+                shuangpinScheme = Settings.shuangpinScheme
                 if config.associationPrompt.isEmpty {
                     config.associationPrompt =
                         LLMClient.defaultAssociationPrompt
@@ -198,6 +213,145 @@ private struct HomeView: View {
                     in: RoundedRectangle(cornerRadius: 20))
     }
 
+    /// Shuangpin schemes, data-driven: adding 微软/小鹤
+    /// later is one entry here plus engine support; the
+    /// picker UI below renders whatever this lists.
+    private struct ShuangpinScheme: Identifiable {
+        let id: String
+        let name: String
+        let subtitle: String
+    }
+
+    private var shuangpinSchemes: [ShuangpinScheme] {
+        [ShuangpinScheme(id: "natural", name: "自然码",
+                         subtitle: "当前唯一支持的双拼方案")]
+    }
+
+    private var currentSchemeName: String {
+        shuangpinSchemes.first { $0.id == shuangpinScheme }?
+            .name ?? "自然码"
+    }
+
+    /// 输入方式 as two big blocks on the home page:
+    /// 拼音 selects in place; 双拼 selects and pushes
+    /// the scheme picker.
+    private var inputModeBlocks: some View {
+        HStack(spacing: 14) {
+            Button {
+                inputMode = "quanpin"
+                Settings.inputMode = "quanpin"
+            } label: {
+                inputModeBlock(
+                    icon: "textformat.abc",
+                    title: "拼音",
+                    subtitle: "全拼 · 简拼 · 混输",
+                    selected: inputMode == "quanpin",
+                    chevron: false)
+            }
+            .buttonStyle(.plain)
+            NavigationLink {
+                shuangpinSchemePage
+            } label: {
+                inputModeBlock(
+                    icon: "keyboard",
+                    title: "双拼",
+                    subtitle: currentSchemeName,
+                    selected: inputMode == "shuangpin",
+                    chevron: true)
+            }
+            .buttonStyle(.plain)
+        }
+    }
+
+    private func inputModeBlock(icon: String, title: String,
+                                subtitle: String,
+                                selected: Bool,
+                                chevron: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Image(systemName: icon)
+                    .font(.system(size: 26, weight: .light))
+                    .foregroundStyle(.primary)
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(.green)
+                }
+            }
+            .frame(height: 32)
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                if chevron {
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Text(subtitle)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, minHeight: 132,
+               alignment: .topLeading)
+        .padding(18)
+        .background(cardBackground,
+                    in: RoundedRectangle(cornerRadius: 20))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20)
+                .stroke(selected ? Color.green : Color.clear,
+                        lineWidth: 2))
+    }
+
+    private var shuangpinSchemePage: some View {
+        Form {
+            Section {
+                ForEach(shuangpinSchemes) { scheme in
+                    Button {
+                        shuangpinScheme = scheme.id
+                        Settings.shuangpinScheme = scheme.id
+                        inputMode = "shuangpin"
+                        Settings.inputMode = "shuangpin"
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading,
+                                   spacing: 2) {
+                                Text(scheme.name)
+                                    .foregroundStyle(.primary)
+                                Text(scheme.subtitle)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            if shuangpinScheme == scheme.id {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(.green)
+                            }
+                        }
+                    }
+                }
+            } header: {
+                Text("双拼方案")
+            } footer: {
+                Text("选方案即切换到双拼输入。更多方案（微软、小鹤等）后续支持。")
+            }
+        }
+        .navigationTitle("双拼方案")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            // Entering the scheme page means 双拼： select
+            // it even if the user only came to look.
+            inputMode = "shuangpin"
+            Settings.inputMode = "shuangpin"
+            Settings.refresh()
+            shuangpinScheme = Settings.shuangpinScheme
+        }
+    }
+
     private var llmSubtitle: String {
         guard config.enabled else { return "未开启" }
         return config.model.isEmpty
@@ -225,7 +379,7 @@ private struct HomeView: View {
                       systemImage: "keyboard")
                 Label("剪贴板、词库导入和大模型联想需要开启「完全访问」",
                       systemImage: "lock.open")
-                Label("安装包不带词库，在「键盘设置」里点「更新词库」",
+                Label("安装包不带词库，在「词库设置」里点「更新词库」",
                       systemImage: "books.vertical")
             }
             .font(.subheadline)
@@ -361,7 +515,7 @@ private struct HomeView: View {
             }
     }
 
-    private var keyboardSettingsPage: some View {
+    private var dictionarySettingsPage: some View {
         Form {
             Section {
                 if SharedContainer.isAvailable {
@@ -384,6 +538,12 @@ private struct HomeView: View {
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
+                    }
+                    if let dictionaryProgress {
+                        ProgressView(value: dictionaryProgress)
+                        Text(dictionaryProgressText)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
                     }
                     if !dictionaryMessage.isEmpty {
                         Text(dictionaryMessage)
@@ -479,19 +639,6 @@ private struct HomeView: View {
                 }
             }
             Section {
-                Picker("输入方式", selection: $inputMode) {
-                    Text("拼音").tag("quanpin")
-                    Text("双拼").tag("shuangpin")
-                }
-                .onChange(of: inputMode) { value in
-                    Settings.inputMode = value
-                }
-            } header: {
-                Text("输入方式")
-            } footer: {
-                Text("拼音是全拼输入（nihao、简拼 nh、混输都可以）；双拼是自然码。切换后键盘下次打开生效，两种方式的学习记录互不影响。")
-            }
-            Section {
                 Toggle("云端词库候选", isOn: $cloudCandidates)
                     .onChange(of: cloudCandidates) { value in
                         Settings.cloudCandidates = value
@@ -505,6 +652,36 @@ private struct HomeView: View {
             } footer: {
                 Text("云端候选只发送当前拼音码；本地重排不发送任何数据。")
             }
+        }
+        .navigationTitle("词库设置")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            Settings.refresh()
+            inputMode = Settings.inputMode
+            cloudCandidates = Settings.cloudCandidates
+            localRerank = Settings.localRerank
+            fallingLeaves = Settings.fallingLeaves
+            leavesStyle = Settings.fallingLeavesStyle
+            catPaw = Settings.catPaw
+            catPawStyle = Settings.catPawStyle
+            refreshClipboardStats()
+        }
+        .alert("清空剪贴板历史？",
+               isPresented: $clipboardClearConfirm) {
+            Button("清空", role: .destructive) {
+                clearClipboard()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("键盘里的全部剪贴板历史都会删掉，常用语不受影响。")
+        }
+    }
+
+    /// 个性化设置：外观类开关（落叶/小猫）从原键盘设置
+    /// 挪来，绑定与 Settings 写入不变；主题/背景图
+    /// 后续加在这里。
+    private var personalizationPage: some View {
+        Form {
             Section {
                 Toggle("落叶效果", isOn: $fallingLeaves)
                     .onChange(of: fallingLeaves) { value in
@@ -545,27 +722,14 @@ private struct HomeView: View {
                 Text("键盘高度和震动强度在键盘齿轮里调。小猫趴在键盘顶边，你按哪个键它就伸爪子拍哪个键。")
             }
         }
-        .navigationTitle("键盘设置")
+        .navigationTitle("个性化设置")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             Settings.refresh()
-            inputMode = Settings.inputMode
-            cloudCandidates = Settings.cloudCandidates
-            localRerank = Settings.localRerank
             fallingLeaves = Settings.fallingLeaves
             leavesStyle = Settings.fallingLeavesStyle
             catPaw = Settings.catPaw
             catPawStyle = Settings.catPawStyle
-            refreshClipboardStats()
-        }
-        .alert("清空剪贴板历史？",
-               isPresented: $clipboardClearConfirm) {
-            Button("清空", role: .destructive) {
-                clearClipboard()
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("键盘里的全部剪贴板历史都会删掉，常用语不受影响。")
         }
     }
 
@@ -713,6 +877,8 @@ private struct HomeView: View {
 
     private func checkDictionaryUpdates() {
         dictionaryBusy = true
+        dictionaryProgress = nil
+        dictionaryProgressText = ""
         dictionaryMessage = "正在获取词库目录…"
         Engine.shared.fetchCatalog { result in
             switch result {
@@ -773,6 +939,8 @@ private struct HomeView: View {
             .filter { !failed.contains($0.id) }
         guard !pending.isEmpty, round < 3 else {
             dictionaryBusy = false
+            dictionaryProgress = nil
+            dictionaryProgressText = ""
             dictionaryMessage = failed.isEmpty
                 ? "词库已是最新，下次打开键盘自动生效"
                 : "有 \(failed.count) 个词库更新失败，稍后再试"
@@ -792,16 +960,36 @@ private struct HomeView: View {
                 step(index + 1, failed)
                 return
             }
-            dictionaryStatus[dictionary.id] = "导入中…"
-            dictionaryMessage = "正在导入\(dictionary.name)…"
-            Engine.shared.importDictionary(dictionary) { result in
+            dictionaryStatus[dictionary.id] = "下载中…"
+            dictionaryMessage = "正在下载\(dictionary.name)…"
+            dictionaryProgress = 0
+            dictionaryProgressText = String(
+                format: "%@ 0%% · 0.0/%.1f MB", dictionary.name,
+                Double(dictionary.bytes) / 1_048_576)
+            Engine.shared.importDictionary(
+                dictionary,
+                progress: { fraction, received, total in
+                    dictionaryProgress = fraction
+                    dictionaryProgressText = String(
+                        format: "%@ %.0f%% · %.1f/%.1f MB",
+                        dictionary.name, fraction * 100,
+                        Double(received) / 1_048_576,
+                        Double(total) / 1_048_576)
+                    dictionaryStatus[dictionary.id] = String(
+                        format: "下载中 %.0f%%", fraction * 100)
+                }
+            ) { result in
                 switch result {
                 case .success:
                     dictionaryStatus[dictionary.id] = "已最新"
+                    dictionaryProgress = nil
+                    dictionaryProgressText = ""
                     step(index + 1, failed)
                 case .failure(let error):
                     dictionaryStatus[dictionary.id] =
                         "失败：\(error.localizedDescription)"
+                    dictionaryProgress = nil
+                    dictionaryProgressText = ""
                     step(index + 1, failed.union([dictionary.id]))
                 }
             }

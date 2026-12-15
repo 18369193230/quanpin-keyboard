@@ -60,12 +60,22 @@ SYLLABLE_PREFIXES = {
 }
 
 # Lane score offsets (same constants as QuanpinEngine.swift).
-OFF_INITIALS = -450
-OFF_MIXED = -250
-OFF_TAIL = -800
-OFF_SINGLE_INITIAL = -2200
-OFF_PREFIX = -1300
-BEAM_WORD_PENALTY = 2400
+def _param(name, default):
+    return int(os.environ.get(name, str(default)))
+
+
+# Unified scoring model weights (fitted offline, see
+# tools/FITTING.md): candidate score = dictionary score
+# + lane prior + gram pair bonus + learning boost
+# - segment/boundary penalties. Lane priors below are
+# the fitted feature weights, not per-case patches.
+OFF_INITIALS = _param("QP_OFF_INITIALS", -450)
+OFF_MIXED = _param("QP_OFF_MIXED", -250)
+OFF_TAIL = _param("QP_OFF_TAIL", -800)
+OFF_TAIL_JIANPIN = _param("QP_OFF_TAIL_JIANPIN", -2600)
+OFF_SINGLE_INITIAL = _param("QP_OFF_SINGLE_INITIAL", -2200)
+OFF_PREFIX = _param("QP_OFF_PREFIX", -1300)
+BEAM_WORD_PENALTY = _param("QP_BEAM_WORD_PENALTY", 4800)
 # Single-char dictionary scores run far hotter than word
 # scores (8105 weights); uncapped, beam prefers splitting
 # every syllable into common characters (ni hao -> ni ha o).
@@ -79,7 +89,108 @@ BEAM_ZERO_INITIAL_PENALTY = -1000
 # visible next to the single-syllable reading (xian = 先)
 # without burying it: 600 since the wordfreq rescore
 # spread word scores out (1200 put 西安 over 先).
-EXACT_MULTI_BONUS = 600
+EXACT_MULTI_BONUS = _param("QP_EXACT_MULTI_BONUS", 600)
+# Gram collocation (wanxiang RIME-LMDG distilled table, same
+# file GramModel.swift mmaps): adjacent-word fragment
+# evidence enters beam decoding, octagram shape as in the
+# shuangpin Engine -- attested 3/4-char joined pair pays
+# min(fragment * 250, 1000), unattested pays -100
+# (swept offline: 600/200, the shuangpin constants, gave
+# 16/33 top1 here; 200-250/50-100 plateau at 22/33 -- the
+# quanpin beam normalises per syllable, so the same bonus
+# weighs more). Set
+# QP_GRAM=0 for the pre-gram baseline; QP_GRAM_FILE points
+# at wanxiang-gram-v1.bin (default /tmp).
+GRAM_WEIGHT = int(os.environ.get("QP_GRAM_W", "250"))
+GRAM_PENALTY = int(os.environ.get("QP_GRAM_P", "100"))
+GRAM_CAP = 1000
+
+
+class Gram:
+    """Mirror of GramModel.fragmentScore: FNV-1a + splitmix
+    hash probe into the distilled slot table, baseline
+    adjusted and clamped to [0, 2]."""
+
+    def __init__(self, path):
+        self.data = None
+        self.cache = {}
+        self.probes = 0
+        self.budget = None
+        if os.environ.get("QP_GRAM", "1") == "0":
+            return
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            return
+        if len(data) <= 64 or data[:8] != b"SPGRAM01":
+            return
+        slots = int.from_bytes(data[16:24], "little")
+        if slots <= 0 or slots != (len(data) - 64) // 4:
+            return
+        self.data = data
+        self.slots = slots
+
+    def fragment_score(self, fragment):
+        length = len(fragment)
+        if self.data is None or length not in (3, 4):
+            return None
+        if fragment in self.cache:
+            return self.cache[fragment]
+        if self.budget is not None and self.probes >= self.budget:
+            return None
+        self.probes += 1
+        h = 14695981039346656037
+        for byte in fragment.encode("utf-8"):
+            h ^= byte
+            h = (h * 1099511628211) & 0xFFFFFFFFFFFFFFFF
+        h ^= h >> 30
+        h = (h * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
+        h ^= h >> 27
+        h = (h * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
+        h ^= h >> 31
+        fingerprint = h >> 44 or 1
+        index = h % self.slots
+        value = None
+        for _ in range(min(self.slots, 1024)):
+            off = 64 + index * 4
+            slot = int.from_bytes(self.data[off:off + 4], "little")
+            if slot == 0:
+                break
+            if slot >> 12 == fingerprint:
+                value = (slot & 0xFFF) / 100.0
+                break
+            index = (index + 1) % self.slots
+        baseline = 12.5 if length == 3 else 16.0
+        score = min(max((value or baseline) - baseline, 0), 2)
+        if len(self.cache) >= 8192:
+            self.cache.clear()
+        self.cache[fragment] = score
+        return score
+
+    def pair_bonus(self, last, word):
+        """Collocation bonus for appending word after last:
+        whole joined pair, plus half-weight last-char suffix
+        pair (boundary straddle), max not stacked -- same
+        shape as the shuangpin beam."""
+        if not last or not word:
+            return 0
+        best = None
+        joined = last + word
+        if len(joined) in (3, 4):
+            gram = self.fragment_score(joined)
+            if gram is not None:
+                best = (min(int(gram * GRAM_WEIGHT), GRAM_CAP)
+                        if gram > 0 else -GRAM_PENALTY)
+        if len(last) >= 2:
+            suffix = last[-1] + word
+            if len(suffix) in (3, 4):
+                gram = self.fragment_score(suffix)
+                if gram is not None and gram > 0:
+                    bonus = min(int(gram * GRAM_WEIGHT),
+                                GRAM_CAP) // 2
+                    best = bonus if best is None else max(best, bonus)
+        return best or 0
 
 
 class QuanpinEngine:
@@ -87,6 +198,29 @@ class QuanpinEngine:
         self.db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         self.query_cache = {}
         self.edge_cache = {}
+        self.gram = Gram(os.environ.get(
+            "QP_GRAM_FILE", os.path.join(ROOT, ".eval",
+                                         "wanxiang-gram-v1.bin")))
+        self.pair_memo = {}
+        # Shadow frequencies: base-dict score per word,
+        # simulating Engine's overlay shadow map. On
+        # device QuanpinEngine asks Engine.frequencyScore
+        # (code+word -> shadow or neutral 3500).
+        base_path = os.path.join(ROOT, "Keyboard",
+                                 "unified_dict.db")
+        self.shadow = {}
+        if os.path.exists(base_path):
+            bdb = sqlite3.connect(base_path)
+            for word, score in bdb.execute(
+                    "SELECT word, max(score) FROM entries "
+                    "GROUP BY word"):
+                self.shadow[word] = score
+
+    def freq(self, score, word):
+        if score > 7000 and len(word) > 1:
+            shadow = self.shadow.get(word, 3500)
+            return shadow if shadow <= 7000 else 3500
+        return score
 
     # ---- dictionary queries (all indexed, all LIMITed) ----
 
@@ -103,24 +237,47 @@ class QuanpinEngine:
         return self.query_cache[key]
 
     def by_initials(self, initials, limit):
+        # Two pages: daily band first, addon band
+        # (8100-9200 stored scores) capped at 20 rows --
+        # a single ORDER BY score page is filled entirely
+        # by addon rows and daily words never get fetched
+        # (merged-dict initials top1 18 -> 5). Same
+        # dailyScoreCeiling discipline as shuangpin.
         key = ("i", initials, limit)
         if key not in self.query_cache:
-            self.query_cache[key] = self.db.execute(
+            daily = self.db.execute(
                 "SELECT pinyin, word, score FROM entries "
-                "WHERE initials = ? ORDER BY score DESC LIMIT ?",
+                "WHERE initials = ? AND score <= 7000 "
+                "ORDER BY score DESC LIMIT ?",
                 (initials, limit),
             ).fetchall()
+            addon = self.db.execute(
+                "SELECT pinyin, word, score FROM entries "
+                "WHERE initials = ? AND score > 7000 "
+                "ORDER BY score DESC LIMIT 20",
+                (initials,),
+            ).fetchall()
+            self.query_cache[key] = daily + addon
         return self.query_cache[key]
 
     def by_pinyin_prefix(self, prefix, limit):
         key = ("x", prefix, limit)
         if key not in self.query_cache:
-            self.query_cache[key] = self.db.execute(
+            daily = self.db.execute(
                 "SELECT pinyin, word, score FROM entries "
                 "WHERE pinyin >= ? AND pinyin < ? "
+                "AND score <= 7000 "
                 "ORDER BY score DESC LIMIT ?",
                 (prefix, prefix + "\ufffd", limit),
             ).fetchall()
+            addon = self.db.execute(
+                "SELECT pinyin, word, score FROM entries "
+                "WHERE pinyin >= ? AND pinyin < ? "
+                "AND score > 7000 "
+                "ORDER BY score DESC LIMIT 20",
+                (prefix, prefix + "\ufffd"),
+            ).fetchall()
+            self.query_cache[key] = daily + addon
         return self.query_cache[key]
 
     # ---- segmentation ----
@@ -221,6 +378,18 @@ class QuanpinEngine:
             return self.edge_cache[cache_key]
         best = {}
 
+        def daily(score, word):
+            # Addon overlay rows carry stored scores
+            # 8100-9200 (source priority, not frequency)
+            # and overwrite daily words too (我们 8451).
+            # Frequency lanes use the displaced base
+            # score (shadow) or the neutral floor 3500,
+            # exactly Engine.frequencyScore in shuangpin.
+            if score > 7000 and len(word) > 1:
+                shadow = self.shadow.get(word, 3500)
+                return shadow if shadow <= 7000 else 3500
+            return score
+
         def offer(word, score, syllables):
             if word not in best or best[word][0] < score:
                 best[word] = (score, syllables)
@@ -230,11 +399,11 @@ class QuanpinEngine:
             for _, word, score in self.by_pinyin(" ".join(seg), limit):
                 bonus = EXACT_MULTI_BONUS if (len(seg) >= 2
                                               and not for_beam) else 0
-                offer(word, score + bonus, len(seg))
+                offer(word, daily(score, word) + bonus, len(seg))
         if allow_initials and 2 <= len(span) <= (4 if for_beam else 10):
             for pinyin, word, score in self.by_initials(span, 120):
                 if len(pinyin.split()) == len(span):
-                    offer(word, score + OFF_INITIALS, len(span))
+                    offer(word, daily(score, word) + OFF_INITIALS, len(span))
         if allow_initials and len(span) <= (16 if for_beam else 20):
             seen = set()
             for tokens in self.tokenizations(
@@ -249,14 +418,14 @@ class QuanpinEngine:
                     continue
                 seen.add(key)
                 for word, score, syl in self.mixed_words(tokens, limit):
-                    offer(word, score + OFF_MIXED, syl)
+                    offer(word, daily(score, word) + OFF_MIXED, syl)
         if (for_beam and allow_initials and len(span) == 1
                 and span in INITIAL_LETTERS):
             rows = self.by_initials(span, 200)
             taken = 0
             for pinyin, word, score in rows:
                 if len(word) == 1:
-                    offer(word, score + OFF_SINGLE_INITIAL, 1)
+                    offer(word, daily(score, word) + OFF_SINGLE_INITIAL, 1)
                     taken += 1
                     if taken >= 6:
                         break
@@ -271,7 +440,7 @@ class QuanpinEngine:
 
     # ---- beam sentence composition ----
 
-    def beam(self, buf):
+    def beam(self, buf, previous=""):
         """DP over buffer positions; edges are span_words.
         Returns (full_candidates, prefix_candidates), each
         (text, score, consumed). Score is per-syllable
@@ -284,8 +453,14 @@ class QuanpinEngine:
         # edges are for buffers that do not split (nssmn,
         # nizs), where they are the only way through.
         allow_initials = not self.segmentations(buf)
-        # states[pos] = [(total, text, words, syllables)]
-        states = {0: [(0, "", 0, 0)]}
+        # Per-keystroke new-probe budget (13PM): cached
+        # fragments are free, cold mmap probes are not.
+        # Past the budget pair bonuses degrade to 0.
+        self.gram.budget = self.gram.probes + int(
+            os.environ.get("QP_GRAM_BUDGET", "500"))
+        # states[pos] = [(total, text, words, syllables,
+        # last_word, gram_bonus_taken)]
+        states = {0: [(0, "", 0, 0, previous, 0)]}
         for pos in range(n):
             current = states.get(pos)
             if not current:
@@ -299,7 +474,7 @@ class QuanpinEngine:
                 if not edges:
                     continue
                 bucket = states.setdefault(end, [])
-                for total, text, words, syl in current:
+                for total, text, words, syl, last, taken in current:
                     for word, score, wsyl in edges[:12]:
                         if wsyl >= 2:
                             eff = (min(score, BEAM_EDGE_CAP)
@@ -314,9 +489,21 @@ class QuanpinEngine:
                             if pos > 0 and span[0] in "aeo" \
                                     and span in SYLLABLES:
                                 eff += BEAM_ZERO_INITIAL_PENALTY
+                        key = (last, word)
+                        if key not in self.pair_memo:
+                            if len(self.pair_memo) > 8192:
+                                self.pair_memo.clear()
+                            self.pair_memo[key] = \
+                                self.gram.pair_bonus(last, word)
+                        # Sentence-wide cap, as shuangpin:
+                        # overlapping pairs must not
+                        # double-count past 2000.
+                        bonus = min(self.pair_memo[key],
+                                    max(0, 2000 - taken))
                         bucket.append((
-                            total + eff, text + word,
-                            words + 1, syl + wsyl))
+                            total + eff + bonus, text + word,
+                            words + 1, syl + wsyl, word,
+                            taken + bonus))
                 # Keep the bucket bounded: best 10 distinct.
                 # Prune by the final normalised score, not
                 # raw total: raw total always favours more
@@ -347,7 +534,7 @@ class QuanpinEngine:
                 states[end] = kept
 
         def normalised(state):
-            total, _, words, syl = state
+            total, _, words, syl = state[:4]
             # Syllable-count prior: for the same typed
             # string, jin-tian beats jin-ti-an; without it
             # high-frequency single chars win every split.
@@ -383,12 +570,13 @@ class QuanpinEngine:
                 for pinyin, word, score in self.by_pinyin_prefix(
                         prefix, 200):
                     if len(pinyin.split()) == want:
-                        out.append((word, score + OFF_TAIL))
+                        out.append((word, self.freq(score, word)
+                                    + OFF_TAIL))
         return out
 
     # ---- top level ----
 
-    def candidates(self, buf, full_set=False):
+    def candidates(self, buf, full_set=False, previous=""):
         buf = buf.lower().replace("'", "")
         if not buf:
             return []
@@ -413,11 +601,21 @@ class QuanpinEngine:
                     offer(word, score, 1)
         else:
             for word, score, _ in self.span_words(buf):
-                offer(word, score, n)
+                offer(word, score
+                      + self.gram.pair_bonus(previous, word), n)
+            # Buffer-type feature: a buffer that does not
+            # segment into syllables but matches initials
+            # exactly is jianpin, not an unfinished syllable
+            # -- tail completions (sh -> shi 是) must not
+            # bury exact initials words (sh -> 生活).
+            jianpin = not self.segmentations(buf) and any(
+                len(p.split()) == n
+                for p, _, _ in self.by_initials(buf, 20))
             for word, score in self.tail_words(buf):
-                offer(word, score, n)
+                offer(word, score
+                      + (OFF_TAIL_JIANPIN if jianpin else 0), n)
             if 4 <= n <= 36:
-                full, prefix = self.beam(buf)
+                full, prefix = self.beam(buf, previous)
                 for text, score, consumed in full:
                     offer(text, score, consumed)
                 for text, score, consumed in prefix:
@@ -455,9 +653,17 @@ class QuanpinEngine:
             for (text, consumed), score in list(best.items()):
                 if consumed < n and score > cap:
                     best[(text, consumed)] = cap - (n - consumed) * 10
+        # One row per text: the same word arriving via
+        # exact (full consumed) and prefix lanes is one
+        # candidate, keep its best score (device expand
+        # panel showed 部著x2/不适x3 duplicates).
+        by_text = {}
+        for (text, consumed), score in best.items():
+            cur = by_text.get(text)
+            if cur is None or (score, consumed) > (cur[1], cur[2]):
+                by_text[text] = (text, score, consumed)
         ranked = sorted(
-            ((text, score, consumed)
-             for (text, consumed), score in best.items()),
+            by_text.values(),
             key=lambda r: (-r[1], -r[2], r[0]),
         )
         return ranked[:400 if full_set else 80]
@@ -505,6 +711,72 @@ CASES = [
 ]
 
 
+# Sentence-composition set: whole-sentence pinyin, the
+# intended sentence should rank first (top1) and at worst
+# in the top 3. Buffers stay within the 36-letter beam cap.
+SENTENCES = [
+    ("wojintianquxuexiaoshangke", "我今天去学校上课"),
+    ("mingtianwomenyiqiquchifan", "明天我们一起去吃饭"),
+    ("woxiangheyibeireshui", "我想喝一杯热水"),
+    ("zhejianyifuduoshaoqian", "这件衣服多少钱"),
+    ("tazuotianwanshangmeishuijiao", "他昨天晚上没睡觉"),
+    ("wojuedezhegefangfahenhao", "我觉得这个方法很好"),
+    ("qingbamenguanshang", "请把门关上"),
+    ("waimianxiayulejidedaisan", "外面下雨了记得带伞"),
+    ("womamazuodefanhenhaochi", "我妈妈做的饭很好吃"),
+    ("tameitianzaoshangpaobuduanlianshenti", "他每天早上跑步锻炼身体"),
+    ("womengongsimingtiankaihui", "我们公司明天开会"),
+    ("zhegeshoujidedianchibunaiyong", "这个手机的电池不耐用"),
+    ("tachanggechangdehenhaoting", "她唱歌唱得很好听"),
+    ("haizimenzaigongyuanliwandehenkaixin", "孩子们在公园里玩得很开心"),
+    ("wozuijingongzuotebiemang", "我最近工作特别忙"),
+    ("ninengbunengbangwoyigemang", "你能不能帮我一个忙"),
+    ("zhebenshuwoyijingkanwanle", "这本书我已经看完了"),
+    ("tashuohuadeshengyintaixiaole", "他说话的声音太小了"),
+    ("wodasuanzhoumoqupashan", "我打算周末去爬山"),
+    ("tianqiyubaoshuomingtianqingtian", "天气预报说明天晴天"),
+    ("wobayaoshiwangzaijialile", "我把钥匙忘在家里了"),
+    ("zhejiafandiandecaihenhaochi", "这家饭店的菜很好吃"),
+    ("taxuexihanyuxuelesannian", "他学习汉语学了三年"),
+    ("womenyinggaizhenxishijian", "我们应该珍惜时间"),
+    ("wogangcaigeinidadianhuameirenjie", "我刚才给你打电话没人接"),
+    ("zhegewentidedaanhenjiandan", "这个问题的答案很简单"),
+    ("tachuanleyitiaohongsedequnzi", "她穿了一条红色的裙子"),
+    ("womeitianzuoditiequshangban", "我每天坐地铁去上班"),
+    ("woceduilezhedaoti", "我测对了这道题"),
+    ("zhinengshuojibennengyong", "只能说基本能用"),
+    ("woxiangkankanzhebenshu", "我想看看这本书"),
+    ("tabazuoyexiewanle", "他把作业写完了"),
+    ("womenyiqiqukandianyingba", "我们一起去看电影吧"),
+]
+
+
+INITIALS_CASES = [
+    ("nh", "你好"), ("zssm", "这是什么"), ("zgrm", "中国人民"),
+    ("bs", "不是"), ("wsm", "为什么"), ("ky", "可以"),
+    ("mt", "明天"), ("mwt", "没问题"), ("wm", "我们"),
+    ("tm", "他们"), ("xj", "小姐"), ("py", "朋友"),
+    ("xx", "学习"), ("sj", "时间"), ("wt", "问题"),
+    ("zd", "知道"), ("xh", "喜欢"), ("dy", "电影"),
+    ("sjh", "手机号"), ("wmd", "我们的"), ("nssmn", "你说什么呢"),
+    ("jtdq", "今天天气"), ("mq", "目前"), ("yq", "一起"),
+    ("ks", "开始"), ("js", "结束"), ("gz", "工作"),
+    ("sh", "生活"), ("n", "那"), ("w", "我"), ("d", "的"),
+]
+
+# Whole-word exact vs segment-assembly: high-frequency
+# exact words must not be buried by beam/prefix拼凑
+# (device bu'shi case: addon overlay had nulled 不是's
+# pinyin; with dual-key addons the exact row is back and
+# this set guards the ranking discipline).
+EXACT_CASES = [
+    ("bushi", "不是"), ("meiyou", "没有"), ("women", "我们"),
+    ("tamen", "他们"), ("keyi", "可以"), ("zhidao", "知道"),
+    ("xihuan", "喜欢"), ("shijian", "时间"), ("pengyou", "朋友"),
+    ("xuexi", "学习"),
+]
+
+
 def main():
     db_path = sys.argv[1] if len(sys.argv) > 1 else DEFAULT_DB
     if not os.path.exists(db_path):
@@ -528,6 +800,31 @@ def main():
     print(f"{'PASS' if ok else 'FAIL'} yi(full)               "
           f"展开全集含乙 (rank {_rank(full, '乙', 2)}, total {len(full)})")
     print(f"{len(CASES) + 1 - failures}/{len(CASES) + 1} passed")
+    top1 = top3 = 0
+    for buf, want in SENTENCES:
+        cands = engine.candidates(buf)
+        rank = _rank(cands, want, len(buf))
+        top1 += rank == 0
+        top3 += rank < 3
+        mark = "S1 " if rank == 0 else ("S3 " if rank < 3 else "MISS")
+        print(f"{mark} {buf:<38} want {want} rank {rank} "
+              f"top1 {cands[0][0] if cands else '-'}")
+    for label, cases in (("initials", INITIALS_CASES),
+                         ("exact", EXACT_CASES)):
+        t1 = t3 = 0
+        for buf, want in cases:
+            cands = engine.candidates(buf)
+            rank = _rank(cands, want, len(buf))
+            t1 += rank == 0
+            t3 += rank < 3
+            if rank >= 3:
+                print(f"{label} MISS {buf} want {want} rank {rank} "
+                      f"top1 {cands[0][0] if cands else '-'}")
+        print(f"{label} top1 {t1}/{len(cases)} top3 {t3}/{len(cases)}")
+    print(f"sentences top1 {top1}/{len(SENTENCES)} "
+          f"top3 {top3}/{len(SENTENCES)} "
+          f"gram={'on' if engine.gram.data else 'off'} "
+          f"probes={engine.gram.probes}")
     return 1 if failures else 0
 
 

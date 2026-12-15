@@ -200,11 +200,11 @@ final class KeyboardViewController: UIInputViewController {
     }
     private var letterKeyButtons: [KeyButton] = []
 
-    /// Candidate generation routed by input mode. Cloud
-    /// candidates, local-model rerank, associations and
-    /// gram are keyed on shuangpin codes and are not wired
-    /// into quanpin yet (later step); their entry points
-    /// early-return in quanpin mode instead of mixing.
+    /// Candidate generation routed by input mode. Gram
+    /// collocation is wired into both engines (it scores
+    /// hanzi, not codes); cloud candidates, local-model
+    /// rerank and associations are still shuangpin-only
+    /// and early-return in quanpin mode.
     private func engineCandidates(
         for buffer: String, previousWord: String
     ) -> [Candidate] {

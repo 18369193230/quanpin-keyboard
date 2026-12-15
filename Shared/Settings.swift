@@ -93,7 +93,7 @@ enum Settings {
     /// user_last_learned are learning-directory files now
     /// and no longer live in the suite at all.
     private static let cachedKeys = [
-        "input_mode",
+        "input_mode", "shuangpin_scheme",
         "cloud_candidates", "local_rerank",
         "falling_leaves", "falling_leaves_style",
         "cat_paw", "cat_paw_style",
@@ -139,6 +139,15 @@ enum Settings {
             write(newValue == "quanpin" ? "quanpin" : "shuangpin",
                   "input_mode")
         }
+    }
+
+    /// Shuangpin scheme id ("natural" = 自然码， the only
+    /// scheme today). Stored and cached now so the host
+    /// app's scheme picker has somewhere to write; the
+    /// engine consumes it when more schemes land.
+    static var shuangpinScheme: String {
+        get { cached("shuangpin_scheme") as? String ?? "natural" }
+        set { write(newValue, "shuangpin_scheme") }
     }
 
     // Default on: only an explicit off disables.

@@ -81,6 +81,14 @@ private struct PatchPayload: Codable {
     let to: String
     let upserts: [[String]]   // [code, word, score]
     let deletes: [[String]]   // [code, word]
+    /// Dual-key rows for quanpin: [code, word, pinyin,
+    /// initials] for upserts whose pinyin is known.
+    /// Optional and additive: older builds decode the
+    /// payload ignoring this field and merge the
+    /// three-column rows exactly as before (their
+    /// quanpin simply does not see addon words), so a
+    /// dual-key pack never breaks an old install.
+    var dual: [[String]]? = nil
 }
 
 /// Local record of one addon pack merged into a base DB: the addon
@@ -104,8 +112,8 @@ private struct AddonState: Codable {
     /// Base dictionary the rows/shadows were merged into.
     var baseID: String
     var baseVersion: String
-    var rows: [[String]]    // [code, word, score] addon overlay
-    var shadow: [[String]]  // [code, word, score] displaced base rows
+    var rows: [[String]]    // [code, word, score] or 5-col dual rows
+    var shadow: [[String]]  // displaced base rows, same shape
 }
 
 private struct DictionaryCatalog: Codable {
@@ -854,6 +862,18 @@ final class Engine {
                   versions?[dictionary.id + "@base"]
                     == baseID + "|" + baseVersion
             else { return nil }
+            // Dual-key repair: an old build that downloaded
+            // a dual pack merged only the three-column
+            // upserts (pinyin/initials NULL) and recorded
+            // the new version. Its addon state has no
+            // five-column rows; treat it as not imported
+            // so this build re-downloads and re-merges
+            // with pinyin instead of claiming 已最新.
+            if version == dictionary.version,
+               let state = loadAddonState(id: dictionary.id),
+               !state.rows.contains(where: { $0.count == 5 }) {
+                return nil
+            }
             return version
         }
         return importedVersion(id: dictionary.id)
@@ -903,15 +923,45 @@ final class Engine {
         code + "\u{1}" + word
     }
 
-    /// [code, word, score] rows keyed by code+word; nil if any row
-    /// is malformed, so a bad payload fails instead of half-applying.
+    /// Rows keyed by code+word; nil if any row is
+    /// malformed, so a bad payload fails instead of
+    /// half-applying. Rows are [code, word, score] or
+    /// dual-key [code, word, score, pinyin, initials];
+    /// when both shapes carry the same key the dual row
+    /// wins (it is strictly more information).
     private static func rowDict(_ rows: [[String]]) -> [String: [String]]? {
         var dict: [String: [String]] = [:]
         for row in rows {
-            guard row.count == 3, Int32(row[2]) != nil else { return nil }
-            dict[rowKey(row[0], row[1])] = row
+            guard row.count == 3 || row.count == 5,
+                  Int32(row[2]) != nil else { return nil }
+            let key = rowKey(row[0], row[1])
+            if let existing = dict[key], existing.count == 5,
+               row.count == 3 {
+                continue
+            }
+            dict[key] = row
         }
         return dict
+    }
+
+    /// Merge a payload's dual rows into its upserts:
+    /// three-column rows with a dual entry become
+    /// five-column rows the merge writes with pinyin.
+    private static func dualRows(
+        _ payload: PatchPayload
+    ) -> [String: [String]]? {
+        guard var rows = rowDict(payload.upserts) else {
+            return nil
+        }
+        for dual in payload.dual ?? [] {
+            guard dual.count == 4 else { return nil }
+            let key = rowKey(dual[0], dual[1])
+            if let row = rows[key] {
+                rows[key] = [row[0], row[1], row[2],
+                             dual[2], dual[3]]
+            }
+        }
+        return rows
     }
 
     /// Current rows for `keys` in a DB file (missing key = no row).
@@ -924,9 +974,23 @@ final class Engine {
               let handle else { return nil }
         defer { sqlite3_close(handle) }
         var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(handle,
-              "SELECT score FROM entries WHERE code=? AND word=?",
-              -1, &stmt, nil) == SQLITE_OK, let stmt else { return nil }
+        // Unified DBs carry pinyin/initials; shadow rows
+        // must capture them or restoring a shadow would
+        // null the quanpin keys again. Old three-column
+        // DBs fall back to the score-only query.
+        var dual = true
+        if sqlite3_prepare_v2(handle,
+              "SELECT score, pinyin, initials FROM entries "
+              + "WHERE code=? AND word=?",
+              -1, &stmt, nil) != SQLITE_OK {
+            dual = false
+            guard sqlite3_prepare_v2(handle,
+                  "SELECT score FROM entries "
+                  + "WHERE code=? AND word=?",
+                  -1, &stmt, nil) == SQLITE_OK, let stmt
+            else { return nil }
+        }
+        guard let stmt else { return nil }
         defer { sqlite3_finalize(stmt) }
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         var found: [String: [String]] = [:]
@@ -937,8 +1001,15 @@ final class Engine {
             sqlite3_bind_text(stmt, 1, String(parts[0]), -1, transient)
             sqlite3_bind_text(stmt, 2, String(parts[1]), -1, transient)
             if sqlite3_step(stmt) == SQLITE_ROW {
-                found[key] = [String(parts[0]), String(parts[1]),
-                              String(sqlite3_column_int(stmt, 0))]
+                var row = [String(parts[0]), String(parts[1]),
+                           String(sqlite3_column_int(stmt, 0))]
+                if dual,
+                   let pinyin = sqlite3_column_text(stmt, 1),
+                   let initials = sqlite3_column_text(stmt, 2) {
+                    row.append(String(cString: pinyin))
+                    row.append(String(cString: initials))
+                }
+                found[key] = row
             }
         }
         return found
@@ -983,7 +1054,19 @@ final class Engine {
         if rows.isEmpty { return .present }
         guard let found = Self.rows(in: dbURL, keys: Array(rows.keys))
         else { return nil }
-        let matches = rows.filter { found[$0.key] == $0.value }.count
+        // Compare code/word/score, plus pinyin when the
+        // state row carries it: a legacy three-column
+        // state over a dual-key DB is still "present".
+        let matches = rows.filter { entry in
+            guard let row = found[entry.key],
+                  row.count >= 3, entry.value.count >= 3,
+                  Array(row.prefix(3))
+                      == Array(entry.value.prefix(3))
+            else { return false }
+            return entry.value.count < 5
+                || (row.count == 5
+                    && row[3] == entry.value[3])
+        }.count
         if matches == rows.count { return .present }
         return matches == 0 ? .absent : .partial
     }
@@ -1327,6 +1410,13 @@ final class Engine {
     /// frequency: use the displaced base row's score, or the neutral
     /// floor when the addon word is new. Exact full-code does not
     /// call this.
+    /// Quanpin frequency lane shares the overlay shadow
+    /// discipline (see frequencyScore).
+    func quanpinFrequencyScore(_ code: String, _ word: String,
+                               _ stored: Int) -> Int {
+        frequencyScore(code, word, stored)
+    }
+
     private func frequencyScore(_ code: String, _ word: String, _ stored: Int) -> Int {
         let hash = rowHash(code, word)
         guard overlay.contains(hash) else {
@@ -1401,6 +1491,124 @@ final class Engine {
         }
     }
 
+    /// Download progress: fraction in [0,1], bytes
+    /// received, total bytes (manifest-declared when the
+    /// server does not send a length). Fires on the main
+    /// queue, throttled by the delegate to whole-percent
+    /// changes so SwiftUI state does not churn per chunk.
+    typealias DictionaryProgress =
+        (_ fraction: Double, _ received: Int64,
+         _ total: Int64) -> Void
+
+    /// Delegate-based download with real progress (the
+    /// closure-based downloadTask/dataTask report none).
+    /// One instance per download; the session retains the
+    /// delegate until finish, and finish invalidates it.
+    private final class ProgressDownloader: NSObject,
+        URLSessionDownloadDelegate {
+        private let expectedBytes: Int64
+        private let progress: DictionaryProgress?
+        private let completion: (Result<URL, Error>) -> Void
+        private var session: URLSession?
+        private var lastPercent = -1
+        private var finished = false
+        private let lock = NSLock()
+
+        init(expectedBytes: Int64,
+             progress: DictionaryProgress?,
+             completion: @escaping (Result<URL, Error>) -> Void) {
+            self.expectedBytes = expectedBytes
+            self.progress = progress
+            self.completion = completion
+        }
+
+        func start(request: URLRequest) {
+            let config = URLSessionConfiguration.default
+            config.timeoutIntervalForRequest =
+                request.timeoutInterval
+            config.timeoutIntervalForResource =
+                max(request.timeoutInterval, 300)
+            let session = URLSession(
+                configuration: config, delegate: self,
+                delegateQueue: nil)
+            self.session = session
+            session.downloadTask(with: request).resume()
+        }
+
+        private func finish(_ result: Result<URL, Error>) {
+            lock.lock()
+            let already = finished
+            finished = true
+            lock.unlock()
+            guard !already else { return }
+            session?.invalidateAndCancel()
+            session = nil
+            completion(result)
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            downloadTask: URLSessionDownloadTask,
+            didWriteData bytesWritten: Int64,
+            totalBytesWritten: Int64,
+            totalBytesExpectedToWrite: Int64
+        ) {
+            let total = totalBytesExpectedToWrite > 0
+                ? totalBytesExpectedToWrite : expectedBytes
+            guard total > 0, let progress else { return }
+            let fraction = min(
+                1, Double(totalBytesWritten) / Double(total))
+            let percent = Int(fraction * 100)
+            guard percent != lastPercent else { return }
+            lastPercent = percent
+            let received = totalBytesWritten
+            DispatchQueue.main.async {
+                progress(fraction, received, total)
+            }
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            downloadTask: URLSessionDownloadTask,
+            didFinishDownloadingTo location: URL
+        ) {
+            // The temp file dies when this returns; move it
+            // to a stable temp path the caller owns.
+            let target = FileManager.default
+                .temporaryDirectory
+                .appendingPathComponent(
+                    "dict-download-\(UUID().uuidString)")
+            do {
+                try FileManager.default.moveItem(
+                    at: location, to: target)
+                finish(.success(target))
+            } catch {
+                finish(.failure(error))
+            }
+        }
+
+        func urlSession(
+            _ session: URLSession, task: URLSessionTask,
+            didCompleteWithError error: Error?
+        ) {
+            if let error { finish(.failure(error)) }
+        }
+    }
+
+    /// Download to a temp file with progress; caller
+    /// deletes the file. Completion on a background queue
+    /// (callers already hop to main for UI).
+    private func downloadWithProgress(
+        request: URLRequest, expectedBytes: Int64,
+        progress: DictionaryProgress?,
+        completion: @escaping (Result<URL, Error>) -> Void
+    ) {
+        ProgressDownloader(expectedBytes: expectedBytes,
+                           progress: progress,
+                           completion: completion)
+            .start(request: request)
+    }
+
     func fetchCatalog(completion: @escaping (Result<[CloudDictionary], Error>) -> Void) {
         var request = URLRequest(url: Self.catalogURL)
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -1427,6 +1635,7 @@ final class Engine {
     private var importInProgress = false
 
     func importDictionary(_ dictionary: CloudDictionary,
+                          progress: DictionaryProgress? = nil,
                           completion: @escaping (Result<Void, Error>) -> Void) {
         // One import at a time: concurrent imports replace the same DB
         // file and close each other's handles.
@@ -1449,7 +1658,8 @@ final class Engine {
             completion(result)
         }
         if dictionary.isAddon {
-            importAddon(dictionary, completion: completion)
+            importAddon(dictionary, progress: progress,
+                        completion: completion)
             return
         }
         if importedVersion(id: dictionary.id) == dictionary.version,
@@ -1468,7 +1678,8 @@ final class Engine {
            Self.isValidDictionary(at: dictionaryURL(id: dictionary.id)),
            let chain = patchChain(for: dictionary, from: local) {
             applyPatches(chain, dictionary: dictionary,
-                         localVersion: local) { [weak self] result in
+                         localVersion: local,
+                         progress: progress) { [weak self] result in
                 // A patch that fails verification (bad sha/payload)
                 // must not wedge updates forever: fall back to the
                 // full package once. Network errors just report, a
@@ -1477,15 +1688,17 @@ final class Engine {
                    let engineError = error as? EngineError,
                    engineError == .badDictionary
                        || engineError == .badCatalog {
-                    self?.downloadFullDictionary(dictionary,
-                                                 completion: completion)
+                    self?.downloadFullDictionary(
+                        dictionary, progress: progress,
+                        completion: completion)
                 } else {
                     completion(result)
                 }
             }
             return
         }
-        downloadFullDictionary(dictionary, completion: completion)
+        downloadFullDictionary(dictionary, progress: progress,
+                               completion: completion)
     }
 
     /// Full base package: first install, corrupt local file, or no
@@ -1496,6 +1709,7 @@ final class Engine {
     /// left pending instead of blocking the base update.
     private func downloadFullDictionary(
         _ dictionary: CloudDictionary,
+        progress: DictionaryProgress? = nil,
         completion: @escaping (Result<Void, Error>) -> Void) {
         guard let url = URL(string: dictionary.url) else {
             completion(.failure(EngineError.badCatalog))
@@ -1504,16 +1718,25 @@ final class Engine {
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 120
-        URLSession.shared.downloadTask(with: request) { [weak self] tempURL, _, error in
+        downloadWithProgress(
+            request: request,
+            expectedBytes: Int64(dictionary.bytes),
+            progress: progress
+        ) { [weak self] result in
             guard let self else { return }
             let finish: (Result<Void, Error>) -> Void = { result in
                 DispatchQueue.main.async { completion(result) }
             }
-            if let error {
+            let tempURL: URL
+            switch result {
+            case .failure(let error):
                 finish(.failure(error))
                 return
+            case .success(let url):
+                tempURL = url
             }
-            guard let tempURL,
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            guard
                   Self.sha256(of: tempURL) == dictionary.sha256.lowercased(),
                   Self.isValidDictionary(at: tempURL)
             else {
@@ -1596,7 +1819,7 @@ final class Engine {
                     newStates.forEach { self?.saveAddonState($0) }
                 },
                 completion: completion)
-        }.resume()
+        }
     }
 
     /// Addon update, cheapest first:
@@ -1611,6 +1834,7 @@ final class Engine {
     ///    dict_versions) download the full addon package, which
     ///    also rebuilds the overlay state.
     private func importAddon(_ dictionary: CloudDictionary,
+                             progress: DictionaryProgress? = nil,
                              completion: @escaping (Result<Void, Error>) -> Void) {
         let finish: (Result<Void, Error>) -> Void = { result in
             DispatchQueue.main.async { completion(result) }
@@ -1647,7 +1871,7 @@ final class Engine {
                 mergeAddonLocally(
                     state: state, dictionary: dictionary,
                     baseID: baseID, baseVersion: baseVersion,
-                    chain: chain
+                    chain: chain, progress: progress
                 ) { [weak self] result in
                     if case .failure(let error) = result,
                        let engineError = error as? EngineError,
@@ -1656,6 +1880,7 @@ final class Engine {
                         self?.downloadFullAddon(
                             dictionary, baseID: baseID,
                             baseVersion: baseVersion,
+                            progress: progress,
                             completion: completion)
                     } else {
                         completion(result)
@@ -1674,7 +1899,9 @@ final class Engine {
             }
         }
         downloadFullAddon(dictionary, baseID: baseID,
-                          baseVersion: baseVersion, completion: completion)
+                          baseVersion: baseVersion,
+                          progress: progress,
+                          completion: completion)
     }
 
     /// Apply a saved overlay (and optionally an addon patch chain)
@@ -1683,6 +1910,7 @@ final class Engine {
         state: AddonState, dictionary: CloudDictionary,
         baseID: String, baseVersion: String,
         chain: [DictionaryPatch],
+        progress: DictionaryProgress? = nil,
         completion: @escaping (Result<Void, Error>) -> Void) {
         let finish: (Result<Void, Error>) -> Void = { result in
             DispatchQueue.main.async { completion(result) }
@@ -1767,12 +1995,21 @@ final class Engine {
             var request = URLRequest(url: url)
             request.cachePolicy = .reloadIgnoringLocalCacheData
             request.timeoutInterval = 60
-            URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
+            downloadWithProgress(
+                request: request,
+                expectedBytes: Int64(patch.bytes),
+                progress: progress
+            ) { [weak self] result in
                 guard let self else { return }
-                if let error {
+                let data: Data?
+                switch result {
+                case .failure(let error):
                     try? FileManager.default.removeItem(at: workURL)
                     finish(.failure(error))
                     return
+                case .success(let fileURL):
+                    data = try? Data(contentsOf: fileURL)
+                    try? FileManager.default.removeItem(at: fileURL)
                 }
                 guard let data,
                       Self.sha256(of: data) == patch.sha256.lowercased(),
@@ -1789,7 +2026,7 @@ final class Engine {
                 }
                 current = next
                 step(index + 1)
-            }.resume()
+            }
         }
         step(0)
         }
@@ -1804,7 +2041,7 @@ final class Engine {
     private func applyAddonPatch(_ payload: PatchPayload,
                                  state: AddonState,
                                  dbURL: URL) -> AddonState? {
-        guard let upsertRows = Self.rowDict(payload.upserts),
+        guard let upsertRows = Self.dualRows(payload),
               payload.deletes.allSatisfy({ $0.count == 2 })
         else { return nil }
         var rows = Self.rowDict(state.rows) ?? [:]
@@ -1847,6 +2084,7 @@ final class Engine {
     private func downloadFullAddon(
         _ dictionary: CloudDictionary, baseID: String,
         baseVersion: String,
+        progress: DictionaryProgress? = nil,
         completion: @escaping (Result<Void, Error>) -> Void) {
         let finish: (Result<Void, Error>) -> Void = { result in
             DispatchQueue.main.async { completion(result) }
@@ -1858,18 +2096,27 @@ final class Engine {
         var request = URLRequest(url: url)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 60
-        URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
+        downloadWithProgress(
+            request: request,
+            expectedBytes: Int64(dictionary.bytes),
+            progress: progress
+        ) { [weak self] result in
             guard let self else { return }
-            if let error {
+            let data: Data?
+            switch result {
+            case .failure(let error):
                 finish(.failure(error))
                 return
+            case .success(let fileURL):
+                data = try? Data(contentsOf: fileURL)
+                try? FileManager.default.removeItem(at: fileURL)
             }
             guard let data,
                   Self.sha256(of: data) == dictionary.sha256.lowercased(),
                   let payload = try? JSONDecoder()
                       .decode(PatchPayload.self, from: data),
                   payload.to == dictionary.version,
-                  var newRows = Self.rowDict(payload.upserts),
+                  var newRows = Self.dualRows(payload),
                   payload.deletes.allSatisfy({ $0.count == 2 })
             else {
                 finish(.failure(EngineError.badDictionary))
@@ -1970,7 +2217,7 @@ final class Engine {
                     self?.saveAddonState(newState)
                 },
                 completion: completion)
-        }.resume()
+        }
     }
 
     /// Download each base patch in order and apply it to a copy of
@@ -1984,6 +2231,7 @@ final class Engine {
     private func applyPatches(_ chain: [DictionaryPatch],
                               dictionary: CloudDictionary,
                               localVersion: String,
+                              progress: DictionaryProgress? = nil,
                               completion: @escaping (Result<Void, Error>) -> Void) {
         let finish: (Result<Void, Error>) -> Void = { result in
             DispatchQueue.main.async { completion(result) }
@@ -2069,20 +2317,33 @@ final class Engine {
             var request = URLRequest(url: url)
             request.cachePolicy = .reloadIgnoringLocalCacheData
             request.timeoutInterval = 60
-            URLSession.shared.dataTask(with: request) { data, _, error in
-                if let error {
+            downloadWithProgress(
+                request: request,
+                expectedBytes: Int64(patch.bytes),
+                progress: progress
+            ) { result in
+                let data: Data?
+                switch result {
+                case .failure(let error):
                     try? FileManager.default.removeItem(at: workURL)
                     finish(.failure(error))
                     return
+                case .success(let fileURL):
+                    data = try? Data(contentsOf: fileURL)
+                    try? FileManager.default.removeItem(at: fileURL)
                 }
                 guard let data,
                       Self.sha256(of: data) == patch.sha256.lowercased(),
                       let payload = try? JSONDecoder()
                           .decode(PatchPayload.self, from: data),
                       payload.from == patch.from, payload.to == patch.to,
-                      Self.rowDict(payload.upserts) != nil,
+                      let dual = Self.dualRows(payload),
                       payload.deletes.allSatisfy({ $0.count == 2 }),
-                      Self.apply(payload, to: workURL)
+                      Self.apply(PatchPayload(
+                          from: payload.from, to: payload.to,
+                          upserts: Array(dual.values),
+                          deletes: payload.deletes),
+                          to: workURL)
                 else {
                     try? FileManager.default.removeItem(at: workURL)
                     finish(.failure(EngineError.badDictionary))
@@ -2091,11 +2352,11 @@ final class Engine {
                 for row in payload.deletes {
                     touched[Self.rowKey(row[0], row[1])] = .some(nil)
                 }
-                for row in payload.upserts {
+                for row in dual.values {
                     touched[Self.rowKey(row[0], row[1])] = .some(row)
                 }
                 step(index + 1)
-            }.resume()
+            }
         }
         step(0)
     }
@@ -2109,12 +2370,24 @@ final class Engine {
         else { return false }
         var deleteStmt: OpaquePointer?
         var insertStmt: OpaquePointer?
+        // Dual-key insert when the DB has the columns
+        // (unified base); three-column DBs keep the old
+        // insert and simply drop pinyin.
+        var dualInsert = true
+        if sqlite3_prepare_v2(handle,
+            "INSERT INTO entries (code, word, score, pinyin, "
+            + "initials) VALUES (?,?,?,?,?)",
+            -1, &insertStmt, nil) != SQLITE_OK {
+            dualInsert = false
+            sqlite3_finalize(insertStmt)
+            insertStmt = nil
+            _ = sqlite3_prepare_v2(handle,
+                "INSERT INTO entries (code, word, score) "
+                + "VALUES (?,?,?)", -1, &insertStmt, nil)
+        }
         let prepared = sqlite3_prepare_v2(handle,
             "DELETE FROM entries WHERE code=? AND word=?", -1, &deleteStmt, nil)
-            == SQLITE_OK
-            && sqlite3_prepare_v2(handle,
-            "INSERT INTO entries (code, word, score) VALUES (?,?,?)",
-            -1, &insertStmt, nil) == SQLITE_OK
+            == SQLITE_OK && insertStmt != nil
         guard prepared, deleteStmt != nil, insertStmt != nil else {
             sqlite3_finalize(deleteStmt)
             sqlite3_finalize(insertStmt)
@@ -2136,7 +2409,8 @@ final class Engine {
         }
         if ok {
             for row in payload.upserts {
-                guard row.count == 3, let score = Int32(row[2]),
+                guard row.count == 3 || row.count == 5,
+                      let score = Int32(row[2]),
                       bindDelete(row[0], row[1]) else {
                     ok = false; break
                 }
@@ -2144,6 +2418,17 @@ final class Engine {
                 sqlite3_bind_text(insertStmt, 1, row[0], -1, transient)
                 sqlite3_bind_text(insertStmt, 2, row[1], -1, transient)
                 sqlite3_bind_int(insertStmt, 3, score)
+                if dualInsert {
+                    if row.count == 5 {
+                        sqlite3_bind_text(insertStmt, 4, row[3],
+                                          -1, transient)
+                        sqlite3_bind_text(insertStmt, 5, row[4],
+                                          -1, transient)
+                    } else {
+                        sqlite3_bind_null(insertStmt, 4)
+                        sqlite3_bind_null(insertStmt, 5)
+                    }
+                }
                 guard sqlite3_step(insertStmt) == SQLITE_DONE else {
                     ok = false; break
                 }
