@@ -1,0 +1,98 @@
+name: Shuangpin
+options:
+  bundleIdPrefix: com.bianyuan
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  Shuangpin:
+    type: application
+    platform: iOS
+    sources:
+      - App
+      - Shared
+      # Dictionary engine compiled into the host app too:
+      # the app owns dictionary updates into the App Group
+      # shared container, the keyboard only reads. Engine
+      # itself stays in Keyboard/ (no file move needed).
+      - Keyboard/Engine.swift
+      - Keyboard/EnglishWords.swift
+    entitlements:
+      path: App/Shuangpin.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.bianyuan.shuangpin
+    dependencies:
+      - target: ShuangpinKeyboard
+        embed: true
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: 自然双拼
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleIcons:
+          CFBundlePrimaryIcon:
+            CFBundleIconFiles:
+              - AppIcon
+            CFBundleIconName: AppIcon
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default Configuration
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).SceneDelegate
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bianyuan.shuangpin
+        MARKETING_VERSION: 1.1.37
+        CURRENT_PROJECT_VERSION: 137
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        OTHER_LDFLAGS: "-lsqlite3"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: "YES"
+  ShuangpinKeyboard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Keyboard
+        excludes:
+          - dict.db
+      - Shared
+    entitlements:
+      path: Keyboard/ShuangpinKeyboard.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.bianyuan.shuangpin
+    info:
+      path: Keyboard/Info.plist
+      properties:
+        CFBundleDisplayName: 自然双拼
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        NSExtension:
+          NSExtensionAttributes:
+            IsASCIICapable: false
+            PrefersRightToLeft: false
+            PrimaryLanguage: zh-Hans
+            RequestsOpenAccess: true
+          NSExtensionPointIdentifier: com.apple.keyboard-service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).KeyboardViewController
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bianyuan.shuangpin.keyboard
+        MARKETING_VERSION: 1.1.37
+        CURRENT_PROJECT_VERSION: 137
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        OTHER_LDFLAGS: "-lsqlite3"
+schemes:
+  Shuangpin:
+    build:
+      targets:
+        Shuangpin: all
+    archive:
+      config: Release

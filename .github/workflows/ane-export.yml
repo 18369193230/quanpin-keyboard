@@ -1,0 +1,61 @@
+name: ANE model export
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [rewrite/candidate-engine]
+    paths:
+      - tools/ane_export/**
+      - .github/workflows/ane-export.yml
+
+jobs:
+  export:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Clone VimeML and download weights
+        run: |
+          git clone --depth 1 https://github.com/Voltline/VimeML.git /tmp/VimeML
+          mkdir -p /tmp/bundle /tmp/current
+          cd /tmp/bundle
+          for f in weights.pt config.json manifest.json tokenizer.model; do
+            curl -sL -o $f "https://huggingface.co/Voltline/vimeml-zh-v2/resolve/main/20m/inference/$f"
+          done
+          ls -la
+          cd /tmp/current
+          base="https://huggingface.co/Voltline/vimeml-zh-v2/resolve/main/20m/coreml/ios18-int8-block32-kvbatch-v4"
+          mkdir -p model.mlpackage/Data/com.apple.CoreML/weights
+          curl -sL -o manifest.json "$base/manifest.json"
+          curl -sL -o model.mlpackage/Manifest.json "$base/model.mlpackage/Manifest.json"
+          curl -sL -o model.mlpackage/Data/com.apple.CoreML/model.mlmodel "$base/model.mlpackage/Data/com.apple.CoreML/model.mlmodel"
+          curl -sL -o model.mlpackage/Data/com.apple.CoreML/weights/weight.bin "$base/model.mlpackage/Data/com.apple.CoreML/weights/weight.bin"
+          ls -laR | head -30
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python deps
+        run: |
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q --upgrade pip
+          /tmp/venv/bin/pip install -q torch==2.7.1 coremltools==9.0 numpy==2.3.5 sentencepiece==0.2.1 tensorboard==2.20.0 setuptools==80.9.0
+          /tmp/venv/bin/python -c "import torch, coremltools; print(torch.__version__, coremltools.__version__)"
+
+      - name: Export and compare
+        run: |
+          /tmp/venv/bin/python tools/ane_export/export_ane.py \
+            --vimeml /tmp/VimeML --bundle /tmp/bundle \
+            --current /tmp/current --out /tmp/ane-out --variants int8c
+          du -sh /tmp/ane-out/*
+          cat /tmp/ane-out/report.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ane-export
+          path: |
+            /tmp/ane-out/report.json
+            /tmp/ane-out/bt-int8c-iofp32/model.mlpackage
+            /tmp/ane-out/bt-fp16-iofp32/model.mlpackage

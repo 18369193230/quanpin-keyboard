@@ -1,0 +1,238 @@
+# 统一内存管理方案
+
+2026-12-14 立。背景：长句打字真机日志 mem 35.7→61.8MB、peak 37.0→64.1、
+frag 64.5→83.8、avail 141→115。根源不是某个缓存涨了，而是没有统一预算：
+各子系统各自决定常驻与上限，叠加后靠 malloc arena 碎片兜底。本文是唯一口径，
+新代码的常驻分配先对预算，再写代码；不许再「哪里出问题堵哪里」。
+
+## 1. 内存来源盘点（2026-12-14 真机日志 + 代码）
+
+| 来源 | 常驻形态 | 量级 | 备注 |
+|---|---|---|---|
+| 本地模型 small 档（score+prefix+step） | ANE 模型 + KV prefill 缓存 | 基线 mem 35.7MB 的主要部分 | 懒加载，只驻留一档 |
+| 本地模型 large 档 | 同上，更宽 prefix/suffix | 升级后 mem +26MB、frag +19 | 粘性不降档；加载 5–9s 尖峰。**碎片第一来源** |
+| 词库 entries | SQLite mmap + page cache | 文件 12MB，不计 heap | 只读 |
+| wordFreq 索引 / overlay 索引 | mmap 二进制（overlay 1494KB mapped） | clean 页可回收 | 不计 heap footprint |
+| gram 语法模型 | mmap | 同上 | 查询 3.81ms |
+| 引擎缓存 seg/corr/cand/fuzzy/fuzzyV/pair/assoc/shortPrefix | HalfEvictingCache ×8 | 日志实占合计约 0.4MB（fuzzyV 2972 条/239KB 最大） | 旧字节上限合计 8MB，远超实占，上限形同虚设 |
+| 学习数据 learn/bigram/context | 字典常驻 | bigram 1830 组 | 随使用增长，persist 逐表编码 |
+| 候选全集 + beam dp | 每键临时分配 | yi 全集 155 条；beam dp 状态池 | 临时分配 churn 是 frag 第二来源 |
+| 面板与按钮池 | views 444、candBtn 池 70 | 池只增不减（压力时才清） | 展开全集后池可涨到 155+ |
+| 剪贴板 | items 0、text 82KB、loaded 0 | hide 时 unload | 已有生命周期 |
+| 云端大模型/云端词库缓存 | llm/sentence/cloud 字典 | 日志 0KB | trimMemory 统一清 |
+
+结论：压内存的顺序是 ①不触发 large 档 ②临时分配与池的上限 ③缓存配额。
+缓存本身不是大头，但没有统一配额时每个子系统都按「我这点不算什么」扩容。
+
+## 2. 总预算与子系统配额
+
+目标：长句打字稳态 mem ≤ 40MB、peak ≤ 45MB（17 Pro Max 基线 35.7/37.0），
+13 Pro Max 同口径（avail 更紧，靠压力分级提前动作）。
+
+| 子系统 | 配额 | 规则 |
+|---|---|---|
+| 模型档位 | small 常驻；large 仅 suffix>8 token 时升级 | prefix 长只截断到 small 宽度，不升级（2026-12-14 落地）。升级须 avail>64MB（2026-12-14 按 large 常驻 +26MB、frag +19 实测校准：升级需常驻量加同量级峰值/碎片余量，约 2.5x 28MB 加载门；13 Pro Max avail 更紧、提前动作是保守方向，rerank 仍 small 档照常跑）。粘性不降档，避免反复加载尖峰 |
+| 引擎缓存合计 | 字节上限总和 ≤ 4.5MB | seg 1.0 / corr 0.75 / shortPrefix 0.5 / cand 1.0 / fuzzy 0.25 / fuzzyV 0.5 / pair 0.25 / assoc 0.25（MB）。条数上限不变。cost 估算须含结构体与字符串堆开销，不许只算 utf8 |
+| 候选全集 | 单次 ≤ 约 800 条（1 字母补全峰值 726） | 生成层有界（exact/partial fetch 512、fuzzy 20、beam 剪枝）；候选条窗口 20、rerank 头部 16，不为展示截断生成 |
+| 展开按钮池 | hide 后保留 ≤96 按钮 / 32 行 / 32 分隔 / 16 侧栏 | 压力时全清。池是复用不是常驻仓库 |
+| 面板 | letters 常驻；numbers 压力可拆；clipboard hide unload | 新面板须声明常驻/可拆与重建成本 |
+| 学习/bigram | 全部表硬上限（见下） | userCounts/lastLearned/codeCounts 各 4000→3000；bigrams prev 2200→1800、行 48→32、叶 24000→18000；context 叶 5000→4000、行 16→12；userPhrases 码 3000→2500、行 10、叶 12000→9000；Times 表随主表过滤+每次 persist 孤儿清扫；persist 防抖最长推迟 10s，剪枝不被连续打字无限推迟；phrase 文本 ≤20 字、bigram 词 ≤8 字字节守卫 |
+
+## 3. 池化与临时分配规则
+
+- 每键路径（computeCandidates/beam/fuzzy）禁止无界临时集合：每个 lane 有
+  fetch/keep 上界，写在代码注释并注明审计依据，不许拍脑袋数字。
+- 大块临时分配（ANE buffer、KV、模型加载）释放后必须
+  `malloc_zone_pressure_relief`，且不在持有旧块时分配新块（prefill 已如此）。
+- 视图一律池化复用（候选条/展开格/行/分隔），池有上限（见配额），
+  超限部分在 hide/压力时释放，不等系统警告。
+- 缓存统一 HalfEvictingCache：条数+字节双上限、淘汰最旧一半、
+  hide trimHalf、压力全清。禁止新造无界字典缓存。
+
+## 4. 内存压力分级（avail = os_proc_available_memory）
+
+| 级别 | 触发 | 动作 |
+|---|---|---|
+| 正常 | avail > 64MB | 全部功能照常；large 档仅 suffix>8 可升级 |
+| 紧张 | avail ≤ 64MB | 不升级 large（suffix>8 的行不评分、保引擎序）；不触发新模型加载 |
+| 警告/压力事件 | 系统警告或 pressure source | trimMemory(full)：清全部引擎缓存、释放模型（60s 冷却）、拆 numbers 面板、清展开池、拆闲置 VC、剪贴板 unload、arena relief |
+| hide | viewWillDisappear | trimMemory(非 full)：缓存 trimHalf、清 prefill、展开池裁到配额、剪贴板 unload、arena relief；模型与温缓存保留保 reappear 手感 |
+
+功能保留原则：压力动作只降常驻与缓存，不砍联想/rerank/候选全集功能本身；
+紧张级 rerank 仍跑（small 档截断上下文），联想仍跑（28 字上下文 small 档）。
+
+## 5. 生命周期规则
+
+- VC：viewWillAppear 建树、viewWillDisappear 拆树（1.1.14/15 已落地），
+  系统预创建 VC 不建树；闲置 VC 压力时拆。
+- 面板：声明常驻或可拆；可拆面板压力时释放、按需重建。
+- 模型：懒加载、单档常驻、释放带冷却防加载峰叠压力峰。
+- 缓存：随词库切换/学习失效定向清理，不全清（全清冷启动卡顿）。
+
+## 6. 度量与日志
+
+每份真机日志必看：mem/peak/avail/frag、vc/keys/candBtn/views、
+caches 各条数与 KB、tier 与 loadMs、key/strip/compute p95。
+验收线：长句场景 mem 回到 40MB 内、frag 不再随句长爬升、
+key p95 ≤1.5ms、strip p95 ≤4ms。超线先查档位（tier 行）与池（candBtn），
+再查缓存，不许先砍功能。
+
+## 7. 落地顺序
+
+已落地（2026-12-14）：
+1. large 档只由 suffix 宽度触发，prefix 长截断 small 宽度。
+2. 候选全集统一（生成不按展示窗口截断），lane 上界有审计依据。
+3. 缓存字节配额总和 8MB→4.5MB，candidateCache cost 含结构体开销。
+4. hide 时展开池裁到配额上限。
+5. 候选生成分头部/全集两档（1.1.22 真机复盘）：每键只生成
+   头部（exact keep 32、partial keep 24/长度、单字母 keep 32，
+   头部前 20 与全集前 20 一致），展开层打开才取全集。
+   离线 lane 行数/buffer：全集 avg 24.4、p95 47、max 155，
+   头部 avg 20.6、p95 29、max 44；单字母 y 补全 726→32。
+   去重键改值类型（不再每行拼字符串），protectedTexts 不再
+   并入全部 exact 文本。
+6. beam/fuzzy 临时集合复用第一批：pairMemo scratch 跨调用
+   保留容量、rows/pool 改长度索引数组、dp 剪枝单次排序
+   分区、fuzzy variants 预留容量、缓存成本插入时存好
+   （淘汰不再重算 costOf）。
+
+7. beam dp 回指针（2026-12-14）：状态只存分数/arena 节点号/
+   末词/已取 bonus/纠错标记，节点为 parent+word，整句文本
+   只在终局 ≤36 个状态重构。每扩张一次的字符串拼接分配
+   （统一 beam 2463 次/句）归零，arena 预留容量、增量复用
+   上限 12000 节点。评测 top1/top5 与改前一致（171/217，
+   后缀搭配同轮落地后 top5 +1）。
+8. 学习/bigram 增长审计落地（2026-12-14）：lastLearned
+   独立上限（原剪枝挂在已迁移为空的 userCounts 上、永不
+   触发）且停写死表；bigram 叶上限 24000→18000（原最坏
+   2200×48=105600 叶）；userPhrases 叶上限 12000→9000
+   （原最坏 30000 叶）；Times 孤儿每次 persist 清扫；
+   persist 防抖最长推迟 10s；字节守卫。全部表最坏叶数
+   与内存估算见配额表，理论最坏合计约 7MB 量级。
+9. 13 Pro Max 阈值保守校准（2026-12-14）：stay-small
+   avail 门 56→64MB，依据 large 常驻 +26MB、frag +19
+   实测与 28MB 加载门；真机复测为验证点（看 tier/loadMs/
+   mem/peak/frag），阈值只决定是否升级 large，不砍功能。
+10. gram/wordfreq 冷页 fault 治理（2026-12-15，1.1.25 真机
+    compute p95 61ms / beam-expand p95 50ms）：beam 每键
+    gram 探针离线实测 96–970 次/句（erbldowjtcde 970），
+    哈希散布在 55MB 表上逐页 fault；pairMemo 只 bound
+    单次 beam，增量打字每键重探同批词对。落地：gram
+    片段跨键缓存（8192 条上限、半淘汰、最坏约 0.4MB，
+    配额计入缓存总账，hide 半裁/压力全清）、键盘出现时
+    MADV_WILLNEED 预读 gram 表、wordfreq 索引加载后同样
+    预读、pair 词频缓存对 mmap 索引常开（原只 SQL
+    fallback 用）、joined 字符串只拼一次、展开池关闭
+    展开层时即裁到配额（原只 hide 裁，candBtn 149/
+    views 640 常驻）。排序行为不变（纯缓存/预读/池）。
+11. 长用爬升治理（2026-12-15，1.1.27 长用 mem 57.6/peak
+    62.6/frag 77.2，短用 41 已达标）：分解为双玻璃树
+    isHidden 常驻（iosurface 12.7）、展开关闭不清空隐藏
+    网格树（池配额被 superview 架空）、arena 只在
+    hide/压力归还（allocated 104 vs inUse 27）、缓存字典
+    桶容量停在峰值、落叶粒子/图缓存常驻。落地：隐藏面板
+    detach（对象缓存复用、surface 释放）、展开关闭清空
+    网格+侧栏再裁池、打字停顿 4 秒且 buffer 空时 arena
+    归还（30 秒节流、按键取消）、trimHalf 重建字典释放
+    桶容量、teardown 清 expandFullCache 与 pending work、
+    落叶粒子懒建/stop 释放/图缓存压力清理。目标长用
+    mem ≤45/peak ≤50，真机 vmtags iosurface 与 frag 对照
+    验证；step 模型闲置释放待测重加载耗时，未动。
+12. large 档退役（2026-12-15，1.1.28 切 App 打字后
+    peak 81.8/settings mem 80.5/iosurface 31.1）：
+    宽 suffix（整句候选 >8 token 是常态）+ avail>64MB
+    门在 17 Pro Max 上永不触发，large 一升粘性常驻
+    +26MB 不回落，叠加切屏双 VC 玻璃树与 settings
+    重面板。落地：rerank/联想永不加载 large（长
+    prefix 截断 32、宽 suffix 按共同头扩展共享
+    prefix 分组评分、仍宽者保引擎序 nil，rerank
+    本身照常跑；存量 large 常驻在下次 ensure 时
+    释放换 small）；viewWillAppear 先拆其他 VC 的
+    视图树再建自己的（切屏叠加）；隐藏面板 detach
+    已在第 11 条。13 Pro Max 同样永不升 large，
+    不再依赖 avail 门。验证：loadMs 无 large 行、
+    subsys model 只有 t8/p32、切屏打字 peak 回落、
+    settings 场景 iosurface 不再 30 量级。
+13. 内存收尾（2026-12-15，1.1.29 mem31.5/peak36.7
+    大头已治，续日志 settings->letters 瞬时峰54.6/
+    frag70.6）：settings 关闭 relief 原在 next-runloop
+    快照，letters 玻璃树已叠在 settings 残页上再扫，
+    瞬时峰即由此；改重面板关闭/打开时先 detach+同步
+    relief 再建/贴新面板。空闲归还原只挂打字路径，
+    提交/切面板结束的会话永不扫；改三处都武装（仍
+    4秒空闲+buffer空+30秒节流+按键取消）。展开网格
+    全量同步重建是 strip-expand 22.8ms 单尖峰，改
+    60格分片、签名守卫过期 chunk。tail-sentence
+    avg8.3 是单字母前缀范围扫描全长码排序，改26个
+    二字母码索引直查。
+14. 重面板峰与 tail 冷查（2026-12-15，1.1.30 mem36.6/
+    peak49.3/frag73.8，settings->clipboard before56.0）：
+    峰不在切面板瞬间，进 settings 时 36 量级、离开时
+    56——settings 里复制日志触发 diagnoseComputePlan，
+    MLComputePlan.load 逐函数物化模型图，plan 释放后
+    arena 页不归还成碎片。改 plan 作用域内释放+每函数
+    后 relief；剪贴板解码合并的临时分配在 finishLoad
+    后同样归还。tail-sentence avg2.42/p95 10.45 是
+    每个新首字母冷扫 26 码+全单字 frequencyScore+
+    mmap 散页 fault，暖首字母是缓存命中；改 overlay
+    落地后 utility 队列预热 26 首字母（逐个拿锁放锁
+    让打字插队，词库切换世代守卫中止），常驻在
+    shortPrefix 既有 500KB 配额内。
+15. 长用爬升续治（2026-12-15，1.1.31 长用 mem47.8/
+    peak53.2/frag70.9/allocated96 vs inUse25）：空闲
+    归还每键 cancel+重排 4 秒，连续打字永不到点；
+    到点遇 buffer 非空/30 秒节流直接丢弃不重武装。
+    改武装一次、到点自检（buffer 非空或距上键<4 秒
+    重武装，节流未到重武装），真正空闲时 trimCaches
+    半裁重建字典桶解开碎片页钉住再 relief。打字路径
+    只多一次 nil 判断。
+16. 长用 frag 续治（2026-12-15，1.1.32 长用 mem41.7/
+    peak44.4/frag73/allocated96 vs inUse23）：空闲归还
+    武装一次已落地但仍要 buffer 空才扫，长句打字思考
+    停顿 buffer 非空、提交后立刻下一句，扫永远等不到；
+    改只看距上键 4 秒（relief 不碰 buffer/候选），
+    节流仍 30 秒。idle 扫范围只含 Engine 缓存，VC 侧
+    stripWidth/展开池与 gram fragmentCache 桶在外钉页；
+    改一并裁，gram trimHalf 后重建字典存储释放峰值桶。
+    不砍功能、不调配额上限。验证：长用停手几秒后
+    mem/frag 对照 41.7/73 降，peak 不爬。
+17. 长用 arena 平台（2026-12-15，1.1.33 长用 mem46.0/
+    peak56.8/frag69.6/allocated96.1 与修前同一平台、
+    live vc=5）：连续聊天使用时爆发间停顿 <4 秒，空闲
+    扫仍落不了地，arena 停峰值。落地：提交清空 buffer
+    的句子边界加扫（next runloop、不进按键路径、30 秒
+    节流，与空闲扫共用 performArenaRelief，含
+    cloudTitleCache）；teardown 清 per-VC 缓存
+    （stripWidth/cloudTitle/llm/llmSentence/calc/
+    llmConfig），系统保留的约 5 个 VC 不再各自常驻缓存
+    钉页。不砍功能、不调配额。验证：长用 mem/frag
+    对照 46.0/69.6 降，peak 不再 56 量级，打字 p95
+    不变。
+18. trimHalf 空转（2026-12-15，1.1.33 长用 mem55.3/
+    peak59/frag71.5/vc=7/candBtn108/allocated108 vs
+    inUse36.6）：HalfEvictingCache.trimHalf 淘汰到
+    limit/2，而长用缓存多在 limit/2 以下（seg360/1500、
+    corr255/1000、cand131/250），扫等于没扫；gram
+    fragmentCache 同门。改按实际常驻量半裁。句子边界
+    扫节流 30→8 秒（30 秒内 arena 涨回峰值、日志永远
+    采在峰上）且先 drain candidateQueue 再 relief
+    （in-flight 计算的临时分配钉页）；sweep 时展开池
+    只留 32 按钮并清 expandFullCache（池配额 96 是
+    复用上限不是常驻目标）。不砍功能。验证：长用
+    mem/frag 对照 55.3/71.5 降、candBtn 回落、打字
+    p95 不变。
+19. churn 治理（2026-12-15，1.1.34 长用 mem57.0/peak61.7/
+    frag75.1/allocated108.1 vs inUse33.0、blocks161k，
+    缓存合计 <1MB）：根源不是常驻量，是 alloc/free 循环
+    与常驻对象交错钉页。①联想 beam 每调用分配约 7MB
+    scratch（16 个 KV box 各 221KB + step key/value 数组
+    各 1.77MB + allowed 表）解码完即释放；改跨调用池化
+    （box 池上限 17、step 数组与 allowed 常量表复用、
+    首 hyp box 清零保语义），hide（trimPrefill）与
+    release 丢池，离屏不常驻。②8 秒句子边界 sweep 每
+    次 trim 半全部缓存、下几键回填，trim/回填循环本身
+    散布活桶；改 sweep 只 relief+展开池裁 32，缓存 trim
+    只留 hide/压力（trimMemory），配额上限不变。猫图改
+    分层包缩 192px 宽（三图常驻约 330KB 解码）。不砍
+    功能。验证：长用 mem/frag 对照 57.0/75.1 降、peak
+    不再 61 量级，联想照出、打字 p95 不变。

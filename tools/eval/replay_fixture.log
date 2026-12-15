@@ -1,0 +1,60 @@
+# 自造样例 fixture（非真机日志）：格式照 Shared/PerfLog.swift 与
+# KeyboardViewController.rerankDetailText 手工构造，bl/ov/a 名次
+# 按现行 blend（w=200、override margin=2、pin 进前三）算齐，
+# 供 tools/replay_rerank.py 离线自测。内容为虚构打字过程。
+--- seg ---
+qugssi -> 去公私 / 去公事 / 去公司
+qugssi -> rerank[applied]: 去公私 / 去公司 / 去公事
+jibuvu -> 记不住 / 机不住 / 记不主
+jibuvu -> rerank[applied]: 记不住 / 机不住 / 记不主
+--- rerank detail (last 20; bN>aN = rank before>after, e = engine score, m = model logp sum, bl = m*200+e, L = learned boost) ---
+#1 nihk changed=true ctx[0]="" tier=small ctxTok=2 prefix=0 sufMax=3 drop=0+0/5
+  b1>a1 你好 c4 exact e=5522 m=-0.80 bl=5362
+  b2>a2 你号 c4 exact e=4310 m=-2.40 bl=3830
+  b3>a3 拟好 c4 exact e=3900 m=-3.10 bl=3280
+  b4>a5 尼号 c4 fuzzy e=2100 m=-1.00 bl=1900
+  b5>a4 泥好 c4 corr e=1950 m=-0.10 bl=1930
+#2 mgtm changed=true ctx[2]="你好" tier=small ctxTok=4 prefix=2 sufMax=3 drop=0+0/4
+  b1>a1 明天 c4 exact e=5400 m=-0.60 bl=5280
+  b2>a3 明田 c4 exact e=4100 m=-2.20 bl=3660
+  b3>a2 名天 c4 exact e=3950 m=-1.10 bl=3730
+  b4>a4 明 c2 exact e=5600 m=-0.30 bl=5540
+#3 womq changed=false ctx[4]="你好明天" tier=large ctxTok=6 prefix=4 sufMax=3 drop=0+0/3
+  b1>a1 我们 c4 exact e=5800 m=-0.50 bl=5700
+  b2>a2 我门 c4 exact e=4200 m=-2.80 bl=3640
+  b3>a3 握们 c4 exact e=3800 m=-3.40 bl=3120
+#4 qugssi changed=true ctx[6]="你好明天我们" tier=large ctxTok=8 prefix=6 sufMax=3 drop=0+0/4
+  b1>a1 去公私 c6 exact e=3600 m=-4.20 bl=2760
+  b2>a3 去公事 c6 beam e=-1500 m=-2.60 bl=-2020
+  b3>a2 去公司 c6 beam e=-1800 m=-0.90 bl=-1980
+  b4>a4 去 c2 exact e=5900 m=-0.40 bl=5820
+#5 khui changed=true ctx[9]="你好明天我们去公司" tier=small ctxTok=11 prefix=9 sufMax=3 drop=0+0/4 pin=开会
+  b1>a1 开回 c4 exact e=4600 m=-1.80 bl=4240
+  b2>a2 开汇 c4 exact e=4450 m=-2.60 bl=3930
+  b3>a4 开绘 c4 exact e=4400 m=-3.00 bl=3800
+  b4>a3 开会 c4 exact e=4100 m=-2.00 bl=3700 L=1200
+#6 jibuvu changed=false ctx[11]="你好明天我们去公司开会" tier=large ctxTok=13 prefix=11 sufMax=3 drop=1+0/6
+  b1>a1 记不住 c6 exact e=4218 m=-1.10 bl=3998
+  b2>a2 机不住 c6 exact e=3900 m=-3.30 bl=3240
+  b3>a3 记不主 c6 beam e=-2600 m=-2.90 bl=-3180
+  b4>a4 记不祝 c6 beam e=-2400 m=-5.50 bl=-3620 ov=-120
+  b5>a5 记不 c4 exact e=4300 m=-1.60 bl=3980
+  b6>a6 基不住 c6 exact e=3700 m=-
+#7 fybu changed=true ctx[4]="会议纪要" tier=small ctxTok=6 prefix=4 sufMax=3 drop=0+0/3
+  b1>a1 发布 c4 exact e=5100 m=-0.90 bl=4920
+  b2>a3 法布 c4 exact e=4000 m=-2.00 bl=3600
+  b3>a2 发部 c4 exact e=3950 m=-1.30 bl=3690
+#8 wcdg scores=nil tier=- ctxTok=6 prefix=0 sufMax=0 drop=0+0/4
+#9 wcdg changed=false ctx[6]="会议纪要发布" tier=small ctxTok=8 prefix=6 sufMax=3 drop=0+0/4
+  b1>a1 完成 c4 exact e=5450 m=-0.60 bl=5330
+  b2>a2 完程 c4 exact e=4300 m=-2.40 bl=3820
+  b3>a3 碗成 c4 corr e=2000 m=-0.20 bl=1960
+  b4>a4 完 c2 exact e=5800 m=-0.50 bl=5700
+#10 jgqi changed=true ctx[8]="会议纪要发布完成" tier=large ctxTok=10 prefix=8 sufMax=3 drop=0+0/3
+  b1>a2 机器 c4 exact e=4800 m=-2.60 bl=4280
+  b2>a1 激起 c4 exact e=4650 m=-0.70 bl=4510
+  b3>a3 机气 c4 exact e=4200 m=-3.00 bl=3600
+#11 xuxi changed=false ctx[10]="会议纪要发布完成激起" tier=small ctxTok=12 prefix=10 sufMax=3 drop=0+0/3
+  b1>a1 学习 c4 exact e=5600 m=-0.60 bl=5480
+  b2>a2 学系 c4 exact e=4300 m=-2.20 bl=3860
+  b3>a3 血洗 c4 corr e=2100 m=-0.30 bl=2040

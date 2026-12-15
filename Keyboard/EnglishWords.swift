@@ -1,0 +1,77 @@
+import Foundation
+
+/// English word list for mixed Chinese-English input (hfnice -> 很nice).
+/// en_words.txt (built by tools/build_en_words.py from rime-ice, GPL-3.0)
+/// holds one word per line in its original casing, sorted by lowercase.
+/// The file is memory-mapped on first use and binary-searched in place:
+/// no Set of 21k strings on the heap, nothing loaded at keyboard start.
+final class EnglishWordList {
+    static let shared = EnglishWordList()
+
+    private var data: Data?
+    /// Byte offset of each line start.
+    private var lineStarts: [Int32] = []
+    private var loaded = false
+
+    private func load() {
+        loaded = true
+        guard let url = Bundle(for: EnglishWordList.self)
+                .url(forResource: "en_words", withExtension: "txt"),
+              let mapped = try? Data(contentsOf: url, options: .alwaysMapped)
+        else { return }
+        var starts: [Int32] = []
+        starts.reserveCapacity(22_000)
+        mapped.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            var lineStart = 0
+            for index in 0..<raw.count where raw[index] == 10 {
+                if index > lineStart { starts.append(Int32(lineStart)) }
+                lineStart = index + 1
+            }
+            if lineStart < raw.count { starts.append(Int32(lineStart)) }
+        }
+        data = mapped
+        lineStarts = starts
+    }
+
+    /// The list's spelling of a word, if the lowercase ASCII string is
+    /// exactly one of its words (nice -> nice, wifi -> WiFi).
+    func lookup(_ lowercased: String) -> String? {
+        if !loaded { load() }
+        guard let data, !lineStarts.isEmpty else { return nil }
+        let key = Array(lowercased.utf8)
+        let starts = lineStarts
+        return data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> String? in
+            func lineEnd(_ start: Int) -> Int {
+                var end = start
+                while end < raw.count, raw[end] != 10 { end += 1 }
+                return end
+            }
+            // Compare a line (lowercased, ASCII) with the key.
+            func compare(_ start: Int, _ end: Int) -> Int {
+                var i = 0
+                while start + i < end, i < key.count {
+                    var byte = raw[start + i]
+                    if byte >= 65, byte <= 90 { byte += 32 }
+                    if byte != key[i] { return byte < key[i] ? -1 : 1 }
+                    i += 1
+                }
+                let lineLength = end - start
+                if lineLength == key.count { return 0 }
+                return lineLength < key.count ? -1 : 1
+            }
+            var low = 0
+            var high = starts.count - 1
+            while low <= high {
+                let mid = (low + high) / 2
+                let start = Int(starts[mid])
+                let end = lineEnd(start)
+                let order = compare(start, end)
+                if order == 0 {
+                    return String(decoding: raw[start..<end], as: UTF8.self)
+                }
+                if order < 0 { low = mid + 1 } else { high = mid - 1 }
+            }
+            return nil
+        }
+    }
+}

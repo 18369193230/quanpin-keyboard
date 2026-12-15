@@ -1,0 +1,108 @@
+# 词库发布说明（增量模式）
+
+目标：以后更新词库，用户只下载变化的那部分，不再整包重下、
+也不再把之前的包重新合并一遍。
+
+云端目录：`https://jtcdm.xyz/shuangpin/manifest.json`，文件都放在
+`jtcdm.xyz/shuangpin/` 下。条目分两种：
+
+- 基础库（无 `kind` 或 `kind=base`）：整包是 `.db` 文件。
+- 增量包（`kind=addon`，如成人词库）：整包是 JSON
+  （`{from:"", to:版本, upserts:[[code,word,score]...], deletes:[...]}`），
+  合并进基础库。
+
+两种条目都支持 `patches`：从旧版本到新版本的增量补丁链。
+键盘端行为：
+
+- 本地版本能沿 `patches` 链到新版本 → 只下载补丁文件，
+  逐个校验 sha256 后应用到本地库副本，成功才换入。
+- 基础库打补丁时，已合并的增量包行只恢复被补丁碰到的那几行，
+  增量包保持「已最新」，不重新下载、不整包重合并。
+- 增量包打补丁时，删掉的词若基础库本身也有，会恢复基础库
+  原行（本地保存了被覆盖的基础行），不会把词彻底删没。
+- 兜底整包下载只在这些情况触发：首次安装、本地库损坏、
+  本地版本没有补丁链能到达新版本、补丁文件校验失败
+  （网络错误不兜底，直接报错等重试）。所以整包文件也要照常
+  上传，manifest 里的 `url/sha256/bytes` 必须指向新整包。
+
+## 发新版基础库
+
+1. 用 `build_dict.py` 生成新版 `.db`，版本号定好（如 `2026.12.20.1`），
+   文件名带版本号（如 `natural-standard-2026.12.20.1.db`），
+   不要用不带版本的名字原地替换已发布文件。
+2. 生成补丁（旧版 `.db` 要留档，没有旧版文件就没法做补丁）：
+
+   ```sh
+   python3 tools/make_patch.py natural-standard-旧版本.db \
+       natural-standard-新版本.db 旧版本 新版本 \
+       natural-standard-旧版本-新版本.patch.json
+   ```
+
+   脚本会校验两输入同为 `.db`、表结构和行合理、行数没有
+   异常跳变；校验不过直接报错退出，先查清原因再发。
+3. 上传新整包 `.db` 和补丁 JSON 到 `jtcdm.xyz/shuangpin/`。
+4. 更新本地 manifest 副本并上传（`sha256/bytes/entries`
+   由脚本从文件自动计算，不用手填；补丁的 from/to、与新整包
+   的一致性都会校验，校验不过不写 manifest）：
+
+   ```sh
+   python3 tools/update_manifest.py manifest.json natural-standard \
+       --version 新版本 --file natural-standard-新版本.db \
+       --url https://jtcdm.xyz/shuangpin/natural-standard-新版本.db \
+       --patch-from 旧版本 \
+       --patch-file natural-standard-旧版本-新版本.patch.json \
+       --patch-url https://jtcdm.xyz/shuangpin/natural-standard-旧版本-新版本.patch.json
+   ```
+
+## 发新版增量包（成人词库）
+
+1. 生成新版整包 JSON（`from` 留空、`to` 写新版本，
+   `upserts` 是全量行），文件名带版本号
+   （如 `natural-adult-2026.12.20.1.json`）。旧版 JSON 同样要留档。
+2. 生成补丁（输入换成两个 JSON，脚本自动识别；JSON 里的
+   `to` 必须与传入的版本参数一致，不一致报错退出）：
+
+   ```sh
+   python3 tools/make_patch.py natural-adult-旧版本.json \
+       natural-adult-新版本.json \
+       旧版本 新版本 natural-adult-旧版本-新版本.patch.json
+   ```
+
+3. 上传新整包 JSON 和补丁 JSON。
+4. 更新 manifest（`--file/--url` 指向带版本号的新整包 JSON，
+   其余同上，id 用 `natural-adult`）。
+
+## 铁律
+
+- **旧补丁条目和旧补丁文件不要删。** 还停在旧版本的用户靠
+  补丁链一节一节升上来；删了任何一节，那批用户就只能整包
+  重下（功能不受影响，但违背增量初衷）。
+- 每次发版先上传文件、最后上传 manifest，避免用户拉到指向
+  不存在文件的目录。
+- 版本号只增不改：已发布的版本文件不要原地替换内容，
+  改了就发新版本号，否则本地已是该版本的用户永远拿不到修正，
+  sha256 也对不上。
+- 所有发布文件命名都带版本号：整包带自己的版本、补丁带
+  from/to 两个版本。`update_manifest.py` 会强制校验文件名
+  和 URL 都带版本且互相对应，不带版本的名字过不了。
+
+## 词频重排（2026.12.14.1 起）
+
+基础库 2026.12.14.1 = 2026.12.08.1 经 `tools/rescore_dict.py` 重排分数，
+行不增不减，只改分数：
+
+- 原因：雾凇 base 把手选常用词放在 500000+小偏移 的人工档，
+  `log10(weight+1)*1000` 后约 2100 个词（含约 1670 个两字词）挤在
+  5695–5710，常用词之间的频率差别全丢了（设计 5700 / 涉及 5699）。
+- 做法：2 字及以上、wordfreq 'zh' 有收录的词，最佳读音新分 =
+  `round(0.3*旧分 + 0.7*(688*log10(freq)+8560))`，上限 7000；
+  688/8560 是单字 8105 分数对 wordfreq 的拟合线（与单字同一尺度，
+  引擎常量不用改）；其他读音保持与最佳读音的差值；单字和
+  wordfreq 未收录的词不变。
+- 词频来源：wordfreq 3.1.1（https://github.com/rspeer/wordfreq ，
+  代码 Apache-2.0，数据 CC BY-SA 4.0：维基百科、字幕、新闻、
+  Google Books、网页、Twitter、Jieba 词表）。CC BY-SA 4.0 单向兼容
+  GPLv3，随雾凇（GPL-3.0）数据一起发布，保留此署名。
+- 复现：`pip install wordfreq==3.1.1`，然后
+  `python3 tools/rescore_dict.py natural-standard-2026.12.08.1.db natural-standard-2026.12.14.1.db`，
+  再按上面「发新版基础库」做补丁和 manifest。

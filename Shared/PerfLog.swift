@@ -1,0 +1,592 @@
+import Darwin
+import Foundation
+
+/// Temporary perf instrumentation for the long-input hitch:
+/// per-stage timings bucketed by buffer length, copied out
+/// from the gear panel. Remove once located.
+enum PerfLog {
+    /// Guards the state below that is written off the main
+    /// thread (vimeml queue, persist queue, candidate queue,
+    /// clipboard io) and read by summary(). Recursive: the
+    /// record helpers call each other. Held only for
+    /// in-memory reads/writes, never across IO.
+    private static let lock = NSRecursiveLock()
+    static var key: [Double] = []
+    static var strip: [Double] = []
+    static var flush: [Double] = []
+    static var rerank: [Double] = []
+    // compute bucketed by buffer letters: <=8, <=16, <=24, >24
+    static var compute: [[Double]] = [[], [], [], []]
+    static func record(_ list: inout [Double], _ t0: CFAbsoluteTime) {
+        lock.lock(); defer { lock.unlock() }
+        list.append((CFAbsoluteTimeGetCurrent() - t0) * 1000)
+        if list.count > 600 { list.removeFirst(list.count - 600) }
+    }
+    /// Segmentation samples: buffer -> top candidates, so
+    /// word-splitting patterns are visible in the same log.
+    static var segSamples: [String] = []
+    static var stages: [String: [Double]] = [:]
+    static func recordStage(_ name: String, _ t0: CFAbsoluteTime) {
+        lock.lock(); defer { lock.unlock() }
+        var list = stages[name] ?? []
+        record(&list, t0)
+        stages[name] = list
+    }
+    private static var _queryCount: Int = 0
+    static var queryCount: Int {
+        get { lock.lock(); defer { lock.unlock() }; return _queryCount }
+        set { lock.lock(); _queryCount = newValue; lock.unlock() }
+    }
+    private static var _queryMs: Double = 0.0
+    static var queryMs: Double {
+        get { lock.lock(); defer { lock.unlock() }; return _queryMs }
+        set { lock.lock(); _queryMs = newValue; lock.unlock() }
+    }
+    // Clipboard history size, published by ClipboardStore
+    // (keyboard only; the host app never sets these). Count
+    // and bytes are last-known when unloaded.
+    private static var _clipboardCount: Int = 0
+    static var clipboardCount: Int {
+        get { lock.lock(); defer { lock.unlock() }; return _clipboardCount }
+        set { lock.lock(); _clipboardCount = newValue; lock.unlock() }
+    }
+    private static var _clipboardTextBytes: Int = 0
+    static var clipboardTextBytes: Int {
+        get { lock.lock(); defer { lock.unlock() }; return _clipboardTextBytes }
+        set { lock.lock(); _clipboardTextBytes = newValue; lock.unlock() }
+    }
+    private static var _clipboardLoaded: Bool = false
+    static var clipboardLoaded: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return _clipboardLoaded }
+        set { lock.lock(); _clipboardLoaded = newValue; lock.unlock() }
+    }
+    // Engine cache occupancy, published by the gear panel
+    // right before summary() (Engine is keyboard/app only).
+    static var cacheLine = ""
+    // Subsystem occupancy (LLM/cloud caches, model state),
+    // published by the gear panel before summary().
+    static var subsystemLine = ""
+    // Panel open/close footprint snapshots (last 12), so a
+    // footprint jump can be attributed to a panel transition
+    // instead of guessed from the final number alone.
+    static var panelSnapshots: [String] = []
+    /// KeyboardViewController deinits this process, so the
+    /// log can confirm controllers are actually released
+    /// between appearances instead of accumulating.
+    static var controllerDeinitCount = 0
+    /// View-tree size, published once when the log is
+    /// copied (counting recursively per panel switch put
+    /// diagnostic cost on the switch hot path).
+    static var currentViewCount = -1
+    // ANE diagnostics (diagnosis only, no behaviour):
+    // compute-plan summary cached as one string after
+    // model load, rerank error count + last error text,
+    // available memory recorded before model load, and
+    // total rerank calls for a per-minute rate.
+    private static var _aneLine: String = ""
+    static var aneLine: String {
+        get { lock.lock(); defer { lock.unlock() }; return _aneLine }
+        set { lock.lock(); _aneLine = newValue; lock.unlock() }
+    }
+    private static var _phraseLine: String = ""
+    static var phraseLine: String {
+        get { lock.lock(); defer { lock.unlock() }; return _phraseLine }
+        set { lock.lock(); _phraseLine = newValue; lock.unlock() }
+    }
+    private static var _gramLine: String = ""
+    static var gramLine: String {
+        get { lock.lock(); defer { lock.unlock() }; return _gramLine }
+        set { lock.lock(); _gramLine = newValue; lock.unlock() }
+    }
+    private static var _rerankErrorCount: Int = 0
+    static var rerankErrorCount: Int {
+        get { lock.lock(); defer { lock.unlock() }; return _rerankErrorCount }
+        set { lock.lock(); _rerankErrorCount = newValue; lock.unlock() }
+    }
+    private static var _rerankLastError: String = ""
+    static var rerankLastError: String {
+        get { lock.lock(); defer { lock.unlock() }; return _rerankLastError }
+        set { lock.lock(); _rerankLastError = newValue; lock.unlock() }
+    }
+    private static var _availMemBeforeLoadMB: Double = -1.0
+    static var availMemBeforeLoadMB: Double {
+        get { lock.lock(); defer { lock.unlock() }; return _availMemBeforeLoadMB }
+        set { lock.lock(); _availMemBeforeLoadMB = newValue; lock.unlock() }
+    }
+    private static var _rerankTotal: Int = 0
+    static var rerankTotal: Int {
+        get { lock.lock(); defer { lock.unlock() }; return _rerankTotal }
+        set { lock.lock(); _rerankTotal = newValue; lock.unlock() }
+    }
+    // Footprint tracking across reranks (1.1.6 grew
+    // 28.8 -> 43.3MB with typing while every cache
+    // stayed in the hundreds of KB): first/last/peak
+    // footprint sampled after each rerank, tier switch
+    // count + footprint around the last switch, and
+    // compute-plan diagnosis count, so the next log
+    // attributes growth to per-rerank creep, a tier
+    // switch, or repeated diagnosis instead of guessing.
+    static var memFirstMB = -1.0
+    static var memLastMB = -1.0
+    static var memPeakMB = -1.0
+    static var memPeakAtRerank = 0
+    private static var _tierSwitches: Int = 0
+    static var tierSwitches: Int {
+        get { lock.lock(); defer { lock.unlock() }; return _tierSwitches }
+        set { lock.lock(); _tierSwitches = newValue; lock.unlock() }
+    }
+    private static var _tierSwitchLine: String = ""
+    static var tierSwitchLine: String {
+        get { lock.lock(); defer { lock.unlock() }; return _tierSwitchLine }
+        set { lock.lock(); _tierSwitchLine = newValue; lock.unlock() }
+    }
+    private static var _diagnoseCount: Int = 0
+    static var diagnoseCount: Int {
+        get { lock.lock(); defer { lock.unlock() }; return _diagnoseCount }
+        set { lock.lock(); _diagnoseCount = newValue; lock.unlock() }
+    }
+    // Per-rerank footprint delta (after - before, sampled
+    // around scoreLocked): cumulative sum + last value, so
+    // growth can be attributed to reranks themselves vs
+    // everything else between them (panels, VC rebuilds,
+    // glyph caches). Counted only when the rerank counter
+    // actually advanced (model unavailable = no rerank).
+    static var rerankDeltaSumMB = 0.0
+    static var rerankDeltaLastMB = 0.0
+    static var rerankDeltaCount = 0
+    static func recordRerankFootprint(beforeMB: Double,
+                                       counted: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        let mb = footprintMB()
+        guard mb > 0 else { return }
+        if counted, beforeMB > 0 {
+            rerankDeltaLastMB = mb - beforeMB
+            rerankDeltaSumMB += rerankDeltaLastMB
+            rerankDeltaCount += 1
+        }
+        if memFirstMB < 0 { memFirstMB = mb }
+        memLastMB = mb
+        if mb > memPeakMB {
+            memPeakMB = mb
+            memPeakAtRerank = rerankTotal
+        }
+    }
+    /// Live malloc bytes across all zones (size_in_use).
+    /// Compared against footprint this separates live
+    /// objects from pages malloc took and never returned:
+    /// footprint up + in-use flat = arena retention;
+    /// both up together = something is really retained.
+    static func mallocInUseMB() -> Double {
+        var stats = malloc_statistics_t()
+        malloc_zone_statistics(nil, &stats)
+        return Double(stats.size_in_use) / 1_048_576
+    }
+    /// Full malloc ledger, copied-log only: allocated minus
+    /// in-use is fragmentation / arena retention, in-use
+    /// climbing is live objects, max is the high-water mark.
+    static func mallocStatsLine() -> String {
+        var stats = malloc_statistics_t()
+        malloc_zone_statistics(nil, &stats)
+        func mb(_ v: Int) -> Double { Double(v) / 1_048_576 }
+        return String(
+            format: "malloc: blocksInUse=%d inUse=%.1f "
+                + "allocated=%.1f frag=%.1f",
+            Int(stats.blocks_in_use), mb(stats.size_in_use),
+            mb(stats.size_allocated),
+            mb(stats.size_allocated - stats.size_in_use))
+    }
+    // Live-object counts (init/deinit pairs): old panels /
+    // keys / controllers really released, or accumulating?
+    // Main-thread view lifecycle only, except candidate
+    // buttons which are also created on the main thread.
+    static var liveControllers = 0
+    static var liveKeys = 0
+    static var liveCandidateButtons = 0
+    static var livePanelViews = 0
+    static func liveLine() -> String {
+        String(format: "live: vc=%d keys=%d candBtn=%d panels=%d",
+               liveControllers, liveKeys,
+               liveCandidateButtons, livePanelViews)
+    }
+    // Per-stage footprint delta accumulation (panel build /
+    // VC load / learning persist): sum + count + last, so
+    // baseline lift is attributed by operation class.
+    static var stageDeltaSum: [String: Double] = [:]
+    static var stageDeltaCount: [String: Int] = [:]
+    static var stageDeltaLast: [String: Double] = [:]
+    static func recordStageDelta(_ name: String,
+                                 beforeMB: Double) {
+        lock.lock(); defer { lock.unlock() }
+        guard beforeMB > 0 else { return }
+        let delta = footprintMB() - beforeMB
+        stageDeltaSum[name, default: 0] += delta
+        stageDeltaCount[name, default: 0] += 1
+        stageDeltaLast[name] = delta
+    }
+    static func stageDeltaLine() -> String {
+        lock.lock(); defer { lock.unlock() }
+        let parts = stageDeltaCount.keys.sorted().map {
+            name -> String in
+            // persist runs on a background queue; its delta is
+            // whole-process footprint and mixes in other
+            // threads' work, so it is a trend only.
+            String(format: "%@ sum=%.1f n=%d last=%.2f",
+                   name == "persist" ? "persist(trend-only)" : name,
+                   stageDeltaSum[name] ?? 0,
+                   stageDeltaCount[name] ?? 0,
+                   stageDeltaLast[name] ?? 0)
+        }
+        return "stagedelta: "
+            + (parts.isEmpty ? "none"
+               : parts.joined(separator: " | "))
+    }
+    /// Headroom before jetsam, for reference only: the
+    /// real limit is not a fixed number we may assume,
+    /// footprint + available is only an estimate of it.
+    static func availMB() -> Double {
+        Double(os_proc_available_memory()) / 1_048_576
+    }
+    // Lifecycle snapshots (viewDidLoad / viewWillAppear /
+    // deinit, last 12): footprint + malloc in-use + avail,
+    // so VC rebuilds (vcDeinit climbing) can be priced
+    // separately from rerank creep.
+    static var lifecycleSnapshots: [String] = []
+    static func recordLifecycle(_ name: String) {
+        lock.lock(); defer { lock.unlock() }
+        lifecycleSnapshots.append(String(
+            format: "%@ mem=%.1f mallocInUse=%.1f avail=%.1f",
+            name, footprintMB(), mallocInUseMB(), availMB()))
+        if lifecycleSnapshots.count > 12 {
+            lifecycleSnapshots.removeFirst(
+                lifecycleSnapshots.count - 12)
+        }
+    }
+    // Last panel close (settings/clipboard -> letters):
+    // footprint before the switch vs next runloop after,
+    // answering whether opening a panel to copy the log
+    // inflates the number permanently or only while open.
+    static var panelCloseLine = ""
+    static func recordPanelClose(from: String,
+                                 beforeMB: Double) {
+        lock.lock(); defer { lock.unlock() }
+        panelCloseLine = String(
+            format: "panelClose: %@->letters %.1f->%.1fMB",
+            from, beforeMB, footprintMB())
+    }
+    /// VM region attribution by user_tag, run only when
+    /// the log is copied: dirtied+swapped pages per tag
+    /// into a fixed 256-entry table (no per-region
+    /// allocation), bucketed malloc / CoreGraphics /
+    /// IOSurface / CoreAnimation / other, plus the top
+    /// raw tags so bucket labels stay verifiable.
+    /// Tag numbers are VM_MEMORY_* from
+    /// <mach/vm_statistics.h>: malloc family 1-13,
+    /// LayerKit/CoreAnimation 51, CGImage 52, CG data
+    /// 54-57, ImageIO 70, IOSurface 88. (The old bucket
+    /// table had these shifted, so the 13MB IOSurface
+    /// head hid inside "other" for several logs.)
+    static func vmTagSummary() -> String {
+        var totals = [UInt64](repeating: 0, count: 256)
+        var address: vm_address_t = 0
+        var depth: UInt32 = 0
+        let page = UInt64(vm_kernel_page_size)
+        var iterations = 0
+        while iterations < 200_000 {
+            iterations += 1
+            var size: vm_size_t = 0
+            var info = vm_region_submap_info_64()
+            var count = mach_msg_type_number_t(
+                MemoryLayout<vm_region_submap_info_64>.stride
+                    / MemoryLayout<Int32>.stride)
+            let kr = withUnsafeMutablePointer(to: &info) {
+                pointer in
+                pointer.withMemoryRebound(
+                    to: Int32.self, capacity: Int(count)) {
+                    vm_region_recurse_64(
+                        mach_task_self_, &address, &size,
+                        &depth, $0, &count)
+                }
+            }
+            guard kr == KERN_SUCCESS, size > 0 else { break }
+            if info.is_submap != 0 {
+                depth += 1
+                continue
+            }
+            let dirty = (UInt64(info.pages_dirtied)
+                + UInt64(info.pages_swapped_out)) * page
+            let tag = Int(info.user_tag)
+            if tag < totals.count {
+                totals[tag] += dirty
+            } else {
+                totals[0] += dirty
+            }
+            address += size
+        }
+        func bucket(_ tags: [Int]) -> Double {
+            Double(tags.reduce(UInt64(0)) { $0 + totals[$1] })
+                / 1_048_576
+        }
+        let mallocMB = bucket([1, 2, 3, 4, 6, 7, 8, 9, 11,
+                               12, 13])
+        let cgMB = bucket([52, 54, 55, 56, 57, 70])
+        let surfaceMB = bucket([88])
+        let caMB = bucket([51])
+        let totalMB = Double(totals.reduce(0, +)) / 1_048_576
+        let otherMB = max(0, totalMB - mallocMB - cgMB
+            - surfaceMB - caMB)
+        let top = totals.enumerated()
+            .filter { $0.element > 0 }
+            .sorted { $0.element > $1.element }
+            .prefix(6)
+            .map { String(format: "tag%d=%.1f", $0.offset,
+                          Double($0.element) / 1_048_576) }
+            .joined(separator: " ")
+        return String(
+            format: "vmtags(dirtyMB): malloc=%.1f cg=%.1f "
+                + "iosurface=%.1f ca=%.1f other=%.1f "
+                + "total=%.1f top[%@]",
+            mallocMB, cgMB, surfaceMB, caMB, otherMB,
+            totalMB, top)
+    }
+    static let processStart = Date()
+    static func recordRerankError(_ error: Error) {
+        lock.lock(); defer { lock.unlock() }
+        rerankErrorCount += 1
+        rerankLastError = String(describing: error)
+    }
+    static func footprintMB() -> Double {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<task_vm_info_data_t>.size
+                / MemoryLayout<integer_t>.size)
+        let ok = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self,
+                                 capacity: Int(count)) {
+                task_info(mach_task_self_,
+                          task_flavor_t(TASK_VM_INFO),
+                          $0, &count)
+            }
+        } == KERN_SUCCESS
+        return ok ? Double(info.phys_footprint) / 1_048_576 : -1
+    }
+    static func recordPanel(_ name: String, phase: String) {
+        lock.lock(); defer { lock.unlock() }
+        panelSnapshots.append(String(
+            format: "%@ %@ mem=%.1f",
+            name, phase, footprintMB()))
+        if panelSnapshots.count > 12 {
+            panelSnapshots.removeFirst(
+                panelSnapshots.count - 12)
+        }
+    }
+    static func recordSeg(buffer: String, top: [String]) {
+        lock.lock(); defer { lock.unlock() }
+        guard buffer.count >= 8, !top.isEmpty else { return }
+        let line = "\(buffer) -> \(top.prefix(3).joined(separator: " / "))"
+        if segSamples.last == line { return }
+        segSamples.append(line)
+        if segSamples.count > 60 { segSamples.removeFirst(segSamples.count - 60) }
+    }
+    /// Rerank outcome for the same buffer: top 3 after
+    /// reranking and whether the order was actually
+    /// applied to the strip. recordSeg alone only shows
+    /// engine order, so same-sound misses could not be
+    /// attributed to beam vs blend weight vs stale drop.
+    static func recordSegRerank(buffer: String,
+                                top: [String],
+                                applied: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        guard buffer.count >= 8, !top.isEmpty else { return }
+        let line = "\(buffer) -> rerank["
+            + (applied ? "applied" : "not-applied") + "]: "
+            + top.prefix(3).joined(separator: " / ")
+        if segSamples.last == line { return }
+        segSamples.append(line)
+        if segSamples.count > 60 {
+            segSamples.removeFirst(segSamples.count - 60)
+        }
+    }
+    /// Rerank diagnostics (diagnosis only, no behaviour): the
+    /// last 20 reranks with top-10 before/after, engine score,
+    /// model logp, source, context, tier and dropped rows.
+    /// Bounded ring (a few KB), same lock as the rest.
+    private static var rerankDetails: [String] = []
+    private static var rerankDetailSeq = 0
+    static func recordRerankDetail(_ entry: String) {
+        lock.lock(); defer { lock.unlock() }
+        rerankDetailSeq += 1
+        rerankDetails.append("#\(rerankDetailSeq) " + entry)
+        if rerankDetails.count > 20 {
+            rerankDetails.removeFirst(rerankDetails.count - 20)
+        }
+    }
+    private static func rerankDetailSnapshot() -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return rerankDetails
+    }
+    static func recordCompute(_ t0: CFAbsoluteTime, bufferCount: Int) {
+        lock.lock(); defer { lock.unlock() }
+        let bucket = bufferCount <= 8 ? 0
+            : bufferCount <= 16 ? 1 : bufferCount <= 24 ? 2 : 3
+        record(&compute[bucket], t0)
+    }
+
+    /// BariStore appends the team identifier to App IDs and
+    /// app groups when resigning, so the group that actually
+    /// exists may carry the team suffix from our bundle id.
+    static func appGroupCandidates() -> [String] {
+        let base = "group.com.bianyuan.shuangpin"
+        var groups = [base]
+        if let bundleID = Bundle.main.bundleIdentifier {
+            for part in bundleID.split(separator: ".")
+            where part.count == 10
+                && part.allSatisfy({ $0.isLetter || $0.isNumber }) {
+                groups.append(base + "." + part)
+                groups.append("group." + part
+                              + ".com.bianyuan.shuangpin")
+            }
+        }
+        return groups
+    }
+
+    static func summary() -> String {
+        func line(_ name: String, _ v: [Double]) -> String {
+            guard !v.isEmpty else { return "\(name): none" }
+            let sorted = v.sorted()
+            let avg = v.reduce(0, +) / Double(v.count)
+            let p95 = sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
+            return String(format: "%@: n=%d avg=%.2f p95=%.2f max=%.2f ms",
+                          name, v.count, avg, p95, sorted.last ?? 0)
+        }
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(
+            MemoryLayout<task_vm_info_data_t>.size
+                / MemoryLayout<integer_t>.size)
+        let footprint = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self,
+                                 capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO),
+                          $0, &count)
+            }
+        } == KERN_SUCCESS
+            ? Double(info.phys_footprint) / 1_048_576 : -1
+        var appGroupLine = "appgroup: nil bundle="
+            + (Bundle.main.bundleIdentifier ?? "?")
+        for group in appGroupCandidates() {
+            if FileManager.default.containerURL(
+                forSecurityApplicationGroupIdentifier: group) != nil {
+                let probe = UserDefaults(suiteName: group)?
+                    .string(forKey: "appgroup_probe")
+                appGroupLine = "appgroup: ok " + group + " "
+                    + (probe ?? "no-probe")
+                break
+            }
+        }
+        // phys_footprint decomposition: internal = dirty
+        // anonymous heap (the part that can jetsam us),
+        // external = file-backed/mmap resident (clean pages
+        // the OS can purge), compressed = swapped-out dirty.
+        // A high footprint with low internal is mostly
+        // purgeable mmap (dictionary/model/wordfreq), not a
+        // heap leak; internal tracking footprint is heap.
+        // NOTE: footprint is the jetsam ledger and does NOT
+        // equal internal + compressed (it also counts e.g.
+        // IOKit-mapped dirty pages and excludes some
+        // internal accounting); mem < internal is expected,
+        // not a formula change. avail is os_proc_available_
+        // memory at copy time; footprint+avail only
+        // estimates the limit, it is not a fixed cap.
+        func mb(_ v: UInt64) -> Double { Double(v) / 1_048_576 }
+        let avail = availMB()
+        let memLine = String(
+            format: "mem: %.1f MB internal=%.1f external=%.1f "
+                + "compressed=%.1f resident=%.1f "
+                + "mallocInUse=%.1f avail=%.1f sum~%.1f",
+            footprint, mb(info.internal), mb(info.external),
+            mb(info.compressed), mb(info.resident_size),
+            mallocInUseMB(), avail, footprint + avail)
+        // Model load history persisted across extension
+        // process restarts (written by VimeMLReranker):
+        // answers whether ANE specialization is cached
+        // between launches or paid again every time.
+        let loadHistory = UserDefaults.standard
+            .stringArray(forKey: "vimeml_load_ms_history")
+            ?? []
+        let vmLine = vmTagSummary()
+        let clipboardFileKB = Double(ClipboardHistory.fileSize) / 1024
+        // Everything below only formats in-memory state.
+        lock.lock()
+        defer { lock.unlock() }
+        let mallocLine = mallocStatsLine()
+        let liveObjectsLine = liveLine()
+        let stageLine = stageDeltaLine()
+        var lines: [String] = [appGroupLine, memLine,
+                mallocLine, liveObjectsLine, stageLine,
+                String(format: "clipboard: items=%d textKB=%.0f "
+                    + "fileKB=%.0f loaded=%d",
+                    clipboardCount,
+                    Double(clipboardTextBytes) / 1024,
+                    clipboardFileKB,
+                    clipboardLoaded ? 1 : 0),
+                cacheLine.isEmpty ? "caches: n/a" : cacheLine,
+                subsystemLine.isEmpty
+                    ? "subsys: n/a" : subsystemLine,
+                String(format: "memtrack: rerank n=%d "
+                    + "first=%.1f last=%.1f peak=%.1f@%d "
+                    + "deltaSum=%.1f deltaLast=%.2f deltaN=%d "
+                    + "tierSwitches=%d diag=%d %@",
+                    rerankTotal, memFirstMB, memLastMB,
+                    memPeakMB, memPeakAtRerank,
+                    rerankDeltaSumMB, rerankDeltaLastMB,
+                    rerankDeltaCount,
+                    tierSwitches, diagnoseCount,
+                    tierSwitchLine),
+                vmLine,
+                "lifecycle: " + (lifecycleSnapshots.isEmpty
+                    ? "none"
+                    : lifecycleSnapshots
+                        .joined(separator: " | ")),
+                panelCloseLine.isEmpty
+                    ? "panelClose: none" : panelCloseLine,
+                "loadMs: " + (loadHistory.isEmpty
+                    ? "none"
+                    : loadHistory.joined(separator: " | ")),
+                "panels: " + (panelSnapshots.isEmpty
+                    ? "none"
+                    : panelSnapshots.joined(separator: " | "))
+                    + " viewsNow=\(currentViewCount)"
+                    + " vcDeinit=\(controllerDeinitCount)",
+                aneLine.isEmpty ? "ane: n/a" : aneLine,
+                phraseLine.isEmpty ? "phrase: n/a" : phraseLine,
+                gramLine.isEmpty ? "gram: n/a" : gramLine,
+                String(format: "rerankErr: n=%d last=%@",
+                       rerankErrorCount,
+                       rerankLastError.isEmpty
+                           ? "none" : rerankLastError),
+                String(format: "thermal: %@ rerankPerMin=%.1f "
+                           + "availMemBeforeLoad=%.1fMB",
+                       String(describing:
+                           ProcessInfo.processInfo.thermalState),
+                       Double(rerankTotal) / max(1.0 / 60.0,
+                           Date().timeIntervalSince(processStart)
+                               / 60.0),
+                       availMemBeforeLoadMB),
+                line("key", key), line("strip", strip),
+                line("flush", flush), line("rerank", rerank),
+                line("compute<=8", compute[0]),
+                line("compute<=16", compute[1]),
+                line("compute<=24", compute[2]),
+                line("compute>24", compute[3])]
+        var text = lines
+            .joined(separator: "\n")
+            + "\n" + stages.keys.sorted().map { line($0, stages[$0] ?? []) }
+                .joined(separator: "\n")
+            + String(format: "\nquery: n=%d total=%.1f ms", queryCount, queryMs)
+            + "\n--- seg ---\n" + segSamples.joined(separator: "\n")
+        text += "\n--- rerank detail (last 20; bN>aN = rank before>after, "
+        text += "e = engine score, m = model logp sum, bl = m*200+e, "
+        text += "L = learned boost) ---\n"
+        text += rerankDetailSnapshot().joined(separator: "\n")
+        return text
+    }
+}

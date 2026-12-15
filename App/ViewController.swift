@@ -1,0 +1,882 @@
+import SwiftUI
+import UIKit
+
+final class ViewController: UIViewController {
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        let host = UIHostingController(rootView: HomeView())
+        addChild(host)
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.topAnchor.constraint(equalTo: view.topAnchor),
+            host.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            host.view.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            host.view.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        ])
+        host.didMove(toParent: self)
+    }
+}
+
+// Home layout follows the WeChat IME home page: mint background,
+// logo + name header, big group titles, two-column white cards
+// (line icon, title, grey subtitle, chevron) pushing sub-pages.
+private struct HomeView: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var config = LLMConfig.load()
+    @State private var testStatus = ""
+    @State private var testing = false
+    @State private var models: [String] = []
+    @State private var fetchingModels = false
+    @State private var modelStatus = ""
+    @State private var testText = ""
+    @State private var promptAlert: String?
+    @State private var cloudCandidates = Settings.cloudCandidates
+    @State private var localRerank = Settings.localRerank
+    @State private var fallingLeaves = Settings.fallingLeaves
+    @State private var leavesStyle = Settings.fallingLeavesStyle
+    @State private var catPaw = Settings.catPaw
+    @State private var catPawStyle = Settings.catPawStyle
+    @State private var requestStatus = ""
+    @State private var dictionaries: [CloudDictionary] = []
+    @State private var dictionaryStatus: [String: String] = [:]
+    @State private var dictionaryBusy = false
+    @State private var dictionaryMessage = ""
+    @State private var modelBusy = false
+    @State private var modelMessage = ""
+    @State private var gramBusy = false
+    @State private var gramMessage = ""
+    @State private var clipboardStatsText = ""
+    @State private var clipboardBusy = false
+    @State private var clipboardMessage = ""
+    @State private var clipboardClearConfirm = false
+
+    private var pageBackground: Color {
+        colorScheme == .dark
+            ? Color(uiColor: .systemBackground)
+            : Color(red: 0.90, green: 0.96, blue: 0.94)
+    }
+
+    private var cardBackground: Color {
+        colorScheme == .dark
+            ? Color(uiColor: .secondarySystemBackground)
+            : .white
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 28) {
+                    header
+                    groupTitle("功能")
+                    LazyVGrid(columns: gridColumns, spacing: 14) {
+                        NavigationLink {
+                            testPage
+                        } label: {
+                            card(icon: "keyboard",
+                                 title: "输入测试",
+                                 subtitle: "点这里试键盘")
+                        }
+                        NavigationLink {
+                            enablePage
+                        } label: {
+                            card(icon: "checkmark.circle",
+                                 title: "启用说明",
+                                 subtitle: "添加键盘与完全访问")
+                        }
+                    }
+                    groupTitle("设置")
+                    LazyVGrid(columns: gridColumns, spacing: 14) {
+                        NavigationLink {
+                            llmPage
+                        } label: {
+                            card(icon: "sparkles",
+                                 title: "大模型",
+                                 subtitle: llmSubtitle)
+                        }
+                        NavigationLink {
+                            promptsPage
+                        } label: {
+                            card(icon: "text.bubble",
+                                 title: "大模型提示词",
+                                 subtitle: promptsCustomized
+                                     ? "已自定义" : "默认")
+                        }
+                        NavigationLink {
+                            keyboardSettingsPage
+                        } label: {
+                            card(icon: "slider.horizontal.3",
+                                 title: "键盘设置",
+                                 subtitle: "词库、云端、落叶")
+                        }
+                        NavigationLink {
+                            aboutPage
+                        } label: {
+                            card(icon: "info.circle",
+                                 title: "关于",
+                                 subtitle: "功能清单")
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 12)
+                .padding(.bottom, 32)
+            }
+            .background(pageBackground.ignoresSafeArea())
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar(.hidden, for: .navigationBar)
+            .onChange(of: config.enabled) { _ in save() }
+            .onAppear {
+                if config.associationPrompt.isEmpty {
+                    config.associationPrompt =
+                        LLMClient.defaultAssociationPrompt
+                }
+                if config.correctionPrompt.isEmpty {
+                    config.correctionPrompt =
+                        LLMClient.defaultCorrectionPrompt
+                }
+                if config.sentencePrompt.isEmpty {
+                    config.sentencePrompt = LLMClient.defaultSentencePrompt
+                }
+            }
+            .onDisappear { save() }
+        }
+    }
+
+    private var gridColumns: [GridItem] {
+        [GridItem(.flexible(), spacing: 14),
+         GridItem(.flexible(), spacing: 14)]
+    }
+
+    private var header: some View {
+        HStack(spacing: 14) {
+            Image("Logo")
+                .resizable()
+                .scaledToFill()
+                .frame(width: 52, height: 52)
+                .clipShape(Circle())
+            Text("自然双拼")
+                .font(.title2.bold())
+                .foregroundStyle(.primary)
+            Spacer()
+        }
+        .padding(.top, 8)
+    }
+
+    private func groupTitle(_ text: String) -> some View {
+        Text(text)
+            .font(.title3.bold())
+            .foregroundStyle(.primary)
+    }
+
+    private func card(icon: String, title: String,
+                      subtitle: String) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 26, weight: .light))
+                .foregroundStyle(.primary)
+                .frame(height: 32, alignment: .leading)
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.headline)
+                    .foregroundStyle(.primary)
+                Image(systemName: "chevron.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            Text(subtitle)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+                .lineLimit(2)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, minHeight: 132, alignment: .topLeading)
+        .padding(18)
+        .background(cardBackground,
+                    in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private var llmSubtitle: String {
+        guard config.enabled else { return "未开启" }
+        return config.model.isEmpty
+            ? "已开启" : "已开启 · \(config.model)"
+    }
+
+    // MARK: - Sub-pages (existing forms, unchanged logic)
+
+    private var testPage: some View {
+        Form {
+            Section("输入测试") {
+                TextField("点这里测试输入", text: $testText)
+                TextEditor(text: $testText)
+                    .frame(minHeight: 90)
+            }
+        }
+        .navigationTitle("输入测试")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var enablePage: some View {
+        Form {
+            Section("启用") {
+                Label("设置 → 通用 → 键盘 → 键盘 → 添加新键盘，选「自然双拼」",
+                      systemImage: "keyboard")
+                Label("剪贴板、词库导入和大模型联想需要开启「完全访问」",
+                      systemImage: "lock.open")
+                Label("安装包不带词库，在「键盘设置」里点检查词库更新",
+                      systemImage: "books.vertical")
+            }
+            .font(.subheadline)
+        }
+        .navigationTitle("启用说明")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var llmPage: some View {
+        Form {
+            Section {
+                Toggle("大模型联想", isOn: $config.enabled)
+                if config.enabled {
+                    TextField("接口地址，如 https://api.deepseek.com/v1",
+                              text: $config.baseURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+                    SecureField("API Key", text: $config.apiKey)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    if models.isEmpty {
+                        HStack {
+                            Text("模型")
+                            Spacer()
+                            Text(config.model.isEmpty ? "未选择" : config.model)
+                                .foregroundStyle(.secondary)
+                        }
+                    } else {
+                        Picker("模型", selection: $config.model) {
+                            ForEach(models, id: \.self) { model in
+                                Text(model).tag(model)
+                            }
+                        }
+                        .onChange(of: config.model) { _ in save() }
+                    }
+                    Button {
+                        save()
+                        fetchModels()
+                    } label: {
+                        if fetchingModels {
+                            ProgressView()
+                        } else {
+                            Text("获取模型列表")
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(fetchingModels)
+                    if !modelStatus.isEmpty {
+                        Text(modelStatus)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button {
+                        save()
+                        testConnection()
+                    } label: {
+                        if testing {
+                            ProgressView()
+                        } else {
+                            Text("保存并测试连接")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(testing)
+                    if !testStatus.isEmpty {
+                        Text(testStatus)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("开启后配置接口地址、Key 和模型，候选栏会出模型预测的下个词。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("大模型")
+            } footer: {
+                Text("上屏一个词后，键盘会把光标前最近一小段文字发给模型，候选栏出它预测的下个词。只发当前上下文，不发剪贴板。配置保存在本机，键盘通过 App Group 读取。")
+            }
+        }
+        .navigationTitle("大模型")
+        .navigationBarTitleDisplayMode(.inline)
+        .onDisappear { save() }
+    }
+
+    private var promptsPage: some View {
+        Form {
+            Section {
+                promptEditor("联想提示词", text: $config.associationPrompt)
+                promptEditor("纠错提示词", text: $config.correctionPrompt)
+                promptEditor("整句提示词", text: $config.sentencePrompt)
+                Button("保存提示词") {
+                    let prompts = [config.associationPrompt,
+                                   config.correctionPrompt,
+                                   config.sentencePrompt]
+                    if prompts.contains(where: {
+                        $0.trimmingCharacters(
+                            in: .whitespacesAndNewlines).isEmpty
+                    }) {
+                        promptAlert = "保存失败：提示词不能为空。"
+                    } else {
+                        save()
+                        promptAlert = "已保存，键盘通过 App Group 读取。"
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                Button("恢复默认提示词") {
+                    config.associationPrompt =
+                        LLMClient.defaultAssociationPrompt
+                    config.correctionPrompt =
+                        LLMClient.defaultCorrectionPrompt
+                    config.sentencePrompt =
+                        LLMClient.defaultSentencePrompt
+                    save()
+                    promptAlert = "已恢复默认并保存。"
+                }
+                .foregroundStyle(.secondary)
+            } header: {
+                Text("大模型提示词")
+            } footer: {
+                Text("改完保存即可，调优不用更新 App。输出格式的硬性限定内置在键盘里，改提示词不会破坏它。")
+            }
+        }
+        .navigationTitle("大模型提示词")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert("提示", isPresented: Binding(
+                get: { promptAlert != nil },
+                set: { if !$0 { promptAlert = nil } })) {
+                Button("确定", role: .cancel) { promptAlert = nil }
+            } message: {
+                Text(promptAlert ?? "")
+            }
+    }
+
+    private var keyboardSettingsPage: some View {
+        Form {
+            Section {
+                if SharedContainer.isAvailable {
+                    Button(dictionaryBusy
+                        ? "词库更新中…" : "检查词库更新") {
+                        checkDictionaryUpdates()
+                    }
+                    .disabled(dictionaryBusy)
+                    ForEach(dictionaries, id: \.id) { dictionary in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(dictionary.name)
+                                Text(dictionaryRowSubtitle(dictionary))
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Text(dictionaryStatus[dictionary.id]
+                                ?? dictionaryRowState(dictionary))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if !dictionaryMessage.isEmpty {
+                        Text(dictionaryMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button(modelButtonTitle) {
+                        installModel()
+                    }
+                    .disabled(modelBusy)
+                    if !modelMessage.isEmpty {
+                        Text(modelMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button(gramButtonTitle) {
+                        installGram()
+                    }
+                    .disabled(gramBusy)
+                    if !gramMessage.isEmpty {
+                        Text(gramMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("语法模型来自万象拼音 RIME-LMDG（amzxyz，CC BY 4.0），已蒸馏瘦身；下载后键盘用搭配片段辅助候选排序，不发送任何数据。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    // No App Group container: files still live
+                    // in the keyboard, so fall back to the
+                    // pending-request flags.
+                    Button("检查词库更新") {
+                        Settings.pendingDictionaryUpdate = true
+                        requestStatus = "已记录，下次打开键盘时自动检查并导入"
+                    }
+                    Button("下载 / 更新本地大模型（约23MB）") {
+                        Settings.pendingModelDownload = true
+                        requestStatus = "已记录，下次打开键盘时自动下载"
+                    }
+                }
+                Button("从剪贴板批量导入到剪贴板历史（每行一条）") {
+                    let text = UIPasteboard.general.string ?? ""
+                    let separator = text.contains("\n---\n")
+                        ? "\n---\n" : "\n"
+                    let lines = text.components(separatedBy: separator)
+                        .map { $0.trimmingCharacters(
+                            in: .whitespacesAndNewlines) }
+                        .filter { !$0.isEmpty }
+                    if lines.isEmpty {
+                        requestStatus = "剪贴板是空的"
+                    } else {
+                        Settings.pendingBulkImport = lines
+                        requestStatus = "已记录 \(lines.count) 条，下次打开键盘时导入"
+                    }
+                }
+                if !requestStatus.isEmpty {
+                    Text(requestStatus)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("词库与模型")
+            } footer: {
+                Text(SharedContainer.isAvailable
+                    ? "词库和模型保存在共享容器里，这里更新完键盘下次打开自动生效。"
+                    : "共享容器不可用，词库和模型保存在键盘里，这里点完下次打开键盘自动执行。")
+            }
+            if SharedContainer.isAvailable {
+                Section {
+                    if !clipboardStatsText.isEmpty {
+                        Text(clipboardStatsText)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button(clipboardBusy
+                        ? "整理中…" : "整理剪贴板历史（去重重写）") {
+                        compactClipboard()
+                    }
+                    .disabled(clipboardBusy)
+                    Button("清空剪贴板历史", role: .destructive) {
+                        clipboardClearConfirm = true
+                    }
+                    .disabled(clipboardBusy)
+                    if !clipboardMessage.isEmpty {
+                        Text(clipboardMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                } header: {
+                    Text("剪贴板历史")
+                } footer: {
+                    Text("历史保存在共享容器里，这里负责整理和清空；复制内容仍由键盘在打开时收进来，整理完键盘下次打开自动生效。")
+                }
+            }
+            Section {
+                Toggle("云端词库候选", isOn: $cloudCandidates)
+                    .onChange(of: cloudCandidates) { value in
+                        Settings.cloudCandidates = value
+                    }
+                Toggle("本地模型重排", isOn: $localRerank)
+                    .onChange(of: localRerank) { value in
+                        Settings.localRerank = value
+                    }
+            } header: {
+                Text("候选")
+            } footer: {
+                Text("云端候选只发送当前拼音码；本地重排不发送任何数据。")
+            }
+            Section {
+                Toggle("落叶效果", isOn: $fallingLeaves)
+                    .onChange(of: fallingLeaves) { value in
+                        Settings.fallingLeaves = value
+                    }
+                if fallingLeaves {
+                    Picker("样式", selection: $leavesStyle) {
+                        Text("枫叶").tag("maple")
+                        Text("银杏").tag("ginkgo")
+                        Text("樱花").tag("sakura")
+                        Text("雪花").tag("snow")
+                        Text("柳叶").tag("willow")
+                        Text("混合").tag("mixed")
+                    }
+                    .onChange(of: leavesStyle) { value in
+                        Settings.fallingLeavesStyle = value
+                    }
+                }
+                Toggle("小猫拍键", isOn: $catPaw)
+                    .onChange(of: catPaw) { value in
+                        Settings.catPaw = value
+                    }
+                if catPaw {
+                    Picker("猫的形象", selection: $catPawStyle) {
+                        Text("橘猫").tag("orange")
+                        Text("黑猫").tag("black")
+                        Text("白猫").tag("white")
+                        Text("三花").tag("calico")
+                        Text("灰猫").tag("gray")
+                    }
+                    .onChange(of: catPawStyle) { value in
+                        Settings.catPawStyle = value
+                    }
+                }
+            } header: {
+                Text("外观")
+            } footer: {
+                Text("键盘高度和震动强度在键盘齿轮里调。小猫趴在键盘顶边，你按哪个键它就伸爪子拍哪个键。")
+            }
+        }
+        .navigationTitle("键盘设置")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            Settings.refresh()
+            cloudCandidates = Settings.cloudCandidates
+            localRerank = Settings.localRerank
+            fallingLeaves = Settings.fallingLeaves
+            leavesStyle = Settings.fallingLeavesStyle
+            catPaw = Settings.catPaw
+            catPawStyle = Settings.catPawStyle
+            refreshClipboardStats()
+        }
+        .alert("清空剪贴板历史？",
+               isPresented: $clipboardClearConfirm) {
+            Button("清空", role: .destructive) {
+                clearClipboard()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("键盘里的全部剪贴板历史都会删掉，常用语不受影响。")
+        }
+    }
+
+    // MARK: - Dictionary / model updates (shared container)
+    //
+    // The app installs directly into the App Group shared
+    // container through the same Engine import path the
+    // keyboard gear panel used (fetchCatalog, base first,
+    // addons after, patch chains, overlay re-merge). The
+    // keyboard notices the recorded versions on next appear
+    // and reopens the dictionary.
+
+    // MARK: - Clipboard history (shared container)
+    //
+    // Capture stays in the keyboard (iOS only lets it read
+    // the pasteboard while on screen with Full Access); the
+    // app owns storage management: stats, dedupe/compaction
+    // and clear, all on the shared file. The keyboard
+    // notices the revision bump and drops its decoded copy.
+
+    private func clipboardStatsLine(
+        _ stats: ClipboardHistory.Stats
+    ) -> String {
+        String(format: "共 %d 条 · 文本 %.1f MB · 文件 %.1f MB",
+               stats.count,
+               Double(stats.textBytes) / 1_048_576,
+               Double(stats.fileBytes) / 1_048_576)
+    }
+
+    private func refreshClipboardStats() {
+        guard SharedContainer.isAvailable else { return }
+        DispatchQueue.global(qos: .utility).async {
+            let stats = ClipboardHistory.stats()
+            DispatchQueue.main.async {
+                clipboardStatsText = clipboardStatsLine(stats)
+            }
+        }
+    }
+
+    private func compactClipboard() {
+        clipboardBusy = true
+        clipboardMessage = "正在整理…"
+        DispatchQueue.global(qos: .utility).async {
+            let stats = ClipboardHistory.compact(maxItems: 5000)
+            DispatchQueue.main.async {
+                clipboardBusy = false
+                clipboardStatsText = clipboardStatsLine(stats)
+                clipboardMessage = "整理完成，键盘下次打开生效"
+            }
+        }
+    }
+
+    private func clearClipboard() {
+        clipboardBusy = true
+        DispatchQueue.global(qos: .utility).async {
+            let stats = ClipboardHistory.clearAll()
+            DispatchQueue.main.async {
+                clipboardBusy = false
+                clipboardStatsText = clipboardStatsLine(stats)
+                clipboardMessage = "已清空，键盘下次打开生效"
+            }
+        }
+    }
+
+    private func dictionaryRowSubtitle(
+        _ dictionary: CloudDictionary
+    ) -> String {
+        let size = Double(dictionary.bytes) / 1_048_576
+        return String(
+            format: "%@ · %.1f MB · %d 条",
+            dictionary.version, size, dictionary.entries)
+    }
+
+    private func dictionaryRowState(
+        _ dictionary: CloudDictionary
+    ) -> String {
+        if let installed = Engine.shared
+            .importedVersion(dictionary) {
+            return installed == dictionary.version
+                ? "已最新" : "可更新"
+        }
+        return dictionary.isAddon && !Engine.shared.hasDictionary
+            ? "待基础库" : "未安装"
+    }
+
+    private var modelButtonTitle: String {
+        if modelBusy { return "本地大模型下载中…" }
+        if ModelInstaller.isANEInstalled {
+            return "本地大模型已安装（ANE联想版，重新下载约18MB）"
+        }
+        if ModelInstaller.hasANEFiles {
+            return "更新本地大模型到联想版（约18MB）"
+        }
+        return ModelInstaller.hasModelFiles
+            ? "更新本地大模型到ANE版（约18MB）"
+            : "下载本地大模型（约18MB）"
+    }
+
+    private var gramButtonTitle: String {
+        if gramBusy { return "语法模型下载中…" }
+        return GramInstaller.isInstalled
+            ? "语法模型已安装（万象，重新下载约55MB）"
+            : "下载语法模型（万象，约55MB）"
+    }
+
+    private func installGram() {
+        gramBusy = true
+        gramMessage = "正在下载…"
+        GramInstaller.install { progress in
+            switch progress {
+            case .downloading(let fraction):
+                gramMessage = String(
+                    format: "正在下载… %.0f%%", fraction * 100)
+            case .installing:
+                gramMessage = "正在校验…"
+            case .done:
+                gramBusy = false
+                gramMessage = "已安装，下次打开键盘自动生效"
+            case .failed(let message):
+                gramBusy = false
+                gramMessage = "下载失败：\(message)"
+            }
+        }
+    }
+
+    private func installModel() {
+        modelBusy = true
+        modelMessage = "正在下载…"
+        ModelInstaller.install { progress in
+            switch progress {
+            case .downloading(let fraction):
+                modelMessage = String(
+                    format: "正在下载… %.0f%%", fraction * 100)
+            case .installing:
+                modelMessage = "正在校验并编译…"
+            case .done:
+                modelBusy = false
+                modelMessage = "已安装，下次打开键盘自动生效"
+            case .failed(let message):
+                modelBusy = false
+                modelMessage = "下载失败：\(message)"
+            }
+        }
+    }
+
+    private func checkDictionaryUpdates() {
+        dictionaryBusy = true
+        dictionaryMessage = "正在获取词库目录…"
+        Engine.shared.fetchCatalog { result in
+            switch result {
+            case .failure(let error):
+                dictionaryBusy = false
+                dictionaryMessage =
+                    "获取目录失败：\(error.localizedDescription)"
+            case .success(let catalog):
+                dictionaries = catalog
+                dictionaryStatus = [:]
+                importPendingDictionaries(
+                    catalog: catalog, round: 0, failed: [])
+            }
+        }
+    }
+
+    /// Dictionaries that still need importing, base first:
+    /// no base installed -> install the first base; an
+    /// installed base with a newer version -> update it;
+    /// addons whose merged version differs -> update them.
+    private func pendingDictionaries(
+        _ catalog: [CloudDictionary]
+    ) -> [CloudDictionary] {
+        var pending: [CloudDictionary] = []
+        if !Engine.shared.hasDictionary {
+            if let base = catalog.first(where: { !$0.isAddon }) {
+                pending.append(base)
+            }
+        } else {
+            pending += catalog.filter {
+                !$0.isAddon
+                    && Engine.shared.importedVersion($0) != nil
+                    && Engine.shared.importedVersion($0)
+                        != $0.version
+            }
+        }
+        pending += catalog.filter {
+            $0.isAddon
+                && Engine.shared.importedVersion($0) != $0.version
+        }
+        return pending
+    }
+
+    /// Import pending dictionaries one at a time (imports
+    /// replace the same DB file; Engine also rejects
+    /// concurrent imports). After each round, re-check:
+    /// replacing the base can invalidate addon merge
+    /// markers, making addons newly pending that were
+    /// 已最新 when the round started -- those get picked
+    /// up in the next round instead of being left behind.
+    /// Failed dictionaries are not retried within the same
+    /// check, so a persistent failure cannot loop.
+    private func importPendingDictionaries(
+        catalog: [CloudDictionary], round: Int,
+        failed: Set<String>
+    ) {
+        let pending = pendingDictionaries(catalog)
+            .filter { !failed.contains($0.id) }
+        guard !pending.isEmpty, round < 3 else {
+            dictionaryBusy = false
+            dictionaryMessage = failed.isEmpty
+                ? "词库已是最新，下次打开键盘自动生效"
+                : "有 \(failed.count) 个词库更新失败，稍后再试"
+            return
+        }
+        func step(_ index: Int, _ failed: Set<String>) {
+            guard index < pending.count else {
+                importPendingDictionaries(
+                    catalog: catalog, round: round + 1,
+                    failed: failed)
+                return
+            }
+            let dictionary = pending[index]
+            if dictionary.isAddon,
+               !Engine.shared.hasDictionary {
+                dictionaryStatus[dictionary.id] = "待基础库"
+                step(index + 1, failed)
+                return
+            }
+            dictionaryStatus[dictionary.id] = "导入中…"
+            dictionaryMessage = "正在导入\(dictionary.name)…"
+            Engine.shared.importDictionary(dictionary) { result in
+                switch result {
+                case .success:
+                    dictionaryStatus[dictionary.id] = "已最新"
+                    step(index + 1, failed)
+                case .failure(let error):
+                    dictionaryStatus[dictionary.id] =
+                        "失败：\(error.localizedDescription)"
+                    step(index + 1, failed.union([dictionary.id]))
+                }
+            }
+        }
+        step(0, failed)
+    }
+
+    private var aboutPage: some View {
+        Form {
+            Section("功能") {
+                feature("自然码双拼连打选词，拼音在输入框以全拼展示", "textformat")
+                feature("整个键盘滑动移光标，删除键左滑删、右滑恢复", "cursorarrow.motionlines")
+                feature("剪贴板历史、表情、符号多分类", "doc.on.clipboard")
+                feature("数字键盘输算式，候选栏直接出结果", "plus.forwardslash.minus")
+                feature("震动强度可调，无键盘音效", "waveform")
+            }
+            .font(.subheadline)
+        }
+        .navigationTitle("关于")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var promptsCustomized: Bool {
+        config.associationPrompt != LLMClient.defaultAssociationPrompt
+            || config.correctionPrompt != LLMClient.defaultCorrectionPrompt
+            || config.sentencePrompt != LLMClient.defaultSentencePrompt
+    }
+
+    private func promptEditor(_ title: String,
+                              text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.subheadline.weight(.medium))
+            TextEditor(text: text)
+                .frame(minHeight: 110)
+                .font(.footnote)
+                .autocorrectionDisabled()
+        }
+    }
+
+    private func feature(_ text: String, _ symbol: String) -> some View {
+        Label(text, systemImage: symbol)
+    }
+
+    private func save() {
+        config.save()
+    }
+
+    private func fetchModels() {
+        fetchingModels = true
+        modelStatus = "正在获取模型列表…"
+        let snapshot = config
+        Task {
+            do {
+                let fetched = try await LLMClient.fetchModels(config: snapshot)
+                await MainActor.run {
+                    fetchingModels = false
+                    models = fetched
+                    if !fetched.contains(config.model), let first = fetched.first {
+                        config.model = first
+                    }
+                    save()
+                    modelStatus = "已获取 \(fetched.count) 个模型，点上面选一个"
+                }
+            } catch {
+                await MainActor.run {
+                    fetchingModels = false
+                    modelStatus = "获取失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func testConnection() {
+        testing = true
+        testStatus = "正在连接…"
+        let snapshot = config
+        Task {
+            do {
+                let suggestions = try await LLMClient.predict(
+                    context: "我想去", config: snapshot)
+                await MainActor.run {
+                    testing = false
+                    testStatus = "连接成功，联想示例：\(suggestions.joined(separator: "、"))"
+                }
+            } catch {
+                await MainActor.run {
+                    testing = false
+                    testStatus = "连接失败：\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+}
