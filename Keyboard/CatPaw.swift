@@ -57,26 +57,30 @@ enum CatPawStyle: String, CaseIterable {
 /// allocation beyond the restore work item. stop()
 /// releases the images, every layer and the clips.
 ///
-/// Idle: 1.2s after the last press (or after
-/// appearing) the cat sinks down behind the top key
-/// row (user: hide behind the O/P keys, not at the
-/// very top edge) -- the whole cat sinks 28pt at a
-/// constant speed behind a FIXED clip line at y=57
-/// (just above the top-row key faces, under the 54pt
-/// top bar), so bell, chin, mouth, nose and eyes
-/// submerge behind the keys one after another and
-/// only the ear tips and forehead peek out above
-/// O/P. The clip height must NOT animate: shrinking
-/// it compressed every part's crossing into the last
-/// frames and the body vanished in one jump (user
-/// video). Arms fade with the sink. The next press
-/// wakes it (head rises back through the same clip
-/// line) and the pat proceeds in the same beat, so
-/// typing never waits on the cat.
+/// Perch (user 2026-12-16): above the G key, head
+/// overlapping the top row's lower half, shoulders
+/// at the second row's top edge, rest paws on G.
+/// Pressing a key above the cat (top row) turns it
+/// around -- back artwork (back-cats.zip, same
+/// 712x739 geometry/shoulders, styles 1-5 =
+/// orange/black/white/calico/gray) swapped in at
+/// the midpoint of a 0.16s horizontal squash, arms
+/// lifted above the head layer so the paw reaching
+/// up to T/Y is not hidden behind the head -- and
+/// the paw still lands on the key center. Second/
+/// third/bottom row presses turn it back to front.
+/// Idle: 1.2s after the last press the cat sinks
+/// behind G behind a FIXED clip line at the second
+/// row's top edge, ears peeking over G; the clip
+/// height must NOT animate (shrinking it made the
+/// body vanish in one jump, user video). Arms fade
+/// with the sink. The next press wakes it and the
+/// pat proceeds in the same beat.
 final class CatPawView: UIView {
     private(set) var style: CatPawStyle = .orange
     private var isRunning = false
     private var builtWidth: CGFloat = 0
+    private var builtHeight: CGFloat = 0
 
     /// Stack, bottom to top: key flash, body (clipped),
     /// both arms, head + pupils (clipped). Body and
@@ -88,8 +92,10 @@ final class CatPawView: UIView {
     private let highlightLayer = CAShapeLayer()
     private let bodyClipView = UIView()
     private let bodySinkLayer = CALayer()
+    private let bodyFlipLayer = CALayer()
     private let bodyLayer = CALayer()
     private let armContainer = CALayer()
+    private let armFlipLayer = CALayer()
     /// Per arm: a container at the shoulder (rotation),
     /// a shaft layer (length scale) and a paw-tip layer
     /// (position along the arm, shape never stretches).
@@ -98,6 +104,7 @@ final class CatPawView: UIView {
     private let pawLayers = [CALayer(), CALayer()]
     private let headClipView = UIView()
     private let headSinkLayer = CALayer()
+    private let headFlipLayer = CALayer()
     private let headLayer = CALayer()
     /// Pupils + highlights on tiny layers inside the
     /// head layer, so the head tilt carries them; a
@@ -149,10 +156,26 @@ final class CatPawView: UIView {
     /// cat would not retract, hands would not reach).
     private var sinkOffset: CGFloat = 0
     private var patGeneration = 0
+    /// Facing: target (last press row) vs displayed
+    /// (artwork currently in the layers); they differ
+    /// only during the 0.16s turn squash.
+    private var facingBack = false
+    private var displayedBack = false
+    private var flipWork: DispatchWorkItem?
+    /// Front artwork loaded at start; back artwork
+    /// lazily on the first top-row press, both held
+    /// while running (3 small images each) and
+    /// released in stop() -- no per-turn reload.
+    private var frontImages: (body: CGImage?,
+                              head: CGImage?,
+                              arm: CGImage?)?
+    private var backImages: (body: CGImage?,
+                             head: CGImage?,
+                             arm: CGImage?)?
 
     // Geometry, fractions of the supplied artwork:
     // cat layer 712x739 displayed 48pt wide, shifted
-    // down so the body sits flush on the O/P keys
+    // down so the body sits flush on G
     // instead of floating at the top edge (user
     // 2026-12-15); shoulders at (253, 642) / (459, 642);
     // neck pivot (356, 640) just under the collar; arm
@@ -161,18 +184,29 @@ final class CatPawView: UIView {
     // crops the top segment), so at wide swing angles
     // nothing pokes out the far side of the head; the
     // flat root stays buried under the head/collar.
-    /// Perch anchor: the O/P key boundary (user
-    /// 2026-12-15, moved from T/Y). Top row is ten
-    /// equal keys with 6pt side margins and 5pt
-    /// spacing, so the O/P boundary sits at
-    /// 0.9 * width - 2.8; the plain 0.9 fraction is
-    /// within a hair of it at any keyboard width and
-    /// keeps the 48pt cat inside the right edge.
-    /// Everything else (shoulders, neck, rest paws,
-    /// duck clip) is anchor-relative and unchanged.
-    private var centerX: CGFloat { bounds.width * 0.9 }
+    /// Perch anchor: the G key center (user
+    /// 2026-12-16, moved from O/P). Second row: 6pt
+    /// margins, 18pt spacers, nine equal keys, 5pt
+    /// spacing; G is the fifth key, near screen
+    /// center at any width. Rows: 54pt top bar, then
+    /// four equal rows (4pt top / 6pt bottom margins,
+    /// 10pt spacing), so the second row's top edge --
+    /// the duck clip line, shoulders just below it --
+    /// derives from the keyboard height.
+    private var centerX: CGFloat {
+        let keyW = (bounds.width - 98) / 9
+        return 29 + 4 * (keyW + 5) + keyW / 2
+    }
+    private var rowHeight: CGFloat {
+        max(40, (bounds.height - 94) / 4)
+    }
+    private var secondRowTop: CGFloat {
+        68 + rowHeight
+    }
     private let catWidth: CGFloat = 48
-    private let catYOffset: CGFloat = 12
+    private var catYOffset: CGFloat {
+        secondRowTop + 4 - 642.0 / 739 * catHeight
+    }
     private var catHeight: CGFloat { catWidth * 739 / 712 }
     private var shoulderDX: CGFloat { 103.0 / 712 * catWidth }
     private var shoulderY: CGFloat {
@@ -192,7 +226,7 @@ final class CatPawView: UIView {
     }
     /// Rest pose: shaft nearly fully retracted and the
     /// paw slightly squashed, total leg ~14pt below the
-    /// shoulder, paws resting on the O/P key tops --
+    /// shoulder, paws resting on the G key top --
     /// not the 41pt stilts of the full-length arm.
     private let restShaftScale: CGFloat = 0.12
     private let restPawScale: CGFloat = 0.8
@@ -211,15 +245,15 @@ final class CatPawView: UIView {
     /// views and the tilt on the head layer, so they
     /// cannot fight).
     private let maxHeadTilt: CGFloat = 0.22
-    /// Ducked: clip keeps only above this y visible --
-    /// just above the top-row key faces (54pt top bar
-    /// plus a hair), so the sunk head hides behind the
-    /// O/P keys with ears peeking over them.
-    private let duckMaskHeight: CGFloat = 57
-    /// How far the cat sinks when ducked: with the
-    /// 12pt downward shift, ear tips land ~40pt, eyes
-    /// below the clip line, ears peeking over O/P.
-    private let duckSink: CGFloat = 28
+    /// Ducked: clip keeps only above the second
+    /// row's top edge visible, so the sunk head
+    /// hides behind G with ears peeking over it.
+    private var duckMaskHeight: CGFloat {
+        secondRowTop - 2
+    }
+    /// Sink so eyes cross below the clip line while
+    /// ear tips and forehead still peek over G.
+    private let duckSink: CGFloat = 22
     private let idleDelay: TimeInterval = 1.2
 
     private func shoulder(side: CGFloat) -> CGPoint {
@@ -279,7 +313,8 @@ final class CatPawView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         if isRunning, bounds.width > 0,
-           abs(bounds.width - builtWidth) > 1 {
+           abs(bounds.width - builtWidth) > 1
+            || abs(bounds.height - builtHeight) > 1 {
             layoutCat()
         }
     }
@@ -289,23 +324,26 @@ final class CatPawView: UIView {
         style = newStyle
         isRunning = true
         isHidden = false
-        if bodyLayer.contents == nil || styleChanged {
-            bodyLayer.contents = Self.loadImage(
-                "cat-\(style.rawValue)-body")?.cgImage
-            headLayer.contents = Self.loadImage(
-                "cat-\(style.rawValue)-head")?.cgImage
-            let arm = Self.loadImage(
-                "arm-\(style.rawValue)")?.cgImage
-            for layer in shaftLayers + pawLayers {
-                layer.contents = arm
-            }
+        if frontImages == nil || styleChanged {
+            frontImages = (
+                Self.loadImage(
+                    "cat-\(style.rawValue)-body")?.cgImage,
+                Self.loadImage(
+                    "cat-\(style.rawValue)-head")?.cgImage,
+                Self.loadImage(
+                    "arm-\(style.rawValue)")?.cgImage)
+            backImages = nil
+            facingBack = false
+            displayedBack = false
+            applyArtwork()
         }
         if bodyClipView.superview == nil {
             // Order is the stack: flash, body, arms,
             // head. Sublayer/subview adds interleave in
             // call order on the same parent layer.
             layer.addSublayer(highlightLayer)
-            bodySinkLayer.addSublayer(bodyLayer)
+            bodyFlipLayer.addSublayer(bodyLayer)
+            bodySinkLayer.addSublayer(bodyFlipLayer)
             bodyClipView.layer.addSublayer(bodySinkLayer)
             addSubview(bodyClipView)
             for index in 0..<2 {
@@ -313,13 +351,15 @@ final class CatPawView: UIView {
                     shaftLayers[index])
                 armContainers[index].addSublayer(
                     pawLayers[index])
-                armContainer.addSublayer(armContainers[index])
+                armFlipLayer.addSublayer(armContainers[index])
             }
+            armContainer.addSublayer(armFlipLayer)
             layer.addSublayer(armContainer)
             pupilGroup.addSublayer(pupilLayer)
             pupilGroup.addSublayer(highlightDotLayer)
             headLayer.addSublayer(pupilGroup)
-            headSinkLayer.addSublayer(headLayer)
+            headFlipLayer.addSublayer(headLayer)
+            headSinkLayer.addSublayer(headFlipLayer)
             headClipView.layer.addSublayer(headSinkLayer)
             addSubview(headClipView)
         }
@@ -334,6 +374,8 @@ final class CatPawView: UIView {
         restoreWork = nil
         idleWork?.cancel()
         idleWork = nil
+        flipWork?.cancel()
+        flipWork = nil
         patGeneration += 1
         for layer in armContainers + shaftLayers + pawLayers {
             layer.removeAllAnimations()
@@ -345,6 +387,9 @@ final class CatPawView: UIView {
         armContainer.removeAllAnimations()
         armContainer.transform = CATransform3DIdentity
         armContainer.removeFromSuperlayer()
+        armFlipLayer.removeAllAnimations()
+        armFlipLayer.transform = CATransform3DIdentity
+        armFlipLayer.removeFromSuperlayer()
         highlightLayer.removeAllAnimations()
         highlightLayer.removeFromSuperlayer()
         for clip in [bodyClipView, headClipView] {
@@ -358,6 +403,9 @@ final class CatPawView: UIView {
         bodySinkLayer.removeAllAnimations()
         bodySinkLayer.transform = CATransform3DIdentity
         bodySinkLayer.removeFromSuperlayer()
+        bodyFlipLayer.removeAllAnimations()
+        bodyFlipLayer.transform = CATransform3DIdentity
+        bodyFlipLayer.removeFromSuperlayer()
         headLayer.removeAllAnimations()
         headLayer.transform = CATransform3DIdentity
         headLayer.contents = nil
@@ -365,6 +413,9 @@ final class CatPawView: UIView {
         headSinkLayer.removeAllAnimations()
         headSinkLayer.transform = CATransform3DIdentity
         headSinkLayer.removeFromSuperlayer()
+        headFlipLayer.removeAllAnimations()
+        headFlipLayer.transform = CATransform3DIdentity
+        headFlipLayer.removeFromSuperlayer()
         pupilGroup.removeAllAnimations()
         pupilGroup.transform = CATransform3DIdentity
         pupilGroup.removeFromSuperlayer()
@@ -373,12 +424,19 @@ final class CatPawView: UIView {
         gazeOffset = .zero
         isDucked = false
         sinkOffset = 0
+        facingBack = false
+        displayedBack = false
+        frontImages = nil
+        backImages = nil
+        pupilGroup.opacity = 1
         builtWidth = 0
+        builtHeight = 0
         isHidden = true
     }
 
     private func layoutCat() {
         builtWidth = bounds.width
+        builtHeight = bounds.height
         for clip in [bodyClipView, headClipView] {
             clip.frame = CGRect(
                 x: 0, y: 0, width: bounds.width,
@@ -386,10 +444,10 @@ final class CatPawView: UIView {
             // The clip views NEVER move: transforming a
             // clip view moves its clipping window with
             // the cat, so the sunk cat stayed fully
-            // visible sitting on the O/P keys instead
+            // visible sitting on G instead
             // of submerging behind them (user screenshot
             // 2026-12-15). The sink lives on the inner
-            // sink layers; the clip line stays at y=57.
+            // sink layers; the clip line stays fixed.
             clip.transform = .identity
         }
         for sinkLayer in [bodySinkLayer, headSinkLayer,
@@ -399,6 +457,18 @@ final class CatPawView: UIView {
             sinkLayer.bounds = .zero
             sinkLayer.transform = CATransform3DMakeTranslation(
                 0, sinkOffset, 0)
+        }
+        // Flip wrappers squash around centerX; reset
+        // unless a turn is mid-flight (its swap work
+        // item still lands the artwork).
+        for flipLayer in [bodyFlipLayer, headFlipLayer,
+                          armFlipLayer] {
+            flipLayer.anchorPoint = .zero
+            flipLayer.position = .zero
+            flipLayer.bounds = .zero
+            if flipLayer.animation(forKey: "turn") == nil {
+                flipLayer.transform = CATransform3DIdentity
+            }
         }
         // Heal arm opacity desync on relayout (a duck
         // fade interrupted by stop/start/layout must
@@ -430,8 +500,8 @@ final class CatPawView: UIView {
         // the paw tip rides at its end unstretched, so
         // the paw reaches the pressed key at any
         // distance while rest legs stay short. Rest
-        // pose splays slightly outward, paws on the
-        // O/P key tops beside the bell.
+        // pose splays slightly outward, paws resting
+        // on G beside the bell.
         for (index, side) in [CGFloat(-1), 1].enumerated() {
             let container = armContainers[index]
             container.bounds = .zero
@@ -508,7 +578,7 @@ final class CatPawView: UIView {
     /// right by horizontal distance, down by row depth,
     /// clamped so they stay inside the iris.
     private func lookAt(keyCenter: CGPoint) {
-        // Normalize by the longer side from the O/P
+        // Normalize by the longer side from the G
         // perch, else gaze pins at full-left for
         // almost every key.
         let dx = max(-1, min(1,
@@ -552,13 +622,26 @@ final class CatPawView: UIView {
         // through the clip line while the pat proceeds.
         wake()
         scheduleIdle()
-        if abs(bounds.width - builtWidth) > 1 { layoutCat() }
+        if abs(bounds.width - builtWidth) > 1
+            || abs(bounds.height - builtHeight) > 1 {
+            layoutCat()
+        }
         patGeneration += 1
         let generation = patGeneration
         restoreWork?.cancel()
 
         let target = CGPoint(x: keyFrame.midX, y: keyFrame.midY)
-        lookAt(keyCenter: target)
+        // Keys above the cat (top row) are patted
+        // back-facing; everything at/below the
+        // shoulders front-facing. The turn runs
+        // alongside the pat, never before it.
+        let wantBack = target.y < shoulderY - 8
+        setFacing(back: wantBack)
+        if wantBack {
+            moveGaze(to: .zero, duration: 0.12)
+        } else {
+            lookAt(keyCenter: target)
+        }
         let side: CGFloat = target.x < centerX ? -1 : 1
         let armIndex = side < 0 ? 0 : 1
         let container = armContainers[armIndex]
@@ -713,6 +796,118 @@ final class CatPawView: UIView {
             deadline: .now() + 0.3, execute: work)
     }
 
+    // MARK: - Turn around (top row = back-facing)
+
+    /// Squash horizontally around centerX, swap the
+    /// artwork at the narrowest point, expand -- a
+    /// turn, not a flash. Rapid row alternation
+    /// redirects from the presentation squash; the
+    /// generation-guarded swap only lands if this
+    /// facing is still wanted.
+    private func setFacing(back: Bool) {
+        facingBack = back
+        if back == displayedBack {
+            flipWork?.cancel()
+            flipWork = nil
+            if bodyFlipLayer.animation(forKey: "turn")
+                != nil {
+                animateFlip(to: 1)
+            }
+            return
+        }
+        if back, backImages == nil {
+            backImages = (
+                Self.loadImage(
+                    "cat-\(style.rawValue)-back-body")?
+                    .cgImage,
+                Self.loadImage(
+                    "cat-\(style.rawValue)-back-head")?
+                    .cgImage,
+                Self.loadImage(
+                    "arm-\(style.rawValue)-back")?.cgImage)
+        }
+        animateFlip(to: nil)
+        flipWork?.cancel()
+        let generation = patGeneration
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.isRunning,
+                  self.patGeneration == generation,
+                  self.facingBack != self.displayedBack
+            else { return }
+            self.displayedBack = self.facingBack
+            self.applyArtwork()
+        }
+        flipWork = work
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + 0.08, execute: work)
+    }
+
+    /// nil target = full turn squash (1 -> 0.08 -> 1);
+    /// a value = settle back to that squash (turn
+    /// aborted by an opposite-row press).
+    private func animateFlip(to target: CGFloat?) {
+        let current = bodyFlipLayer.presentation()?
+            .transform.m11 ?? 1
+        let values: [CGFloat] = target.map {
+            [current, $0]
+        } ?? [current, 0.08, 1]
+        for flipLayer in [bodyFlipLayer, headFlipLayer,
+                          armFlipLayer] {
+            let turn = CAKeyframeAnimation(
+                keyPath: "transform")
+            turn.values = values.map {
+                NSValue(caTransform3D: flipTransform($0))
+            }
+            turn.keyTimes = values.count == 3
+                ? [0, 0.5, 1] : [0, 1]
+            turn.duration = values.count == 3 ? 0.16 : 0.08
+            turn.timingFunctions = values.count == 3
+                ? [CAMediaTimingFunction(name: .easeIn),
+                   CAMediaTimingFunction(name: .easeOut)]
+                : [CAMediaTimingFunction(name: .easeOut)]
+            flipLayer.transform = flipTransform(
+                values.last ?? 1)
+            flipLayer.removeAnimation(forKey: "turn")
+            flipLayer.add(turn, forKey: "turn")
+        }
+    }
+
+    private func flipTransform(
+        _ scaleX: CGFloat) -> CATransform3D {
+        CATransform3DConcat(
+            CATransform3DConcat(
+                CATransform3DMakeTranslation(
+                    -centerX, 0, 0),
+                CATransform3DMakeScale(scaleX, 1, 1)),
+            CATransform3DMakeTranslation(centerX, 0, 0))
+    }
+
+    /// Swap body/head/arm contents to the displayed
+    /// facing and restack the arms: front = between
+    /// body and head; back = above the head, else the
+    /// paw reaching up to T/Y hides behind it. Pupils
+    /// only exist front-facing.
+    private func applyArtwork() {
+        let images = (displayedBack ? backImages
+            : frontImages)
+            ?? (body: nil, head: nil, arm: nil)
+        bodyLayer.contents = images.body
+        headLayer.contents = images.head
+        for layer in shaftLayers + pawLayers {
+            layer.contents = images.arm
+        }
+        pupilGroup.opacity = displayedBack ? 0 : 1
+        if armContainer.superlayer != nil {
+            if displayedBack {
+                layer.addSublayer(armContainer)
+            } else {
+                layer.insertSublayer(
+                    armContainer,
+                    below: headClipView.layer)
+            }
+        }
+    }
+
     // MARK: - Idle duck (ears only)
 
     /// One reused work item, re-armed on every press:
@@ -735,7 +930,7 @@ final class CatPawView: UIView {
         isDucked = true
         // Constant-speed sink behind the FIXED clip
         // line: bell, chin, mouth, nose, eyes cross
-        // y=57 one after another (user 2026-12-15).
+        // the clip line one after another (user 2026-12-15).
         // Animating the clip height too compressed all
         // crossings into the animation's last frames.
         // Arms fade out over the same span.
@@ -760,7 +955,7 @@ final class CatPawView: UIView {
         // if state desynced (duck fade applied but
         // isDucked cleared by stop/start), an early
         // return here left the hands faded out for
-        // good -- cat sunk on O/P, hands never reach.
+        // good -- cat sunk on G, hands never reach.
         for arm in armContainers {
             arm.removeAnimation(forKey: "duckFade")
             arm.opacity = 1
@@ -772,9 +967,8 @@ final class CatPawView: UIView {
 
     /// Move the inner sink layers and the arm
     /// container by the same amount so the stack never
-    /// separates, while the clip views stay fixed at
-    /// y=57 -- that fixed clip line is what makes the
-    /// parts submerge behind the O/P keys one after
+    /// separates, while the clip views stay fixed -- that fixed clip line is what makes the
+    /// parts submerge behind G one after
     /// another. (Transforming the clip views instead
     /// moved the window with the cat and nothing ever
     /// hid.) The head tilt lives on headLayer inside
