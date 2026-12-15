@@ -1057,21 +1057,60 @@ final class VimeMLReranker {
     /// loading allocates program structures in-process
     /// and repeated copies are a growth suspect, so
     /// diagnose each tier at most once.
+    ///
+    /// The summary is deterministic for a given model
+    /// version + OS version, so it persists in the
+    /// shared suite like the overlay/wordfreq indexes
+    /// persist on disk: plan materialization is a
+    /// 20-40MB transient in a memory-capped extension
+    /// (2026-12-16 log: copy-log diagnose stacked on
+    /// typing + a new controller, footprint 88.6MB,
+    /// arena high-water kept frag at 76 after), and
+    /// the extension process restarts often enough
+    /// that once-per-process still meant regularly.
+    /// Persisted, it runs once per model/OS version.
     private var diagnosedTierSmall: Bool?
+    private var diagnoseCacheKey: String {
+        let os = ProcessInfo.processInfo
+            .operatingSystemVersion
+        return "ane_diagnose_v\(installedVersion)"
+            + "_ios\(os.majorVersion).\(os.minorVersion)"
+    }
     func diagnoseOnDemand() {
         queue.async { [weak self] in
             guard let self, self.aneMode,
                   let small = self.aneTierSmall,
                   self.diagnosedTierSmall != small
             else { return }
+            let names = ["score_b16_t8_p32", "prefix_t32"]
+            let cacheKey = self.diagnoseCacheKey
+            if let cached = Settings.defaults
+                .string(forKey: cacheKey), !cached.isEmpty {
+                self.diagnosedTierSmall = small
+                PerfLog.aneLine = cached
+                return
+            }
+            // Admission, same headroom mechanism as the
+            // tier load gate: diagnostic materialization
+            // never stacks on a tight resident peak. It
+            // retries on the next log copy instead of
+            // marking the tier diagnosed.
+            let availMB = Double(os_proc_available_memory())
+                / 1_048_576
+            guard availMB > 70 else {
+                PerfLog.aneLine = String(
+                    format: "ane: diagnose deferred, "
+                        + "avail %.0fMB, copy again",
+                    availMB)
+                return
+            }
             self.diagnosedTierSmall = small
             PerfLog.diagnoseCount += 1
-            let names = ["score_b16_t8_p32", "prefix_t32"]
             PerfLog.aneLine = "ane: diagnosing, copy again"
             self.diagnoseComputePlan(
                 compiled: self.cacheDirectory
                     .appendingPathComponent("model-ane.mlmodelc"),
-                names: names)
+                names: names, cacheKey: cacheKey)
         }
     }
 
@@ -1890,7 +1929,9 @@ final class VimeMLReranker {
     /// and cache one summary string for PerfLog. Runs
     /// off the scoring queue at utility priority, one
     /// function at a time, plan released after each.
-    private func diagnoseComputePlan(compiled: URL, names: [String]) {
+    private func diagnoseComputePlan(compiled: URL,
+                                     names: [String],
+                                     cacheKey: String) {
         guard #available(iOS 18.0, *) else {
             PerfLog.aneLine = "ane: needs iOS 18+"
             return
@@ -1929,8 +1970,16 @@ final class VimeMLReranker {
                 }
                 malloc_zone_pressure_relief(nil, 0)
             }
-            PerfLog.aneLine = "ane: "
+            let line = "ane: "
                 + parts.joined(separator: " | ")
+            PerfLog.aneLine = line
+            // Persist for every future process (see
+            // diagnoseOnDemand); only a complete summary
+            // is cached, a failed plan retries next copy.
+            if !line.contains("plan failed") {
+                Settings.defaults.set(line, forKey: cacheKey)
+            }
+            malloc_zone_pressure_relief(nil, 0)
         }
     }
 
