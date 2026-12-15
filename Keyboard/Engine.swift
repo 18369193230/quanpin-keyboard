@@ -1421,6 +1421,27 @@ final class Engine {
         frequencyScore(code, word, stored)
     }
 
+    /// True when the frequency lane falls to the neutral
+    /// floor: addon source-priority score with no
+    /// displaced base row to shadow. The score is an
+    /// uncertainty placeholder, not frequency evidence
+    /// (quanpin prefix-cap anchor discipline).
+    func quanpinFrequencyIsNeutral(_ code: String,
+                                  _ word: String,
+                                  _ stored: Int) -> Bool {
+        let hash = rowHash(code, word)
+        guard overlay.contains(hash) else {
+            return code.count > 2
+                && stored > Self.dailyScoreCeiling
+        }
+        if let shadow = overlay.frequency(hash),
+           code.count <= 2
+               || shadow <= Self.dailyScoreCeiling {
+            return false
+        }
+        return true
+    }
+
     private func frequencyScore(_ code: String, _ word: String, _ stored: Int) -> Int {
         let hash = rowHash(code, word)
         guard overlay.contains(hash) else {

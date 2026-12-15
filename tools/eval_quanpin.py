@@ -132,6 +132,18 @@ BEAM_MIXED_EXTRA = _param("QP_BEAM_MIXED_EXTRA", 0)
 # 3013, order decided by text sort). Soft cap keeps the
 # spread, compressed.
 PREFIX_SOFT_CAP_DIV = _param("QP_PREFIX_SOFT_CAP_DIV", 4)
+# Prefix-cap anchor evidence (2026-12-16 addon-name
+# batch): a full-coverage candidate whose frequency is
+# the addon neutral floor carries no frequency
+# evidence; anchoring the prefix cap on it buries
+# high-frequency prefix/mixed guesses under any addon
+# name (zhuyong: common-word guess capped below the
+# name's neutral score). 1 = neutral-floor candidates
+# do not anchor the cap.
+CAP_ANCHOR_EVIDENCE = _param("QP_CAP_ANCHOR_EVIDENCE", 1)
+CAP_ANCHOR_FLOOR = _param("QP_CAP_ANCHOR_FLOOR", 3000)
+CAP_NEUTRAL_GAP = _param("QP_CAP_NEUTRAL_GAP", 30)
+NEUTRAL_FREQ = _param("QP_NEUTRAL_FREQ", 3500)
 FULL_CREDIBLE_FLOOR = _param("QP_FULL_FLOOR", 1000)
 BEAM_MIN_JIANPIN = _param("QP_BEAM_MIN_JIANPIN", 2)
 # Gram collocation (wanxiang RIME-LMDG distilled table, same
@@ -239,6 +251,7 @@ TYPO_SEG_PENALTY = _param("QP_TYPO_SEG_PENALTY", 1200)
 TYPO_SEG_MAXN = _param("QP_TYPO_SEG_MAXN", 12)
 TYPO_VARIANT_CAP = _param("QP_TYPO_VARIANT_CAP", 16)
 TYPO_TAIL_CAP = _param("QP_TYPO_TAIL_CAP", 8)
+TYPO_SEG_ROW_LIMIT = _param("QP_TYPO_SEG_ROW_LIMIT", 4)
 INT_COV_SCALE = _param("QP_INT_COV_SCALE", 1)
 GUESS_NONSEG = _param("QP_GUESS_NONSEG", 150)
 TAIL_LIMIT = _param("QP_TAIL_LIMIT", 48)
@@ -426,9 +439,16 @@ class QuanpinEngine:
 
     def freq(self, score, word):
         if score > 7000 and len(word) > 1:
-            shadow = self.shadow.get(word, 3500)
-            return shadow if shadow <= 7000 else 3500
+            shadow = self.shadow.get(word, NEUTRAL_FREQ)
+            return shadow if shadow <= 7000 else NEUTRAL_FREQ
         return score
+
+    def freq_is_neutral(self, score, word):
+        # Frequency is the addon neutral floor: stored
+        # source-priority score with no displaced base
+        # row to shadow. No frequency evidence.
+        return (score > 7000 and len(word) > 1
+                and self.shadow.get(word, 99999) > 7000)
 
     # ---- dictionary queries (all indexed, all LIMITed) ----
 
@@ -792,11 +812,12 @@ class QuanpinEngine:
             # score (shadow) or the neutral floor 3500,
             # exactly Engine.frequencyScore in shuangpin.
             if score > 7000 and len(word) > 1:
-                shadow = self.shadow.get(word, 3500)
-                return shadow if shadow <= 7000 else 3500
+                shadow = self.shadow.get(word, NEUTRAL_FREQ)
+                return shadow if shadow <= 7000 else NEUTRAL_FREQ
             return score
 
-        def offer(word, score, syllables, coverage=0):
+        def offer(word, score, syllables, coverage=0,
+                  low_evidence=False):
             # coverage = typed letters matched as full
             # syllables (exact lane: whole span; mixed:
             # full tokens; initials/single: 0). The typo
@@ -805,7 +826,8 @@ class QuanpinEngine:
             # rejected by syllables*2 >= len while
             # initials-matched garbage passed.
             if word not in best or best[word][0] < score:
-                best[word] = (score, syllables, coverage)
+                best[word] = (score, syllables, coverage,
+                              low_evidence)
 
         limit = 12 if for_beam else 60
         fuzzy_queries = 0
@@ -825,7 +847,8 @@ class QuanpinEngine:
                                                   and not for_beam) else 0
                     offer(word, daily(score, word) + bonus
                           + OFF_FUZZY * subs, len(seg),
-                          len(span))
+                          len(span),
+                          self.freq_is_neutral(score, word))
         if allow_initials and 2 <= len(span) <= (4 if for_beam else 10):
             for pinyin, word, score in self.by_initials(
                     span, 120, syllables=len(span)):
@@ -881,7 +904,8 @@ class QuanpinEngine:
             for word, freq in sorted(
                     chars.items(), key=lambda kv: -kv[1])[:SINGLE_KEEP]:
                 offer(word, freq + OFF_SINGLE_INITIAL, 1)
-        result = [(w, s, n, cov) for w, (s, n, cov) in best.items()]
+        result = [(w, s, n, cov, low)
+                  for w, (s, n, cov, low) in best.items()]
         result.sort(key=lambda r: -r[1])
         result = result[:24 if for_beam else 120]
         if for_beam:
@@ -927,7 +951,7 @@ class QuanpinEngine:
                     continue
                 bucket = states.setdefault(end, [])
                 for total, text, words, syl, last, taken in current:
-                    for word, score, wsyl, _cov in edges[:BEAM_EDGE_KEEP]:
+                    for word, score, wsyl, _cov, _low in edges[:BEAM_EDGE_KEEP]:
                         if wsyl >= 2:
                             capped = min(score, BEAM_EDGE_CAP)
                             if BEAM_EDGE_SOFT and score > BEAM_EDGE_CAP:
@@ -1053,7 +1077,9 @@ class QuanpinEngine:
                                             if len(seg) >= 2
                                             else
                                             TAIL_COMPLETE_HEAD1)
-                                           if guessed else 0)))
+                                           if guessed else 0),
+                                        self.freq_is_neutral(
+                                            score, word)))
         return out
 
     def typo_variants(self, buf):
@@ -1125,11 +1151,13 @@ class QuanpinEngine:
         n = len(buf)
         best = {}
 
-        def offer(text, score, consumed, source="exact"):
+        def offer(text, score, consumed, source="exact",
+                  low_evidence=False):
             key = (text, consumed)
             if key not in best or best[key][0] < score:
-                best[key] = (score, source)
+                best[key] = (score, source, low_evidence)
 
+        exact_exists = False
         if n == 1:
             # Single letter must produce common characters:
             # exact syllable (a/e/o) plus top chars by initial.
@@ -1144,7 +1172,7 @@ class QuanpinEngine:
                     offer(word, score, 1)
         else:
             full_exact_cov = False
-            for rank, (word, score, _s, _c) in enumerate(
+            for rank, (word, score, _s, _c, _low) in enumerate(
                     self.span_words(buf)):
                 if _c >= n:
                     full_exact_cov = True
@@ -1155,7 +1183,8 @@ class QuanpinEngine:
                 # reach the visible head.
                 bonus = (self.gram.pair_bonus(previous, word)
                          if rank < 32 else 0)
-                offer(word, score + bonus, n)
+                offer(word, score + bonus, n,
+                      low_evidence=_low)
             # Buffer-type feature: a buffer that does not
             # segment into syllables but matches initials
             # exactly is jianpin, not an unfinished syllable
@@ -1177,18 +1206,20 @@ class QuanpinEngine:
                 for seg in segs)
             if jianpin or (not segs and coverage * 2 <= n):
                 for key in self.unit_parses(buf):
-                    for word, score, syl, _c in \
+                    for word, score, syl, _c, _low in \
                             self.span_words(key)[:20]:
                         if syl == len(key):
-                            offer(word, score + UNIT_PARSE_OFF, n)
+                            offer(word, score + UNIT_PARSE_OFF, n,
+                              low_evidence=_low)
             tail_rows = self.tail_words(buf)
-            tail_max = max((sc for _w, sc in tail_rows),
+            tail_max = max((sc for _w, sc, _l in tail_rows),
                            default=None)
-            for word, score in tail_rows:
+            for word, score, _low in tail_rows:
                 offer(word, score
                       + (OFF_TAIL_JIANPIN if jianpin else 0)
                       - (TAIL_EXACT_EXTRA if exact_exists
-                         else 0), n, "fuzzy")
+                         else 0), n, "fuzzy",
+                      low_evidence=_low)
             if 4 <= n <= 36 or (jianpin
                                 and BEAM_MIN_JIANPIN <= n <= 36) \
                     or (BEAM_MIN_LOWCOV <= n <= 36
@@ -1227,7 +1258,7 @@ class QuanpinEngine:
                 if not words:
                     continue
                 hits += 1
-                for word, score, _s, _c in words[:6]:
+                for word, score, _s, _c, _low in words[:6]:
                     offer(word,
                           score + OFF_PREFIX - (n - length) * 60
                           + (PREFIX_JIANPIN if jianpin else 0),
@@ -1336,11 +1367,13 @@ class QuanpinEngine:
                 if TYPO_TAIL and (not TYPO_TAIL_CAP
                                   or tail_calls < TYPO_TAIL_CAP):
                     tail_calls += 1
-                    for word, score in self.tail_words(variant)[:3]:
-                        offer(word, score - 1200, n, "fuzzy")
+                    for word, score, _low in self.tail_words(variant)[:3]:
+                        offer(word, score - 1200, n, "fuzzy",
+                              low_evidence=_low)
                 if words:
-                    for word, score, _s, _c in words[:3]:
-                        offer(word, score - 1200, n, "fuzzy")
+                    for word, score, _s, _c, _low in words[:3]:
+                        offer(word, score - 1200, n, "fuzzy",
+                              low_evidence=_low)
                 elif beam_calls < 8 and \
                         self.syllable_coverage(variant) \
                         >= len(variant) - 1:
@@ -1369,7 +1402,7 @@ class QuanpinEngine:
                 rows = []
                 for seg in self.segmentations(variant):
                     for _p, word, score in self.by_pinyin(
-                            " ".join(seg), 12):
+                            " ".join(seg), TYPO_SEG_ROW_LIMIT):
                         rows.append((word, self.freq(score, word)
                                      + (EXACT_MULTI_BONUS
                                         if len(seg) >= 2 else 0)))
@@ -1425,38 +1458,92 @@ class QuanpinEngine:
         # boost inside, the cap bounds prefix candidates
         # below the best boosted full-coverage score.
         if BOOST_BEFORE_CAP:
-            for (text, consumed), (score, source) in \
+            for (text, consumed), (score, source, low) in \
                     list(best.items()):
                 b = boost(text, consumed)
                 if b:
-                    best[(text, consumed)] = (score + b, source)
-        full_scores = [v[0] for (_, c), v in best.items()
-                       if c == n]
-        if full_scores and (self.is_segmentable(buf)
-                            or max(full_scores) >= FULL_CREDIBLE_FLOOR):
-            cap = max(full_scores) - 150
-            for (text, consumed), (score, source) in \
-                    list(best.items()):
-                if consumed < n and score > cap:
-                    if PREFIX_SOFT_CAP_DIV:
-                        capped = cap - (n - consumed) * 10 \
-                            - 200 + min(190, (score - cap)
-                                        // PREFIX_SOFT_CAP_DIV)
-                    else:
-                        capped = cap - (n - consumed) * 10
-                    best[(text, consumed)] = (capped, source)
+                    best[(text, consumed)] = (score + b, source, low)
+        # Two-tier cap anchor: single-char prefix
+        # candidates (segment commit / learned char)
+        # cap under the best full-coverage score as
+        # before. Multi-char prefix words cap only
+        # under a credible evidence anchor: a neutral-
+        # floor addon exact score (no frequency
+        # evidence) or beam garbage must not bury a
+        # high-frequency word guess (addon-vs-common
+        # audit class).
+        all_full = [v[0] for (_, c), v in best.items()
+                    if c == n]
+        ev_full = [v[0] for (_, c), v in best.items()
+                   if c == n
+                   and not (CAP_ANCHOR_EVIDENCE and v[2])]
+        segmentable = self.is_segmentable(buf)
+        neutral_full = [v[0] for (_, c), v in best.items()
+                        if c == n and v[2]]
+        # Neutral-anchor prefix words: exact reading
+        # stays first (typed in full), but the gap
+        # under it is fitted small -- the neutral floor
+        # is uncertainty, not frequency evidence that
+        # the name outranks a common word by the full
+        # cap margin. Spread preserved compressed
+        # from the top prefix-word score.
+        neutral_anchor = bool(neutral_full) and \
+            (not ev_full
+             or max(neutral_full) > max(ev_full))
+        if CAP_ANCHOR_EVIDENCE and neutral_anchor and \
+                (not ev_full
+                 or max(ev_full) < CAP_ANCHOR_FLOOR):
+            anchor = max(neutral_full)
+            words = [(t, c, v) for (t, c), v in best.items()
+                     if c < n and len(t) >= 2]
+            if words:
+                top = max(v[0] for _t, _c, v in words)
+                for text, consumed, (score, source, low) \
+                        in words:
+                    capped = anchor - CAP_NEUTRAL_GAP \
+                        - (top - score) // 4 \
+                        - (n - consumed) * 10
+                    if score > capped:
+                        best[(text, consumed)] = \
+                            (capped, source, low)
+        for (text, consumed), (score, source, low) in \
+                list(best.items()):
+            if consumed >= n:
+                continue
+            if len(text) >= 2 and CAP_ANCHOR_EVIDENCE \
+                    and neutral_anchor:
+                anchor = max(ev_full) if ev_full else None
+                if anchor is None or \
+                        anchor < CAP_ANCHOR_FLOOR:
+                    continue
+            else:
+                anchor = max(all_full) if all_full else None
+                if anchor is None:
+                    continue
+            if not segmentable and \
+                    anchor < FULL_CREDIBLE_FLOOR:
+                continue
+            cap = anchor - 150
+            if score > cap:
+                if PREFIX_SOFT_CAP_DIV:
+                    capped = cap - (n - consumed) * 10 \
+                        - 200 + min(190, (score - cap)
+                                    // PREFIX_SOFT_CAP_DIV)
+                else:
+                    capped = cap - (n - consumed) * 10
+                best[(text, consumed)] = (capped, source, low)
         if not BOOST_BEFORE_CAP:
-            for (text, consumed), (score, source) in \
+            for (text, consumed), (score, source, low) in \
                     list(best.items()):
                 b = boost(text, consumed)
                 if b:
-                    best[(text, consumed)] = (score + b, source)
+                    best[(text, consumed)] = (score + b, source, low)
         # One row per text: the same word arriving via
         # exact (full consumed) and prefix lanes is one
         # candidate, keep its best score (device expand
         # panel showed 部著x2/不适x3 duplicates).
         by_text = {}
-        for (text, consumed), (score, source) in best.items():
+        for (text, consumed), (score, source, low) in best.items():
             cur = by_text.get(text)
             if cur is None or (score, consumed) > (cur[1], cur[2]):
                 by_text[text] = (text, score, consumed, source)

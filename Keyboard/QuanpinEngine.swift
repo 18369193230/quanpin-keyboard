@@ -329,6 +329,27 @@ final class QuanpinEngine {
     ///   typo corrections.
     private static let tailCompleteExtra = 2400
     private static let segBeamIntercept = 2000
+    /// Prefix-cap anchor evidence (2026-12-16 addon-name
+    /// batch, mirror eval_quanpin.py): a full-coverage
+    /// candidate whose frequency is the addon neutral
+    /// floor carries no frequency evidence. Anchoring
+    /// the prefix cap on it buried high-frequency
+    /// prefix/mixed word guesses under any addon name
+    /// by the full cap margin (device zhuyong: name
+    /// exact 3400, common-word guess capped 3210;
+    /// zhuyon intermediate 2700 vs 2520). Two-tier
+    /// anchor: single-char prefix candidates cap under
+    /// the best full score as before; multi-char prefix
+    /// words cap only under a credible evidence anchor
+    /// (>= capAnchorFloor), and when the neutral-floor
+    /// candidate is the best full reading they sit a
+    /// fitted small gap under it instead (exact typed
+    /// reading stays first, context rerank can close a
+    /// 30-point gap; forcing the guess first cost
+    /// addon-exact top5 -36/239 for +7 common top1 on
+    /// the audit fit half -- tools/FITTING.md).
+    private static let capAnchorFloor = 3000
+    private static let capNeutralGap = 30
 
     // MARK: - State
 
@@ -362,6 +383,10 @@ final class QuanpinEngine {
             Engine.shared.quanpinFrequencyScore(
                 code, word, score)
         }
+        var freqIsNeutral: Bool {
+            Engine.shared.quanpinFrequencyIsNeutral(
+                code, word, score)
+        }
     }
     private struct SpanWord {
         let word: String
@@ -372,6 +397,9 @@ final class QuanpinEngine {
         /// initials/single: 0). Typo admission is by
         /// typed evidence, not syllable count.
         var coverage: Int = 0
+        /// Frequency is the addon neutral floor (no
+        /// frequency evidence); see capAnchorFloor.
+        var lowEvidence: Bool = false
     }
 
     // Unified memory budget (MEMORY-MANAGEMENT.md):
@@ -443,13 +471,18 @@ final class QuanpinEngine {
         costOf: { _ in 16 })
     /// New fragment probes spent this candidates() call.
     private var gramProbesUsed = 0
-    /// Typo/probe lanes bypass every cache read+write:
-    /// one-edit variants are one-off strings, and
-    /// caching them flushed the typing working set out
-    /// of the FIFO caches (qpCandHit 27/Miss 109, span
-    /// recomputes on the next keys) while pinning arena
-    /// pages with dead entries. Lock held throughout
-    /// candidates(), so a plain flag is safe.
+    /// Typo/probe lanes bypass cache writes: one-edit
+    /// variants are one-off strings, and caching them
+    /// flushed the typing working set out of the FIFO
+    /// caches (qpCandHit 27/Miss 109, span recomputes
+    /// on the next keys) while pinning arena pages with
+    /// dead entries. Reads still hit: variant spans
+    /// overlap the typing working set (beam edges,
+    /// prefix spans, successive buffers' variants), and
+    /// bypassing reads recomputed them per variant --
+    /// the qp-typo spike cohort (2026-12-16 log
+    /// qp-typo max 84ms, compute-qp max 94ms). Lock
+    /// held throughout candidates(), plain flag safe.
     private var cacheBypass = false
     /// Fuzzy options for the candidates() call in
     /// flight (lock held throughout); empty = all off,
@@ -659,7 +692,7 @@ final class QuanpinEngine {
     private func query(_ sql: @autoclosure () -> String,
                        _ binds: [String],
                        cacheKey: QueryKey) -> [Row] {
-        if !cacheBypass, let cached = queryCache[cacheKey] {
+        if let cached = queryCache[cacheKey] {
             return cached
         }
         if !dbChecked { openDictionaryIfNeededLocked() }
@@ -1391,19 +1424,21 @@ final class QuanpinEngine {
         let cacheKey = EdgeKey(
             span: span, allowInitials: allowInitials,
             forBeam: forBeam, fuzzyKey: currentFuzzyKey)
-        if !cacheBypass, let cached = edgeCache[cacheKey] {
+        if let cached = edgeCache[cacheKey] {
             return cached
         }
         var best: [String: SpanWord] = [:]
         best.reserveCapacity(forBeam ? 48 : 128)
         func offer(_ word: String, _ score: Int,
-                   _ syllables: Int, _ coverage: Int = 0) {
+                   _ syllables: Int, _ coverage: Int = 0,
+                   _ lowEvidence: Bool = false) {
             if let existing = best[word], existing.score >= score {
                 return
             }
             best[word] = SpanWord(word: word, score: score,
                                   syllables: syllables,
-                                  coverage: coverage)
+                                  coverage: coverage,
+                                  lowEvidence: lowEvidence)
         }
         let limit = forBeam ? 12 : 60
         var fuzzyQueries = 0
@@ -1428,7 +1463,8 @@ final class QuanpinEngine {
                     offer(row.word,
                           row.freq + bonus
                               + Self.offFuzzy * subs,
-                          seg.count, span.count)
+                          seg.count, span.count,
+                          row.freqIsNeutral)
                 }
             }
         }
@@ -1872,8 +1908,9 @@ final class QuanpinEngine {
         return out
     }
 
-    private func tailWords(_ buf: String) -> [(String, Int)] {
-        var out: [(String, Int)] = []
+    private func tailWords(_ buf: String)
+        -> [(String, Int, Bool)] {
+        var out: [(String, Int, Bool)] = []
         let chars = Array(buf)
         let maxTail = min(5, chars.count)
         guard maxTail >= 1 else { return out }
@@ -1929,7 +1966,8 @@ final class QuanpinEngine {
                                         - (guessed
                                            ? Self
                                                .tailCompleteExtra
-                                           : 0)))
+                                           : 0),
+                                    row.freqIsNeutral))
                     }
                 }
             }
@@ -2059,15 +2097,16 @@ final class QuanpinEngine {
             let text: String
             let consumed: Int
         }
-        var best: [BestKey: (Int, Candidate.Source)] = [:]
+        var best: [BestKey: (Int, Candidate.Source, Bool)] = [:]
         best.reserveCapacity(128)
         func offer(_ text: String, _ score: Int, _ consumed: Int,
-                   _ source: Candidate.Source = .exact) {
+                   _ source: Candidate.Source = .exact,
+                   _ lowEvidence: Bool = false) {
             let key = BestKey(text: text, consumed: consumed)
             if let existing = best[key], existing.0 >= score {
                 return
             }
-            best[key] = (score, source)
+            best[key] = (score, source, lowEvidence)
         }
         // A word matched as full syllables over the
         // whole buffer (exact lane), tracked from
@@ -2120,7 +2159,7 @@ final class QuanpinEngine {
                           ? pairBonus(last: previousWord,
                                       word: word.word)
                           : 0),
-                      n)
+                      n, .exact, word.lowEvidence)
             }
             PerfLog.recordStage("qp-span", stageT0)
             stageT0 = CFAbsoluteTimeGetCurrent()
@@ -2151,15 +2190,16 @@ final class QuanpinEngine {
                         key, forBeam: false,
                         allowInitials: true).prefix(20)
                     where word.syllables == key.count {
-                        offer(word.word, word.score, n)
+                        offer(word.word, word.score, n,
+                              .exact, word.lowEvidence)
                     }
                 }
             }
-            for (word, score) in tailWords(buf) {
+            for (word, score, low) in tailWords(buf) {
                 offer(word, score
                       + (jianpin ? Self.offTailJianpin : 0)
                       - (exactExists ? Self.tailExactExtra : 0),
-                      n, .fuzzy)
+                      n, .fuzzy, low)
             }
             PerfLog.recordStage("qp-tail", stageT0)
             stageT0 = CFAbsoluteTimeGetCurrent()
@@ -2333,9 +2373,10 @@ final class QuanpinEngine {
                 let variant = entry.variant
                 if tailCalls < Self.typoTailCap {
                     tailCalls += 1
-                    for (word, score) in tailWords(variant)
+                    for (word, score, low) in tailWords(variant)
                         .prefix(3) {
-                        offer(word, score - 1200, n, .fuzzy)
+                        offer(word, score - 1200, n, .fuzzy,
+                              low)
                     }
                 }
                 // Admission by typed evidence: at least
@@ -2351,7 +2392,7 @@ final class QuanpinEngine {
                 if !words.isEmpty {
                     for word in words.prefix(3) {
                         offer(word.word, word.score - 1200,
-                              n, .fuzzy)
+                              n, .fuzzy, word.lowEvidence)
                     }
                 } else if beamCalls < 8,
                           entry.coverage
@@ -2382,17 +2423,23 @@ final class QuanpinEngine {
             // compositions （好玩的） untouched.
             cacheBypass = true
             var scored: [(best: Int, variant: String,
-                          rows: [(String, Int)])] = []
+                          rows: [(String, Int, Bool)])] = []
             for variant in typoVariants(buf)
             where isSegmentable(variant) {
-                var rows: [(String, Int)] = []
+                var rows: [(String, Int, Bool)] = []
                 for seg in segmentations(variant) {
+                    // Top 4 per segmentation: only the
+                    // best row (admission) and top 3
+                    // offers are used; 12 materialised
+                    // rows per variant per key was probe
+                    // churn (audit-identical at 4).
                     for row in byPinyin(
                         seg.joined(separator: " "),
-                        limit: 12) {
+                        limit: 4) {
                         rows.append((row.word, row.freq
                             + (seg.count >= 2
-                               ? Self.exactMultiBonus : 0)))
+                               ? Self.exactMultiBonus : 0),
+                            row.freqIsNeutral))
                     }
                 }
                 if let bestRow = rows.map(\.1).max() {
@@ -2405,12 +2452,12 @@ final class QuanpinEngine {
                top.best - Self.typoSegPenalty
                    >= bestFull - Self.typoSegMargin {
                 for entry in scored.prefix(6) {
-                    for (word, score) in entry.rows
+                    for (word, score, low) in entry.rows
                         .sorted(by: { $0.1 > $1.1 })
                         .prefix(3) {
                         offer(word,
                               score - Self.typoSegPenalty,
-                              n, .fuzzy)
+                              n, .fuzzy, low)
                     }
                 }
                 for entry in scored
@@ -2477,31 +2524,75 @@ final class QuanpinEngine {
             let count = learning[prefixCodes[consumed]]?[text] ?? 0
             if count > 0 {
                 best[key] = (value.0
-                    + min(900, 250 + count * 250), value.1)
+                    + min(900, 250 + count * 250),
+                    value.1, value.2)
             }
         }
 
-        // Prefix candidates never outrank the best
-        // full-coverage candidate.
-        let fullScores = best.compactMap { key, value -> Int? in
+        // Prefix cap, two-tier anchor (see
+        // capAnchorFloor): single-char prefix candidates
+        // never outrank the best full-coverage score;
+        // multi-char prefix words cap only under a
+        // credible evidence anchor, and sit a small
+        // fitted gap under a neutral-floor best reading.
+        let allFull = best.compactMap { key, value -> Int? in
             key.consumed == n ? value.0 : nil
         }
-        if let bestFull = fullScores.max(),
-           segmentable
-               || bestFull >= Self.fullCredibleFloor {
-            let cap = bestFull - 150
-            for (key, value) in best where value.0 > cap {
-                let consumed = key.consumed
-                guard consumed < n else { continue }
-                // Soft cap: hard cap flattened every
-                // prefix candidate to one score (anjm
-                // 安检/安静/按键 all 3013, order by
-                // text sort). Preserve the spread,
-                // compressed 4:1 below the cap.
-                best[key] = (cap - (n - consumed) * 10
-                    - 200 + min(190, (value.0 - cap) / 4),
-                    value.1)
+        let evidenceFull = best.compactMap {
+            key, value -> Int? in
+            key.consumed == n && !value.2 ? value.0 : nil
+        }
+        let neutralFull = best.compactMap {
+            key, value -> Int? in
+            key.consumed == n && value.2 ? value.0 : nil
+        }
+        let neutralAnchor = !(neutralFull.max() == nil)
+            && (evidenceFull.max() == nil
+                || neutralFull.max()! > evidenceFull.max()!)
+        if neutralAnchor,
+           evidenceFull.max() == nil
+               || evidenceFull.max()! < Self.capAnchorFloor,
+           let anchor = neutralFull.max() {
+            let words = best.filter {
+                $0.key.consumed < n && $0.key.text.count >= 2
             }
+            if let top = words.values.map { $0.0 }.max() {
+                for (key, value) in words {
+                    let capped = anchor - Self.capNeutralGap
+                        - (top - value.0) / 4
+                        - (n - key.consumed) * 10
+                    if value.0 > capped {
+                        best[key] = (capped, value.1, value.2)
+                    }
+                }
+            }
+        }
+        for (key, value) in best {
+            let consumed = key.consumed
+            guard consumed < n else { continue }
+            let anchor: Int?
+            if key.text.count >= 2, neutralAnchor {
+                anchor = evidenceFull.max()
+                if anchor == nil
+                    || anchor! < Self.capAnchorFloor {
+                    continue
+                }
+            } else {
+                anchor = allFull.max()
+            }
+            guard let anchor,
+                  segmentable
+                      || anchor >= Self.fullCredibleFloor
+            else { continue }
+            let cap = anchor - 150
+            guard value.0 > cap else { continue }
+            // Soft cap: hard cap flattened every prefix
+            // candidate to one score (anjm 安检/安静/
+            // 按键 all 3013, order by text sort).
+            // Preserve the spread, compressed 4:1.
+            best[key] = (cap - (n - consumed) * 10
+                - 200 + min(190, (value.0 - cap) / 4),
+                value.1, value.2)
         }
 
         var ranked: [Candidate] = best.map { key, value in

@@ -292,6 +292,76 @@ def build(db_path):
         if got >= 160:
             break
     sets["tail-complete"] = cases
+
+    # Addon-name vs common word (zhuyong device,
+    # 2026-12-16): buffer is the exact pinyin of an
+    # addon-only word (stored score > 7000, source
+    # priority; frequency lane falls to the neutral
+    # floor, no frequency evidence) sharing first
+    # syllable + second initial with a high-frequency
+    # daily word. The common word only reaches the
+    # list as a prefix/mixed guess (consumed = first
+    # syllable + initial), and the prefix cap anchors
+    # on the neutral-floor exact score, burying it
+    # regardless of its frequency. Two intended
+    # readings of the same buffers are measured:
+    # addon-vs-common (intended common word) and
+    # addon-exact (intended addon word, the guard:
+    # typing a name in full must keep it reachable).
+    # Needs a merged dictionary (addon rows dual-keyed);
+    # on the base unified dictionary the class is empty.
+    # Device case excluded. Separate rng, sets above
+    # unchanged.
+    rng5 = random.Random(20261219)
+    # Only buffers with no daily exact reading: if a
+    # daily word already reads the buffer exactly, it
+    # is the intended reading and the common-word
+    # guess is not competing with the addon name.
+    daily_py = {r[0] for r in db.execute(
+        "SELECT DISTINCT pinyin FROM entries "
+        "WHERE pinyin IS NOT NULL AND score <= 7000")}
+    addon = {}
+    for pinyin, word in db.execute(
+            "SELECT pinyin, word FROM entries "
+            "WHERE pinyin IS NOT NULL AND score > 7000 "
+            "AND length(word) = 2"):
+        parts = pinyin.split()
+        if len(parts) == 2:
+            addon.setdefault(
+                (parts[0], parts[1][0]), []).append(
+                    (pinyin, word))
+    common_cases = []
+    exact_cases = []
+    pool = dict_words(db, 2, 5500, 4000, rng5)
+    for pinyin, _i, word, _s in pool:
+        parts = pinyin.split()
+        key = (parts[0], parts[1][0])
+        cands = [a for a in addon.get(key, [])
+                 if a[0].split()[1] != parts[1]
+                 and a[1] != word
+                 and a[0] not in daily_py]
+        if not cands:
+            continue
+        rng5.shuffle(cands)
+        addon_py, addon_word = cands[0]
+        buf = "".join(addon_py.split())
+        if buf == "zhuyong" and word == "主要":
+            continue
+        consumed = len(parts[0]) + 1
+        common_cases.append(
+            (buf, word, "addon-full", None, consumed))
+        exact_cases.append(
+            (buf, addon_word, "addon-full"))
+        if len(buf) >= 6:
+            common_cases.append(
+                (buf[:-1], word, "addon-mid", None,
+                 consumed))
+            exact_cases.append(
+                (buf[:-1], addon_word, "addon-mid"))
+        if len(common_cases) >= 480:
+            break
+    sets["addon-vs-common"] = common_cases
+    sets["addon-exact"] = exact_cases
     return sets
 
 
@@ -324,7 +394,11 @@ def run(engine, cases, label, learn_sim=False):
             # picked twice under its own syllable code.
             engine.learning = {case[3]: {text[0]: 2}}
         cands = engine.candidates(buf)
-        rank = rank_of(cands, text, len(buf))
+        # Cases may carry an expected consumed length
+        # (prefix-guess intended readings); default is
+        # the whole buffer.
+        want = case[4] if len(case) > 4 else len(buf)
+        rank = rank_of(cands, text, want)
         a = agg[stratum]
         a[0] += 1
         a[1] += rank == 0

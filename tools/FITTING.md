@@ -577,3 +577,63 @@ claimed until a device log shows it. Remaining heads:
 spanWords miss tokenizations x mixedWords row scans, beam
 expansion itself, typo lane, model load score=3459ms +
 prefix=1605ms (attributed, not fixed).
+
+## 2026-12-16 addon-name vs common word + typo spike
+
+Premise checked: "addon name score 3400 > common word 3210"
+is not a same-lane frequency comparison. The name is exact
+full-coverage at the neutral floor (3500 + exactMulti 300 -
+gram 400); the common word is a prefix/mixed guess
+(consumed 4/7) whose uncapped score (~4540 mirror) was
+dragged under the name by the prefix cap, whose anchor was
+the neutral-floor score. Neutral floor = no frequency
+evidence, yet it anchored the cap with the full margin.
+Intermediate zhuyon reproduced exactly (name tail-fuzzy
+2700, common guess capped 2520).
+
+New audit classes (merged dictionary, device case excluded,
+fit/test split): addon-vs-common (buffer = addon-only exact
+pinyin with no daily exact reading, sharing first syllable
++ second initial with a >=5500 daily word; intended common
+word as prefix guess, full + intermediate strata) and
+addon-exact (same buffers, intended addon word; guard).
+Baseline fit: common top1/top3/top5 4/39/76 (n=239), addon
+142/156/160. Test: common 0/40/75, addon 128/143/145.
+
+Rejected: anchor exclusion alone (beam-garbage anchor takes
+over, common top3 39 -> 34); uncapped multi-char prefix
+words under a low evidence anchor (common 11/53/90 but
+addon top5 160 -> 124, -36 for +7 top1; also floods
+tail-complete prefix words, top1 90 -> 40, unless gated on
+the neutral candidate being the best full reading);
+lowering the neutral floor (shared shuangpin constant;
+common top1 unchanged under the cap, addon top5 falls).
+
+Shipped feature: two-tier prefix-cap anchor. Single-char
+prefix candidates cap under the best full score as before.
+Multi-char prefix words cap only under a credible evidence
+anchor (>= 3000, swept 2000-4000); when the neutral-floor
+candidate is the best full reading and no credible evidence
+anchor exists, they sit a fitted gap (30, swept 10/30/60/
+120; 10 and 30 tie, 60+ loses top5) under it, spread
+preserved compressed. Exact typed reading stays first;
+context rerank closes a 30-point gap. Result fit: common
+4/47/85, addon 142/156/160 (unchanged); test: common
+0/43/79, addon 128/143/145 (unchanged). Signal zhuyong:
+name 3800, common guess 3740 (was 3610 mirror / 3210
+device); zhuyon: 2700 vs 2650 (was 2520). All pre-existing
+audit classes identical fit+test; eval_quanpin guards same
+as baseline (zssm/yhl/czg pre-existing gram-on failures);
+shuangpin eval_rank 175/238 top1, 219/238 top5 = baseline.
+
+Typo spike (qp-typo max 84ms, compute-qp max 94ms):
+mechanism is cache bypass on reads, not variant count --
+one-edit variants (~14n) each recomputed spanWords/
+tailWords/byPinyin SQL even when the span/query was already
+in the typing working set (beam edges, prefix spans,
+successive buffers). Fix: bypass writes only, reads hit
+(query + edge caches; results unchanged by construction,
+working set not polluted). Segmentable probe byPinyin
+limit 12 -> 4 (only best row + top-3 offers used;
+typo-vowel audit identical fit+test). Device log decides
+the ms; not claimed until measured.
