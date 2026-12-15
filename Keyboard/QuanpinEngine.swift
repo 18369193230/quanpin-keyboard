@@ -1239,6 +1239,54 @@ final class QuanpinEngine {
     private func mixedWords(_ tokens: [Token],
                             limit: Int) -> [SpanWord] {
         let initials = String(tokens.map { $0.text.first! })
+        if currentFuzzy.isEmpty {
+            // Constraint pushdown (1.0.8 qp-span/beam
+            // p95 30.7/25.1): full tokens are exact
+            // syllables, initial tokens syllable
+            // prefixes, so one GLOB over the stored
+            // pinyin expresses the whole mixed
+            // constraint. The fetch window is unchanged
+            // (top 300 daily / 20 addon initials rows --
+            // unbounded GLOB recall floods mixed garbage
+            // from below the window, audit mixed test
+            // top1 58 -> 56); SQLite filters inside the
+            // window in C and only matches materialise,
+            // where the old path built 320 Row structs
+            // and scanned them in Swift per
+            // tokenization, dozens per keystroke. Same
+            // query()/stmtCache/queryCache mechanism as
+            // every other lane. Audit-identical result
+            // set (eval_audit diff empty).
+            let pattern = tokens.map {
+                $0.isFullSyllable ? $0.text : $0.text + "[^ ]*"
+            }.joined(separator: " ")
+            var out: [SpanWord] = []
+            for (kind, band, window) in [
+                (6, "score <= 7000", 300),
+                (7, "score > 7000", 20),
+            ] {
+                for row in query(
+                    "SELECT code, pinyin, word, score "
+                    + "FROM entries WHERE rowid IN "
+                    + "(SELECT rowid FROM entries "
+                    + "WHERE initials = ? AND \(band)"
+                    + syllableFilter(tokens.count)
+                    + " ORDER BY score DESC LIMIT \(window))"
+                    + " AND pinyin GLOB ?"
+                    + " ORDER BY score DESC LIMIT \(limit)",
+                    [initials, pattern],
+                    cacheKey: QueryKey(
+                        kind: kind, arg: pattern,
+                        limit: limit,
+                        syllables: tokens.count)) {
+                    out.append(SpanWord(
+                        word: row.word, score: row.freq,
+                        syllables: tokens.count))
+                    if out.count >= limit { return out }
+                }
+            }
+            return out
+        }
         // Fuzzy initials (l/n, f/h, r/l) fetch their
         // variant initials keys too, bounded at 8 keys;
         // zh/ch/sh already share the z/c/s initials key.
@@ -2055,14 +2103,23 @@ final class QuanpinEngine {
             PerfLog.recordStage("qp-single", stageT0)
             stageT0 = CFAbsoluteTimeGetCurrent()
         } else {
-            for word in spanWords(buf, forBeam: false,
-                                  allowInitials: true) {
+            for (rank, word) in spanWords(
+                buf, forBeam: false,
+                allowInitials: true).enumerated() {
                 if word.coverage >= n {
                     fullExactCoverage = true
                 }
+                // Pair bonus only for the head:
+                // spanWords returns up to 120 sorted
+                // words and every one probed the gram
+                // mmap (qp-span spike cohort, 1.0.8 log
+                // p95 30.74); below rank 32 the bonus
+                // cannot reach the visible head.
                 offer(word.word,
-                      word.score + pairBonus(
-                          last: previousWord, word: word.word),
+                      word.score + (rank < 32
+                          ? pairBonus(last: previousWord,
+                                      word: word.word)
+                          : 0),
                       n)
             }
             PerfLog.recordStage("qp-span", stageT0)

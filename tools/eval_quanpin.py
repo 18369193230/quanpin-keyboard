@@ -704,6 +704,43 @@ class QuanpinEngine:
                             if variant not in initials_keys:
                                 initials_keys.append(variant)
                 initials_keys = initials_keys[:8]
+        if not self.fuzzy:
+            # Constraint pushdown (2026-12-15 span/beam
+            # spike): full tokens are exact syllables,
+            # initial tokens are syllable prefixes, so
+            # one GLOB over the stored pinyin expresses
+            # the whole mixed constraint. SQLite filters
+            # in C under the initials index and LIMIT
+            # applies to matches; the old path fetched
+            # the top 300 initials rows and filtered in
+            # Swift/Python per tokenization (dozens per
+            # keystroke), losing matches below row 300.
+            pattern = " ".join(
+                tok if full else tok + "[^ ]*"
+                for tok, full in tokens)
+            # Same fetch window as the old scan (top 300
+            # daily / 20 addon initials rows): unbounded
+            # GLOB recall floods mixed garbage from below
+            # the window (audit mixed test top1 58 -> 56,
+            # top16 210 -> 204). The subquery keeps the
+            # window, GLOB filters inside it in C, and
+            # only matches materialise.
+            rows = []
+            for band, window in (("score <= 7000", 300),
+                                 ("score > 7000", 20)):
+                rows += self.db.execute(
+                    "SELECT pinyin, word, score FROM entries "
+                    "WHERE rowid IN (SELECT rowid FROM entries "
+                    f"WHERE initials = ? AND {band} "
+                    "AND length(pinyin) - length("
+                    "replace(pinyin, ' ', '')) = ? "
+                    "ORDER BY score DESC LIMIT ?) "
+                    "AND pinyin GLOB ? "
+                    "ORDER BY score DESC LIMIT ?",
+                    (initials, len(tokens) - 1, window,
+                     pattern, limit)).fetchall()
+            return [(word, score, len(tokens))
+                    for _p, word, score in rows[:limit]]
         fetch = 150 if len(initials_keys) > 1 else 300
         rows, seen_rows = [], set()
         for key in initials_keys:
@@ -1107,11 +1144,18 @@ class QuanpinEngine:
                     offer(word, score, 1)
         else:
             full_exact_cov = False
-            for word, score, _s, _c in self.span_words(buf):
+            for rank, (word, score, _s, _c) in enumerate(
+                    self.span_words(buf)):
                 if _c >= n:
                     full_exact_cov = True
-                offer(word, score
-                      + self.gram.pair_bonus(previous, word), n)
+                # Pair bonus only for the head: span_words
+                # returns up to 120 sorted words and every
+                # one probed the gram mmap (qp-span spike
+                # cohort); below rank 32 the bonus cannot
+                # reach the visible head.
+                bonus = (self.gram.pair_bonus(previous, word)
+                         if rank < 32 else 0)
+                offer(word, score + bonus, n)
             # Buffer-type feature: a buffer that does not
             # segment into syllables but matches initials
             # exactly is jianpin, not an unfinished syllable
