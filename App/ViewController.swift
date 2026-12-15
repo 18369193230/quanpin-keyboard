@@ -19,6 +19,25 @@ final class ViewController: UIViewController {
     }
 }
 
+/// Glass capsule backing matching the keyboard's Liquid
+/// Glass keys: iOS 26 glassEffect, older systems fall
+/// back to ultra-thin material with a hairline stroke.
+private struct GlassCapsule: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(),
+                                in: Capsule())
+        } else {
+            content
+                .background(.ultraThinMaterial, in: Capsule())
+                .overlay(
+                    Capsule().stroke(
+                        Color.primary.opacity(0.12),
+                        lineWidth: 0.5))
+        }
+    }
+}
+
 // Home layout follows the WeChat IME home page: mint background,
 // logo + name header, big group titles, two-column white cards
 // (line icon, title, grey subtitle, chevron) pushing sub-pages.
@@ -320,12 +339,10 @@ private struct HomeView: View {
                         .font(.caption.weight(.semibold))
                 }
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.primary)
                 .padding(.horizontal, 12)
                 .frame(minWidth: 76, minHeight: 44)
-                .background(
-                    Color.secondary.opacity(0.12),
-                    in: Capsule())
+                .modifier(GlassCapsule())
                 .contentShape(Capsule())
             }
             .buttonStyle(.plain)
