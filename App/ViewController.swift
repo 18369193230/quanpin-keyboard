@@ -69,20 +69,17 @@ private struct HomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
                     header
-                    NavigationLink {
-                        inputModePage
-                    } label: {
-                        inputModeBlock(
-                            icon: "keyboard",
-                            title: "输入方式",
-                            subtitle: inputMode == "quanpin"
-                                ? "拼音" : "双拼 · \(currentSchemeName)",
-                            selected: false,
-                            chevron: true)
-                    }
-                    .buttonStyle(.plain)
                     groupTitle("设置")
                     LazyVGrid(columns: gridColumns, spacing: 14) {
+                        NavigationLink {
+                            inputModePage
+                        } label: {
+                            card(icon: "keyboard",
+                                 title: "输入方式",
+                                 subtitle: inputMode == "quanpin"
+                                     ? "拼音"
+                                     : "双拼 · \(currentSchemeName)")
+                        }
                         NavigationLink {
                             modelSettingsPage
                         } label: {
