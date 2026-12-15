@@ -25,21 +25,23 @@ func makeGlassView() -> UIVisualEffectView? {
 /// Glass parameters: default glass alpha 1.0, border
 /// alpha 0.22, shadow opacity 0.12 (glass) / 0.28
 /// (solid fallback); with background image glass
-/// alpha 0.35, border alpha 0.10, shadow opacity
-/// 0.05, and the solid fallback key colour is
-/// applied at 0.45 alpha. Clearing the image restores
+/// alpha 0.15, border alpha 0.04, shadow opacity
+/// 0 (device screenshot: at 0.35/0.10/0.05 the keycaps
+/// still jumped off a busy background image), and the
+/// solid fallback key colour is applied at 0.25 alpha.
+ Clearing the image restores
 /// the defaults through the same apply path.
 enum KeyStyle {
     static var keyColor: UIColor?
     static var backgroundActive = false
     static var glassAlpha: CGFloat {
-        backgroundActive ? 0.35 : 1.0
+        backgroundActive ? 0.15 : 1.0
     }
     static var borderAlpha: CGFloat {
-        backgroundActive ? 0.10 : 0.22
+        backgroundActive ? 0.04 : 0.22
     }
     static var shadowOpacity: Float {
-        backgroundActive ? 0.05 : 0.12
+        backgroundActive ? 0.0 : 0.12
     }
 }
 
@@ -92,7 +94,7 @@ final class KeyButton: UIControl {
         if solidBackground { return keyBackground }
         if glassView == nil {
             return KeyStyle.backgroundActive
-                ? keyBackground.withAlphaComponent(0.45)
+                ? keyBackground.withAlphaComponent(0.25)
                 : keyBackground
         }
         return .clear
@@ -674,7 +676,7 @@ final class DeleteKey: UIControl {
     private var restingBackground: UIColor {
         if glassView == nil {
             return KeyStyle.backgroundActive
-                ? keyBackground.withAlphaComponent(0.45)
+                ? keyBackground.withAlphaComponent(0.25)
                 : keyBackground
         }
         return .clear

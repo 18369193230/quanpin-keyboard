@@ -995,36 +995,91 @@ private struct HomeView: View {
                 }
             }
         }
-        // ONE colour picker for all three targets:
-        // a single sheet presentation whose binding
-        // switches by colorTarget. No per-row picker
-        // views, no observers to accumulate; opening
-        // and closing reuses this one presentation.
+        // ONE colour-wheel popup for all three targets:
+        // tapping a colour row presents the wheel
+        // directly (no intermediate picker level);
+        // switching target only rebinds this one sheet.
+        // The wheel is two static gradient layers (no
+        // bitmap, no per-frame redraw); drag state is
+        // three doubles on this view, released with the
+        // sheet. Closing accumulates nothing.
         .sheet(isPresented: $colorPickerShown) {
             NavigationStack {
-                Form {
-                    ColorPicker(
-                        colorTarget.title,
-                        selection: Binding(
-                            get: {
-                                Color(uiColor:
-                                    KeyboardColorHex.color(
-                                        hex(for: colorTarget))
-                                    ?? .label)
-                            },
-                            set: { picked in
-                                setColor(
-                                    KeyboardColorHex.hex(
-                                        UIColor(picked)),
-                                    for: colorTarget)
-                            }),
-                        supportsOpacity: false)
+                VStack(spacing: 20) {
+                    ColorWheelView(
+                        hue: $wheelHue,
+                        saturation: $wheelSaturation,
+                        brightness: $wheelBrightness,
+                        onChange: applyWheelColor)
+                        .frame(width: 260, height: 260)
+                    HStack {
+                        Image(systemName: "sun.min")
+                            .foregroundStyle(.secondary)
+                        Slider(value: $wheelBrightness,
+                               in: 0.05...1)
+                            .onChange(of: wheelBrightness) {
+                                _ in applyWheelColor()
+                            }
+                        Image(systemName: "sun.max")
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 24)
+                    HStack(spacing: 12) {
+                        Circle()
+                            .fill(Color(
+                                hue: wheelHue,
+                                saturation: wheelSaturation,
+                                brightness: wheelBrightness))
+                            .frame(width: 28, height: 28)
+                            .overlay(Circle().stroke(
+                                Color.secondary.opacity(0.4)))
+                        Text(hex(for: colorTarget) ?? "默认")
+                            .font(.body.monospaced())
+                        Spacer()
+                        if hex(for: colorTarget) != nil {
+                            Button("恢复默认") {
+                                setColor(nil, for: colorTarget)
+                                syncWheelFromTarget()
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 24)
+                    Spacer()
                 }
+                .padding(.top, 24)
                 .navigationTitle(colorTarget.title)
                 .navigationBarTitleDisplayMode(.inline)
+                .onAppear { syncWheelFromTarget() }
             }
             .presentationDetents([.medium])
         }
+    }
+
+    @State private var wheelHue = 0.33
+    @State private var wheelSaturation = 0.8
+    @State private var wheelBrightness = 0.8
+
+    private func syncWheelFromTarget() {
+        let color = KeyboardColorHex.color(
+            hex(for: colorTarget)) ?? .systemGreen
+        var h: CGFloat = 0, sat: CGFloat = 0
+        var b: CGFloat = 0, a: CGFloat = 0
+        if color.getHue(&h, saturation: &sat,
+                        brightness: &b, alpha: &a) {
+            wheelHue = Double(h)
+            wheelSaturation = Double(sat)
+            wheelBrightness = Double(b)
+        }
+    }
+
+    private func applyWheelColor() {
+        let color = UIColor(
+            hue: CGFloat(wheelHue),
+            saturation: CGFloat(wheelSaturation),
+            brightness: CGFloat(wheelBrightness),
+            alpha: 1)
+        setColor(KeyboardColorHex.hex(color),
+                 for: colorTarget)
     }
 
     private func hex(for target: ColorTarget) -> String? {
@@ -1389,6 +1444,79 @@ private struct HomeView: View {
                     testStatus = "连接失败：\(error.localizedDescription)"
                 }
             }
+        }
+    }
+}
+
+/// Circular HSV colour wheel: angle = hue, radius =
+/// saturation, brightness on the slider below it in
+/// the popup. Two static gradient layers only (angular
+/// rainbow + radial white for saturation + black veil
+/// for brightness) -- no bitmap is rendered or cached,
+/// drag updates three doubles and the marker offset.
+/// The drag gesture is attached to the wheel itself so
+/// it wins over sheet/page scrolling for touches that
+/// start on the wheel.
+private struct ColorWheelView: View {
+    @Binding var hue: Double
+    @Binding var saturation: Double
+    @Binding var brightness: Double
+    let onChange: () -> Void
+
+    var body: some View {
+        GeometryReader { geo in
+            let size = min(geo.size.width, geo.size.height)
+            let radius = size / 2
+            ZStack {
+                Circle()
+                    .fill(AngularGradient(
+                        gradient: Gradient(colors: [
+                            .red, .yellow, .green, .cyan,
+                            .blue, .purple, .red,
+                        ]),
+                        center: .center,
+                        startAngle: .degrees(90),
+                        endAngle: .degrees(450)))
+                Circle()
+                    .fill(RadialGradient(
+                        gradient: Gradient(colors: [
+                            .white, .white.opacity(0),
+                        ]),
+                        center: .center,
+                        startRadius: 0,
+                        endRadius: radius))
+                Circle()
+                    .fill(Color.black.opacity(
+                        1 - brightness))
+                Circle()
+                    .stroke(Color.secondary.opacity(0.3))
+                Circle()
+                    .fill(Color(
+                        hue: hue, saturation: saturation,
+                        brightness: brightness))
+                    .frame(width: 28, height: 28)
+                    .overlay(Circle().stroke(
+                        Color.white, lineWidth: 3))
+                    .shadow(radius: 2)
+                    .offset(
+                        x: cos(hue * 2 * .pi)
+                            * saturation * radius,
+                        y: sin(hue * 2 * .pi)
+                            * saturation * radius)
+            }
+            .frame(width: size, height: size)
+            .contentShape(Circle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    let dx = value.location.x - radius
+                    let dy = value.location.y - radius
+                    let dist = sqrt(dx * dx + dy * dy)
+                    saturation = min(1, dist / radius)
+                    var angle = atan2(dy, dx) / (2 * .pi)
+                    if angle < 0 { angle += 1 }
+                    hue = angle
+                    onChange()
+                })
         }
     }
 }

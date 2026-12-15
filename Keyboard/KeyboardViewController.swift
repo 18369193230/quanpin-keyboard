@@ -6504,7 +6504,7 @@ private var rerankWork: DispatchWorkItem?
             // shows whenever it produces a real word.
             let phrases = (phrases ?? []).filter {
                 $0 != self.lastCommittedWord
-                    && Engine.shared.isDictionaryWord($0)
+                    && Engine.shared.dictionaryWordScore($0) >= 4000
             }
             self.modelAssocCache[context] = phrases
             if self.modelAssocCache.count > 60 {

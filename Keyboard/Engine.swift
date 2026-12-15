@@ -4047,6 +4047,16 @@ final class Engine {
         return dictionaryFrequency(word) > 0
     }
 
+    /// Frequency-lane score for the association gate:
+    /// model phrases must be real words AND common
+    /// enough to tap (词霸 3596 passed the bare
+    /// dictionary gate in the 2026-12-15 phrase log).
+    func dictionaryWordScore(_ word: String) -> Int {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        return dictionaryFrequency(word)
+    }
+
 
     /// Best frequency-lane score for `word`, 0 if it is not an
     /// entry. Used as collocation evidence, not as a flat bonus.

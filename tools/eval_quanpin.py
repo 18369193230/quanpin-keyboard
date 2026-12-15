@@ -89,7 +89,7 @@ BEAM_ZERO_INITIAL_PENALTY = -1000
 # visible next to the single-syllable reading (xian = 先)
 # without burying it: 600 since the wordfreq rescore
 # spread word scores out (1200 put 西安 over 先).
-EXACT_MULTI_BONUS = _param("QP_EXACT_MULTI_BONUS", 600)
+EXACT_MULTI_BONUS = _param("QP_EXACT_MULTI_BONUS", 300)
 OFF_FUZZY = _param("QP_OFF_FUZZY", -650)  # per fuzzy substitution
 # Beam lane intercept: beamNormalised is a per-syllable
 # average minus boundary penalties (~1000-1300 for short
@@ -102,6 +102,33 @@ OFF_FUZZY = _param("QP_OFF_FUZZY", -650)  # per fuzzy substitution
 BEAM_INTERCEPT = _param("QP_BEAM_INTERCEPT", 3000)
 BEAM_INTERCEPT_JIANPIN_ONLY = os.environ.get(
     "QP_BEAM_INTERCEPT_SCOPE", "jianpin") == "jianpin"
+# 2026-12-15 device batch (czg/houxuanci/shsng/anjm):
+# beam score saturation + scale collapse. Features:
+# - gram evidence counted again outside the per-syllable
+#   average (it was diluted /syl: attested collocation
+#   worth ~167 in a 3-syllable composition, noise next
+#   to saturated edge scores);
+# - syllable-count term in the final score (was 350/syl,
+#   collapsing long-buffer beam scores to ~900 while
+#   short jianpin compositions sat at ~4200 -- one scale
+#   for rerank blend);
+# - final-bucket per-prefix diversity cap (was 3: the
+#   4th same-prefix variant, e.g. 候选词 behind
+#   候选此/次/刺, never reached the candidate list or
+#   the rerank head);
+# - beam-internal lane offsets for initials/mixed edges
+#   (a guessed span inside a composition is weaker
+#   evidence than the same span typed whole).
+BEAM_GRAM_EXTRA = _param("QP_BEAM_GRAM_EXTRA", 25)
+BEAM_SYL_PENALTY = _param("QP_BEAM_SYL_PENALTY", 350)
+BEAM_FINAL_PREFIX_CAP = _param("QP_BEAM_FINAL_PREFIX_CAP", 6)
+BEAM_INITIALS_EXTRA = _param("QP_BEAM_INITIALS_EXTRA", 0)
+BEAM_MIXED_EXTRA = _param("QP_BEAM_MIXED_EXTRA", 0)
+# Prefix-lane soft cap divisor: hard cap flattened every
+# prefix candidate to one score (anjm: 安检/安静/按键 all
+# 3013, order decided by text sort). Soft cap keeps the
+# spread, compressed.
+PREFIX_SOFT_CAP_DIV = _param("QP_PREFIX_SOFT_CAP_DIV", 4)
 BEAM_MIN_JIANPIN = _param("QP_BEAM_MIN_JIANPIN", 2)
 # Gram collocation (wanxiang RIME-LMDG distilled table, same
 # file GramModel.swift mmaps): adjacent-word fragment
@@ -115,7 +142,7 @@ BEAM_MIN_JIANPIN = _param("QP_BEAM_MIN_JIANPIN", 2)
 # QP_GRAM=0 for the pre-gram baseline; QP_GRAM_FILE points
 # at wanxiang-gram-v1.bin (default /tmp).
 GRAM_WEIGHT = int(os.environ.get("QP_GRAM_W", "250"))
-GRAM_PENALTY = int(os.environ.get("QP_GRAM_P", "100"))
+GRAM_PENALTY = int(os.environ.get("QP_GRAM_P", "400"))
 GRAM_CAP = 1000
 
 
@@ -532,7 +559,8 @@ class QuanpinEngine:
         if allow_initials and 2 <= len(span) <= (4 if for_beam else 10):
             for pinyin, word, score in self.by_initials(span, 120):
                 if len(pinyin.split()) == len(span):
-                    offer(word, daily(score, word) + OFF_INITIALS, len(span))
+                    offer(word, daily(score, word) + OFF_INITIALS
+                          + (BEAM_INITIALS_EXTRA if for_beam else 0), len(span))
         if allow_initials and len(span) <= (16 if for_beam else 20):
             seen = set()
             for tokens in self.tokenizations(
@@ -547,7 +575,8 @@ class QuanpinEngine:
                     continue
                 seen.add(key)
                 for word, score, syl in self.mixed_words(tokens, limit):
-                    offer(word, daily(score, word) + OFF_MIXED, syl)
+                    offer(word, daily(score, word) + OFF_MIXED
+                          + (BEAM_MIXED_EXTRA if for_beam else 0), syl)
         if (for_beam and allow_initials and len(span) == 1
                 and span in INITIAL_LETTERS):
             # Top chars by frequency across BOTH pages:
@@ -660,7 +689,7 @@ class QuanpinEngine:
                     if per_group.get(group, 0) >= (48 if end == n else 12):
                         continue
                     prefix = state[1][:2]
-                    if per_prefix.get(prefix, 0) >= 3:
+                    if per_prefix.get(prefix, 0) >= (BEAM_FINAL_PREFIX_CAP if end == n else 3):
                         continue
                     per_group[group] = per_group.get(group, 0) + 1
                     per_prefix[prefix] = per_prefix.get(prefix, 0) + 1
@@ -675,8 +704,10 @@ class QuanpinEngine:
             # Syllable-count prior: for the same typed
             # string, jin-tian beats jin-ti-an; without it
             # high-frequency single chars win every split.
+            taken = state[5]
             return int((total - BEAM_WORD_PENALTY * (words - 1))
-                       / max(1, syl)) - 350 * syl
+                       / max(1, syl)) - BEAM_SYL_PENALTY * syl \
+                + int(BEAM_GRAM_EXTRA * taken / 100)
 
         full = []
         for state in states.get(n, []):
@@ -794,6 +825,55 @@ class QuanpinEngine:
                 if hits >= 2:
                     break
 
+        # Typo correction lane: a long buffer with no
+        # full-coverage candidate (hiuxuanci for
+        # houxuanci, i/o are QWERTY neighbours) used to
+        # fall through to a single fallback char --
+        # candidate-empty class. One-edit variants
+        # (adjacent-key substitution / delete / transpose)
+        # that segment cleanly contribute exact words at
+        # a correction penalty, or beam compositions when
+        # no exact word exists; lane-isolated in rerank
+        # as .fuzzy on device. Bounded: dead-end path
+        # only, ~5 variants per letter, indexed lookups,
+        # beam calls capped.
+        if n >= 5 and not any(c == n for _, c in best):
+            neighbours = {
+                "q": "wa", "w": "qeas", "e": "wrds", "r": "etdf",
+                "t": "ryfg", "y": "tugh", "u": "yijh",
+                "i": "uokj", "o": "iplk", "p": "ol",
+                "a": "qwsz", "s": "awedxz", "d": "serfcx",
+                "f": "drtgcv", "g": "ftyhvb", "h": "gyujnb",
+                "j": "huiknm", "k": "jiolm", "l": "kop",
+                "z": "asx", "x": "zsdc", "c": "xdfv",
+                "v": "cfgb", "b": "vghn", "n": "bhjm",
+                "m": "njk",
+            }
+            variants = []
+            # Adjacent-key substitutions first: they are
+            # the commonest typo and the beam-call budget
+            # must reach them.
+            for i in range(n):
+                for ch in neighbours.get(buf[i], ""):
+                    variants.append(buf[:i] + ch + buf[i + 1:])
+            for i in range(n):
+                if i + 1 < n:
+                    variants.append(buf[:i] + buf[i + 1]
+                                    + buf[i] + buf[i + 2:])
+                variants.append(buf[:i] + buf[i + 1:])
+            beam_calls = 0
+            for variant in dict.fromkeys(variants):
+                words = self.span_words(variant)
+                for word, score in self.tail_words(variant)[:3]:
+                    offer(word, score - 1200, n)
+                if words:
+                    for word, score, _ in words[:3]:
+                        offer(word, score - 1200, n)
+                elif beam_calls < 8:
+                    beam_calls += 1
+                    full, _ = self.beam(variant)
+                    for text, score, _ in full[:6]:
+                        offer(text, score, n)
         if not best:
             # Candidate list is never empty: fall back to the
             # commonest character for the first letter,
@@ -810,7 +890,12 @@ class QuanpinEngine:
             cap = max(full_scores) - 150
             for (text, consumed), score in list(best.items()):
                 if consumed < n and score > cap:
-                    best[(text, consumed)] = cap - (n - consumed) * 10
+                    if PREFIX_SOFT_CAP_DIV:
+                        best[(text, consumed)] = cap - (n - consumed) * 10 \
+                            - 200 + min(190, (score - cap)
+                                        // PREFIX_SOFT_CAP_DIV)
+                    else:
+                        best[(text, consumed)] = cap - (n - consumed) * 10
         # One row per text: the same word arriving via
         # exact (full consumed) and prefix lanes is one
         # candidate, keep its best score (device expand
@@ -990,6 +1075,35 @@ def main():
     failures += 0 if ok else 1
     print(f"{'PASS' if ok else 'FAIL'} yhl device case "
           f"也好了 rank {yhl_rank} top1 {yhl[0][0] if yhl else '-'}")
+    # Device batch 2026-12-15 (czg/houxuanci/typo/anjm):
+    # beam saturation, final-bucket diversity, prefix
+    # soft cap, typo dead-end. Guards, not case rules.
+    czg = engine.candidates("czg", full_set=True)
+    ok = _rank(czg, "存在感", 3) < 5
+    failures += 0 if ok else 1
+    print(f"{'PASS' if ok else 'FAIL'} czg 存在感 rank "
+          f"{_rank(czg, '存在感', 3)} top1 {czg[0][0]}")
+    hxc = engine.candidates("houxuanci", full_set=True)
+    ok = _rank(hxc, "候选词", 9) < 5
+    failures += 0 if ok else 1
+    print(f"{'PASS' if ok else 'FAIL'} houxuanci 候选词 rank "
+          f"{_rank(hxc, '候选词', 9)} top1 {hxc[0][0]}")
+    typo = engine.candidates("hiuxuanci", full_set=True)
+    ok = _rank(typo, "候选词", 9) < 5
+    failures += 0 if ok else 1
+    print(f"{'PASS' if ok else 'FAIL'} hiuxuanci typo 候选词 "
+          f"rank {_rank(typo, '候选词', 9)}")
+    typo2 = engine.candidates("hiuxuanc", full_set=True)
+    ok = any(c == 8 for _, _, c in typo2[:5])
+    failures += 0 if ok else 1
+    print(f"{'PASS' if ok else 'FAIL'} hiuxuanc typo "
+          f"full-coverage in top5 {typo2[:3]}")
+    anjm = engine.candidates("anjm", full_set=True)
+    prefix_scores = {sc for _, sc, c in anjm[:10] if c < 4}
+    ok = len(prefix_scores) >= 3
+    failures += 0 if ok else 1
+    print(f"{'PASS' if ok else 'FAIL'} anjm prefix spread "
+          f"{sorted(prefix_scores, reverse=True)}")
     # Fuzzy pinyin: enabled options reach the fuzzy
     # reading; disabled, it must not surface in top 10.
     fuzzy_cases = [

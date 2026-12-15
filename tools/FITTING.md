@@ -88,3 +88,45 @@ neutral 3500 regardless of stored band, so those
 rows score 3050 in the initials lane and 也好了
 ranks as on the base dictionary. Eval daily() has
 no overlay provenance offline.
+
+## 2026-12-15 device batch 2 (czg/houxuanci/typo/anjm)
+
+Log evidence mapped to mechanisms, one model:
+- Beam score saturation: czg compositions clustered
+  ~4200 (edge cap + single-char compression + gram
+  diluted /syl). Gram evidence now counted again at
+  1/4 outside the average; unattested penalty
+  100 -> 400. Sweep: gram extra 0/25/50/100 x penalty
+  100/300/400 -- 25+400 is the knee (sentences
+  25/27 -> 26/28 top1/top3, initials top1 18 kept,
+  top3 26 -> 25; 50+ starts costing sentences).
+- Final-bucket per-prefix diversity cap 3 -> 6
+  (intermediate stays 3): houxuanci 候选词 was the
+  4th 候选X variant and never reached the list or
+  rerank head; now rank 3. 候选词/候选次 are absent
+  from the dictionary (rime-ice weight 215 < 1000
+  threshold; lowering it adds ~99k 3-syllable rows),
+  so composition + rerank visibility is the fix, not
+  dictionary growth.
+- Prefix soft cap (4:1 spread below cap): anjm prefix
+  candidates were all flattened to 3013 by the hard
+  cap, order by text sort; now spread preserved.
+- exactMultiBonus 600 -> 300 (taiqian 台前 over 太强
+  class; lane set unchanged, xian guard holds).
+- Typo dead-end lane: buffer >= 5 with no
+  full-coverage candidate (hiuxuanci -> only 或）
+  now tries one-edit variants (QWERTY-adjacent
+  substitution / delete / transpose), exact at -1200,
+  tail, or beam compositions, .fuzzy lane-isolated.
+  hiuxuanci 候选词 rank 3; hiuxuanc full-coverage
+  candidates in top 5. Bounded: dead-end only,
+  beam calls <= 8.
+- Intercept-for-all-buffers and syllable-penalty
+  removal were swept and rejected: full-pinyin beam
+  garbage （太前/按节目） buried exact/tail lanes
+  (sentences 25 -> 17-22). Long-buffer beam scores
+  staying low is the correct prior against exact
+  words; rerank blend already weights per lane.
+Merged-dict eval mirror gaps unchanged (czg/yhl
+addon daily-band rows; device shadow mapping ranks
+as base). Guards added to eval main for all four.

@@ -133,7 +133,7 @@ final class QuanpinEngine {
     /// 200-250/50-100 plateau; this beam normalises per
     /// syllable so the same bonus weighs more here).
     private static let gramWeight = 250
-    private static let gramPenalty = 100
+    private static let gramPenalty = 400
     private static let gramCap = 1000
     private static let gramSentenceCap = 2000
     private static let gramProbeBudget = 500
@@ -144,7 +144,7 @@ final class QuanpinEngine {
     /// (xian = 先） without burying it: 600 since the
     /// wordfreq rescore spread word scores out (1200 put
     /// 西安 over 先）.
-    private static let exactMultiBonus = 600
+    private static let exactMultiBonus = 300
     /// Fuzzy-pinyin （模糊音） penalty per substituted
     /// syllable: an attested fuzzy reading ranks below
     /// the exact reading of the same word but stays
@@ -866,8 +866,18 @@ final class QuanpinEngine {
         // Syllable-count prior: for the same typed string,
         // jin-tian beats jin-ti-an; without it
         // high-frequency single chars win every split.
+        // Gram evidence counted again at 1/4 outside the
+        // per-syllable average: inside the average an
+        // attested collocation was worth ~167 in a
+        // 3-syllable composition, noise next to saturated
+        // edge scores (czg compositions clustered at
+        // ~4200 regardless of collocation). Fitted with
+        // gramPenalty 400 (unattested) offline: sentences
+        // top1/top3 25/27 -> 26/28, initials unchanged
+        // top1 (tools/FITTING.md).
         (state.total - Self.beamWordPenalty * (state.words - 1))
             / max(1, state.syllables) - 350 * state.syllables
+            + state.bonusTaken / 4
     }
 
     /// DP over buffer positions; edges are spanWords.
@@ -966,7 +976,13 @@ final class QuanpinEngine {
                         continue
                     }
                     let prefix = String(state.text.prefix(2))
-                    if (perPrefix[prefix] ?? 0) >= 3 { continue }
+                    // Final bucket keeps 6 same-prefix
+                    // variants (intermediate 3): at 3 the
+                    // 4th variant （候选词 behind
+                    // 候选此/次/刺） never reached the
+                    // candidate list or rerank head.
+                    if (perPrefix[prefix] ?? 0)
+                        >= (end == n ? 6 : 3) { continue }
                     perGroup[group, default: 0] += 1
                     perPrefix[prefix, default: 0] += 1
                     seen.insert(state.text)
@@ -1219,6 +1235,83 @@ final class QuanpinEngine {
             }
         }
 
+        // Typo correction lane: a long buffer with no
+        // full-coverage candidate (hiuxuanci for
+        // houxuanci, i/o QWERTY neighbours) used to fall
+        // through to one fallback char -- candidate-empty
+        // class. One-edit variants (adjacent-key
+        // substitution / delete / transpose) contribute
+        // exact words at a correction penalty, tail
+        // completions, or beam compositions when no exact
+        // word exists; .fuzzy lane-isolated in rerank.
+        // Bounded: dead-end path only, ~5 variants per
+        // letter, indexed lookups, beam calls capped at 8.
+        if n >= 5,
+           !best.keys.contains(where: {
+               $0.hasSuffix("\u{1}\(n)")
+           }) {
+            let neighbours: [Character: String] = [
+                "q": "wa", "w": "qeas", "e": "wrds",
+                "r": "etdf", "t": "ryfg", "y": "tugh",
+                "u": "yijh", "i": "uokj", "o": "iplk",
+                "p": "ol", "a": "qwsz", "s": "awedxz",
+                "d": "serfcx", "f": "drtgcv", "g": "ftyhvb",
+                "h": "gyujnb", "j": "huiknm", "k": "jiolm",
+                "l": "kop", "z": "asx", "x": "zsdc",
+                "c": "xdfv", "v": "cfgb", "b": "vghn",
+                "n": "bhjm", "m": "njk",
+            ]
+            let chars = Array(buf)
+            var variants: [String] = []
+            var seenVariant = Set<String>()
+            func addVariant(_ v: String) {
+                if seenVariant.insert(v).inserted {
+                    variants.append(v)
+                }
+            }
+            // Adjacent-key substitutions first: commonest
+            // typo, beam-call budget must reach them.
+            for i in 0..<n {
+                for ch in neighbours[chars[i]] ?? "" {
+                    var sub = chars
+                    sub[i] = ch
+                    addVariant(String(sub))
+                }
+            }
+            for i in 0..<n {
+                if i + 1 < n {
+                    var swapped = chars
+                    swapped.swapAt(i, i + 1)
+                    addVariant(String(swapped))
+                }
+                var deleted = chars
+                deleted.remove(at: i)
+                addVariant(String(deleted))
+            }
+            var beamCalls = 0
+            for variant in variants {
+                for (word, score) in tailWords(variant)
+                    .prefix(3) {
+                    offer(word, score - 1200, n, .fuzzy)
+                }
+                let words = spanWords(variant, forBeam: false,
+                                      allowInitials: true)
+                if !words.isEmpty {
+                    for word in words.prefix(3) {
+                        offer(word.word, word.score - 1200,
+                              n, .fuzzy)
+                    }
+                } else if beamCalls < 8 {
+                    beamCalls += 1
+                    let (full, _) = beam(
+                        variant, previous: previousWord)
+                    for (text, score, _) in full.prefix(6) {
+                        offer(text, score, n, .fuzzy)
+                    }
+                }
+            }
+        }
+
         if best.isEmpty {
             // Candidate list is never empty: fall back to
             // the commonest character for the first letter,
@@ -1260,7 +1353,14 @@ final class QuanpinEngine {
                 guard parts.count == 2,
                       let consumed = Int(parts[1]),
                       consumed < n else { continue }
-                best[key] = (cap - (n - consumed) * 10, value.1)
+                // Soft cap: hard cap flattened every
+                // prefix candidate to one score (anjm
+                // 安检/安静/按键 all 3013, order by
+                // text sort). Preserve the spread,
+                // compressed 4:1 below the cap.
+                best[key] = (cap - (n - consumed) * 10
+                    - 200 + min(190, (value.0 - cap) / 4),
+                    value.1)
             }
         }
 
