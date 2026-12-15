@@ -284,8 +284,13 @@ final class GramModel {
     /// half-evicted when full, ~0.4MB worst case
     /// (MEMORY-MANAGEMENT.md quota). Misses (0) are
     /// cached too; "unavailable" (nil) never is.
-    private var fragmentCache: [String: Double] = [:]
-    private static let fragmentCacheLimit = 8192
+    // HalfEvictingCache (Engine.swift compiles into
+    // both targets): the bare dictionary half-evicted
+    // arbitrary hash-order keys at three sites.
+    private var fragmentCache =
+        HalfEvictingCache<String, Double>(
+            limit: 8192, byteLimit: 500_000,
+            costOf: { _ in 16 })
     private var prewarmedVersion: Int?
     private var lastPrewarmAt = Date.distantPast
 
@@ -316,7 +321,7 @@ final class GramModel {
                 self.snapshotLock.lock()
                 self.snapshot = nil
                 self.loadKicked = false
-                self.fragmentCache = [:]
+                self.fragmentCache.removeAll()
                 self.prewarmedVersion = nil
                 self.snapshotLock.unlock()
             }
@@ -369,23 +374,11 @@ final class GramModel {
     func trimFragmentCache(full: Bool) {
         snapshotLock.lock()
         if full {
-            fragmentCache = [:]
-        } else if fragmentCache.count > 0 {
-            // Halve resident entries even below limit/2:
-            // the old gate made the sweep a no-op in the
-            // common case (same bug as Engine trimHalf).
-            let drop = fragmentCache.count / 2
-            for key in Array(fragmentCache.keys.prefix(drop)) {
-                fragmentCache[key] = nil
-            }
-            // Rebuild storage: dropping entries alone
-            // keeps peak bucket capacity resident, pinning
-            // the arena pages relief tries to return
-            // (same lesson as Engine trimHalf).
-            fragmentCache = Dictionary(
-                uniqueKeysWithValues: fragmentCache.map {
-                    ($0.key, $0.value)
-                })
+            fragmentCache.removeAll()
+        } else {
+            // trimHalf halves resident entries and
+            // rebuilds storage at the trimmed size.
+            fragmentCache.trimHalf()
         }
         snapshotLock.unlock()
     }
@@ -455,12 +448,6 @@ final class GramModel {
             return min(max(value - Self.baseline(length), 0), 2)
         }
         snapshotLock.lock()
-        if fragmentCache.count >= Self.fragmentCacheLimit {
-            let drop = fragmentCache.count / 2
-            for key in Array(fragmentCache.keys.prefix(drop)) {
-                fragmentCache[key] = nil
-            }
-        }
         fragmentCache[fragment] = score
         snapshotLock.unlock()
         return score
@@ -520,14 +507,6 @@ final class GramModel {
                         (raw ?? Self.baseline(length))
                             - Self.baseline(length), 0), 2)
                     snapshotLock.lock()
-                    if fragmentCache.count
-                        >= Self.fragmentCacheLimit {
-                        let drop = fragmentCache.count / 2
-                        for key in Array(fragmentCache.keys
-                            .prefix(drop)) {
-                            fragmentCache[key] = nil
-                        }
-                    }
                     fragmentCache[fragment] = value
                     snapshotLock.unlock()
                 }

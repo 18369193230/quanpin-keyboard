@@ -292,7 +292,11 @@ final class FallingLeavesView: UIView {
     /// Rendered leaf images, cached by style+color (20 combos):
     /// respawning leaves used to re-render a fresh UIImage through
     /// UIGraphicsImageRenderer every few seconds, forever.
-    private static var imageCache: [String: UIImage] = [:]
+    private static var imageCache =
+        HalfEvictingCache<String, UIImage>(
+            limit: 40, byteLimit: 2_000_000,
+            costOf: { Int($0.size.width * $0.size.height
+                * $0.scale * $0.scale * 4) })
 
     /// Memory-pressure reclaim for the rendered-image
     /// cache (was process-resident forever).
@@ -314,10 +318,8 @@ final class FallingLeavesView: UIView {
         case .mixed: rendered = mapleLeafImage(color: color)
         }
         if let rendered {
-            // Key space is style x color (small), but cap
-            // anyway: colors are continuous floats, so a
-            // future caller could mint unbounded keys.
-            if imageCache.count >= 40 { imageCache.removeAll() }
+            // Capped by the cache: colors are continuous
+            // floats, keys could mint unboundedly.
             imageCache[key] = rendered
         }
         return rendered

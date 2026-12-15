@@ -332,8 +332,17 @@ private var rerankWork: DispatchWorkItem?
                               loser: String, at: Date)?
     private var expandTapRecognizer: TouchDownGestureRecognizer?
     private var llmGeneration = 0
-    private var llmCache: [String: [String]] = [:]
-    private var llmSentenceCache: [String: String] = [:]
+    // HalfEvictingCache, as modelAssocCache: bare
+    // dicts cliff-cleared at 61 (llmCache deleted its
+    // just-inserted entry crossing the cap).
+    private var llmCache = HalfEvictingCache<String, [String]>(
+        limit: 60, byteLimit: 65_536,
+        costOf: { words in words.reduce(48) {
+            $0 + 48 + $1.utf8.count } })
+    private var llmSentenceCache =
+        HalfEvictingCache<String, String>(
+            limit: 60, byteLimit: 65_536,
+            costOf: { 48 + $0.utf8.count })
     private var deleteRestoreStack: [DeletedUnit] = []
     private var clipboardTimer: Timer?
     /// UIPasteboard.changedNotification observer, live only
@@ -557,14 +566,20 @@ private var rerankWork: DispatchWorkItem?
     private var expandPanStartOffset: CGFloat = 0
     private var expandPanDragging = false
     private var expandPanMomentumUntil = Date.distantPast
-    private var stripWidthCache: [String: CGFloat] = [:]
+    private var stripWidthCache =
+        HalfEvictingCache<String, CGFloat>(
+            limit: 600, byteLimit: 131_072,
+            costOf: { _ in 16 })
     /// Cloud-dict attributed titles by text+style: strip
     /// rebuilds are per keystroke and re-allocating the
     /// attributed string + invalidating the button title
     /// for every cloud candidate every rebuild was pure
     /// main-thread churn (the marker image itself is
     /// already a process-wide static).
-    private var cloudTitleCache: [String: NSAttributedString] = [:]
+    private var cloudTitleCache =
+        HalfEvictingCache<String, NSAttributedString>(
+            limit: 128, byteLimit: 262_144,
+            costOf: { 96 + $0.length * 2 })
     private var countedLive = false
     /// View-tree teardown state (1.1.13 device log:
     /// live vc=36 keys=1188 mem=112MB -- the system
@@ -1192,19 +1207,12 @@ private var rerankWork: DispatchWorkItem?
 
     func publishSubsystemStats() {
         PerfLog.currentViewCount = viewCount(view)
-        let llmBytes = llmCache.reduce(0) {
-            $0 + $1.key.utf8.count
-                + $1.value.reduce(0) { $0 + $1.utf8.count }
-        }
-        let sentenceBytes = llmSentenceCache.reduce(0) {
-            $0 + $1.key.utf8.count + $1.value.utf8.count
-        }
         let cloudBytes = cloudDictCandidates.reduce(0) {
             $0 + $1.text.utf8.count
         }
         PerfLog.subsystemLine =
-            "subsys: llm \(llmCache.count)/\(llmBytes / 1024)KB"
-            + " sentence \(llmSentenceCache.count)/\(sentenceBytes / 1024)KB"
+            "subsys: llm \(llmCache.count)/\(llmCache.totalCost / 1024)KB"
+            + " sentence \(llmSentenceCache.count)/\(llmSentenceCache.totalCost / 1024)KB"
             + " cloud \(cloudDictCandidates.count)/\(cloudBytes / 1024)KB"
             + " stripWidth \(stripWidthCache.count)"
             + " model \(VimeMLReranker.shared.debugState)"
@@ -2269,22 +2277,8 @@ private var rerankWork: DispatchWorkItem?
             // Reuse the strip width cache (title+weight):
             // measuring every grid cell uncached on each
             // rebuild was a main-thread spike cohort.
-            let widthKey = candidate.text
-                + (semibold ? "\u{2}b" : "\u{2}r")
-            let textWidth: CGFloat
-            if let cached = stripWidthCache[widthKey] {
-                textWidth = cached - 24
-            } else {
-                textWidth = ceil((candidate.text as NSString)
-                    .size(withAttributes: [.font: font]).width)
-                if stripWidthCache.count > 600 {
-                    for stale in Array(stripWidthCache.keys
-                        .prefix(300)) {
-                        stripWidthCache[stale] = nil
-                    }
-                }
-                stripWidthCache[widthKey] = textWidth + 24
-            }
+            let textWidth = cachedTitleWidth(
+                candidate.text, semibold: semibold) - 24
             // 14pt padding each side; a small minimum keeps
             // single-character cells comfortably tappable.
             let cellWidth = min(
@@ -2815,26 +2809,8 @@ private var rerankWork: DispatchWorkItem?
                     ?? button.currentTitle ?? ""
                 let semibold = button.titleLabel?.font
                     == Self.stripFontSemibold
-                let widthKey = title + (semibold ? "\u{2}b" : "\u{2}r")
-                var width: CGFloat
-                if let cached = stripWidthCache[widthKey] {
-                    width = cached
-                } else {
-                    let font = semibold ? Self.stripFontSemibold
-                        : Self.stripFont
-                    width = ceil((title as NSString).size(
-                        withAttributes: [.font: font]).width) + 24
-                    if stripWidthCache.count > 600 {
-                        // Half-evict: removeAll made the next
-                        // rebuild re-measure all 20 titles
-                        // (periodic strip spike).
-                        for key in Array(stripWidthCache.keys
-                            .prefix(300)) {
-                            stripWidthCache[key] = nil
-                        }
-                    }
-                    stripWidthCache[widthKey] = width
-                }
+                var width = cachedTitleWidth(
+                    title, semibold: semibold)
                 // A single item (paste candidate) fits the visible
                 // width; its title is pre-truncated with an ellipsis
                 // at the normal font size instead of shrinking.
@@ -2976,6 +2952,21 @@ private var rerankWork: DispatchWorkItem?
         return NSAttributedString(attachment: attachment)
     }()
 
+    /// Cached strip/expand title width (text + 24):
+    /// both rebuild paths measured and capped the same
+    /// cache with duplicated code before.
+    private func cachedTitleWidth(
+        _ title: String, semibold: Bool) -> CGFloat {
+        let key = title + (semibold ? "\u{2}b" : "\u{2}r")
+        if let cached = stripWidthCache[key] { return cached }
+        let font = semibold ? Self.stripFontSemibold
+            : Self.stripFont
+        let width = ceil((title as NSString).size(
+            withAttributes: [.font: font]).width) + 24
+        stripWidthCache[key] = width
+        return width
+    }
+
     private func cloudDictAttributedTitle(
         _ title: String, font: UIFont, color: UIColor
     ) -> NSAttributedString {
@@ -2988,11 +2979,6 @@ private var rerankWork: DispatchWorkItem?
             attributes: [.font: font,
                          .foregroundColor: color])
         text.append(Self.cloudDictMarker)
-        if cloudTitleCache.count > 128 {
-            for stale in Array(cloudTitleCache.keys.prefix(64)) {
-                cloudTitleCache[stale] = nil
-            }
-        }
         cloudTitleCache[key] = text
         return text
     }
@@ -6275,9 +6261,6 @@ private var rerankWork: DispatchWorkItem?
                 guard let self, self.buffer == snapshot,
                       !self.candidates.contains(where: { $0.text == sentence })
                 else { return }
-                if self.llmSentenceCache.count > 60 {
-                    self.llmSentenceCache.removeAll()
-                }
                 self.llmSentenceCache[snapshot] = sentence
                 // Already cached. Inside the fast-type window leave
                 // it there: the shared timer inserts and rebuilds
@@ -6932,7 +6915,6 @@ private var rerankWork: DispatchWorkItem?
                       self.textDocumentProxy.documentContextBeforeInput?
                         .hasSuffix(context) == true else { return }
                 self.llmCache[context] = suggestions
-                if self.llmCache.count > 60 { self.llmCache.removeAll() }
                 for suggestion in suggestions {
                     self.insertLLMWord(suggestion)
                 }

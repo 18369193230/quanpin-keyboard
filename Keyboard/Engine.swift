@@ -189,6 +189,16 @@ struct HalfEvictingCache<Key: Hashable, Value> {
         totalCost = 0
     }
 
+    /// Key-predicate variant (quanpin learning
+    /// invalidation keys on the cached buffer).
+    mutating func removeAll(whereKey shouldRemove: (Key) -> Bool) {
+        for key in storage.keys.filter(shouldRemove) {
+            if let old = storage.removeValue(forKey: key) {
+                totalCost -= old.cost
+            }
+        }
+    }
+
     mutating func removeAll(where shouldRemove: (Value) -> Bool) {
         let doomed = storage.filter {
             shouldRemove($0.value.value)

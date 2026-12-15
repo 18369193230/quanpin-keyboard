@@ -43,9 +43,15 @@ enum PerfLog {
     static var stages: [String: [Double]] = [:]
     static func recordStage(_ name: String, _ t0: CFAbsoluteTime) {
         lock.lock(); defer { lock.unlock() }
-        var list = stages[name] ?? []
-        record(&list, t0)
-        stages[name] = list
+        // In place: copying the list out and back COW-
+        // copied up to 600 doubles per stage record
+        // (~6 records per keystroke, both engines).
+        stages[name, default: []].append(
+            (CFAbsoluteTimeGetCurrent() - t0) * 1000)
+        if stages[name]!.count > 600 {
+            stages[name, default: []].removeFirst(
+                stages[name]!.count - 600)
+        }
     }
     private static var _queryCount: Int = 0
     static var queryCount: Int {
@@ -416,7 +422,10 @@ enum PerfLog {
     }
     static func recordSeg(buffer: String, top: [String]) {
         lock.lock(); defer { lock.unlock() }
-        guard buffer.count >= 8, !top.isEmpty else { return }
+        // >= 6, not 8: nikande/qunping (7 letters) fell
+        // under the old gate, so the log could not show
+        // the very buffers under dispute (2026-12-15).
+        guard buffer.count >= 6, !top.isEmpty else { return }
         let line = "\(buffer) -> \(top.prefix(3).joined(separator: " / "))"
         if segSamples.last == line { return }
         segSamples.append(line)
@@ -431,7 +440,7 @@ enum PerfLog {
                                 top: [String],
                                 applied: Bool) {
         lock.lock(); defer { lock.unlock() }
-        guard buffer.count >= 8, !top.isEmpty else { return }
+        guard buffer.count >= 6, !top.isEmpty else { return }
         let line = "\(buffer) -> rerank["
             + (applied ? "applied" : "not-applied") + "]: "
             + top.prefix(3).joined(separator: " / ")

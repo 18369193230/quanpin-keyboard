@@ -472,3 +472,108 @@ reuses preview segmentation (r'sh); sidebar fallback titles
 are cumulative typed prefixes (r/rs/rsh) so each title is
 its filter scope and both parse boundaries (r|sh, r|s|h)
 have entries.
+
+## 2026-12-15 foundation review (zheshisha / nikande / memory / reuse)
+
+User verdict on per-case patching: 打地鼠. Premises listed and
+verified; the wrong one is lane-score commensurability. Exact
+words carry raw dictionary scores (~5500), tail guesses word
+score - 800, beam compositions a per-syllable normalised
+~1300-1700 (long buffers ~500), typo corrections exact - 1200.
+Per-symptom offsets trade input classes against each other.
+Symptoms: zheshisha 这世上 (tail lane sha -> shang prefix guess,
+4442 - 800 = 3642) over 这是啥 (beam 1629); nikande 念得 (typo
+probe niande exact - 1200 = 2666) over 你看的 (beam 1447);
+womenshuangpin 我们双频 over 我们双拼 (dictionary scores
+3998 > 3905, beam discrimination ~24 points at that length;
+device learning pin is the honest fix, not offline tuning).
+
+Experiments rejected (do not re-add without a new evidence
+feature such as LM plausibility): joint linear calibration over
+candidate features (lane/coverage/guessed/complete-tail/context/
+gram) with pairwise perceptron -- unregularised collapsed the
+score weight (typo top1 174 -> 33); frozen-score additive
+version traded tail-complete +26 top1 for typo -43 /
+typo-vowel -33; intent-posterior mixing failed because
+typo-probe fuzzy evidence exists in as-typed buffers too.
+Audit class balance is not the real prior: synthetic typo
+classes guarantee a typo, real segmentable buffers are usually
+intended as typed.
+
+Adopted unified features (mirror eval_quanpin.py defaults,
+Swift QuanpinEngine.tailCompleteExtra / segBeamIntercept):
+- TAIL_COMPLETE_EXTRA=2400: tail lane guessing untyped letters
+  when the typed tail is already a complete syllable
+  (sha -> shang), only when the head has >= 2 syllables
+  (TAIL_COMPLETE_HEAD1=0 keeps niha -> 你好 completion).
+- SEG_BEAM_INT=2000: cleanly segmentable buffer, no exact
+  whole word -> beam compositions get an intercept onto the
+  word scale. Knee: 2400+ starts burying typo corrections
+  (qunping 群平 over 全屏 at 2200).
+
+New audit class tail-complete (400 cases: 2-syllable dict word
++ particle 啥/呢/吧/吗/啊 composition and 4-char corpus full
+pinyin, no exact whole entry, fit/test 200/200, device cases
+excluded). Gram-on before -> after (top1/top3/top5/top16):
+fit 77/93/99/139 -> 84/105/116/151, test 89/112/117/156 ->
+97/126/135/166. All other classes unchanged except typo test
+top1 193 -> 191 (top3/5/16 unchanged). Guards: eval_quanpin
+20/20, sentences top1 25/33 top3 30/33, yhl rank4, czg rank4,
+fianxin 点心 rank1, yongdianxin 用点心 rank0, guandog 管道工
+rank0, mkm 木卡姆 rank7 (known unresolved). Signals:
+zheshisha 这是啥 3629 first （这世上 3459 second, via beam path
+bypassing the tail penalty), nikande 你看的 3447 first,
+qunping 全屏 3477 still first, niha unchanged. Shuangpin
+eval_rank (gram-bin) top1 182/238, top5 220/238 unchanged;
+qp-cache-zero mode-isolation path untouched (releaseIfResident
+now also finalizes cached statements via closeDBLocked).
+
+Memory premise check (1.0.7 logs): frag = allocated - inUse is
+malloc virtual arena high-water, not resident. Shuangpin log
+footprint 43.5 / inUse 28.7 / allocated 104.1 / reliefs 36:
+physical pages were returned, relief cannot shrink the virtual
+reservation while scattered live objects (phrase pool ~7MB,
+iosurface glass tree ~12MB, engine cache buckets, expand pool)
+pin pages. panelClose settled 74.8 ~ peak 75 is a +0.6s
+transient sample, footprint afterwards 43.5 -- not a close
+leak. vc=2 negates VC accumulation. No unbounded cross-open
+mechanism found; static caches now all bounded (below).
+
+Reuse conversions (quanpin parallel implementations deleted,
+moved onto shuangpin mechanisms; candidate results unchanged
+except noted): stmtCache for SQL prepare (closeDBLocked
+finalizes before close on swap/mode-release), @autoclosure SQL
+text (cache hits build no SQL), base-27 packed syllable probes,
+in-place DP acc, static fuzzy swap / typo neighbour tables,
+forEachInitialsRow in spanWords, Character-keyed charScoreCache,
+beam eff once per (pos,end), pairBonus per distinct last
+(first-appearance order keeps gram-probe budget order identical),
+index-sort prune, incremental FNV text hash for prune dedupe
+(64-bit collision inside one bucket is the only theoretical
+result-change point), finish prefix codes once per consumed
+length, diversity pre/suf keys precomputed, learning targeted
+candidate-cache invalidation (full clear only when pruning
+dropped other keys) + 10s-capped save debounce. VC
+llm/llmSentence/stripWidth/cloudTitle, GramModel fragmentCache
+and FallingLeaves imageCache bare dictionaries -> HalfEvictingCache
+(llm cache no longer cliff-clears, incl. deleting its
+just-inserted entry; association freshness only). PerfLog
+recordStage in place (was COW copy of up to 600 doubles per
+record); seg sample gate 8 -> 6 letters (nikande/qunping fell
+under it). Net Swift lines +164 (+456/-292, incl. candidate
+feature constants/comments): precomputation/reuse
+mechanism costs more lines than the parallel code it replaced
+(VC/Gram side -39); merging learning storage or pairBonus
+would be the net-negative move and both are semantic-risk
+(key semantics / separately fitted constants), not done.
+
+Compute (code-path counts, not measured; no Swift compiler on
+this host, device log decides): beam expansions n=16 upper
+bound 86k/key; pairBonus probes 86k -> ~32k (-62%), eff
+86k -> 2688, prune full-text joins ~7168 -> 0, DP probe string
+allocations -> 0, SQL hit builds no text, miss no prepare.
+qp-beam p95 20.65 / qp-span 13.55 should fall; p95 <= 18 not
+claimed until a device log shows it. Remaining heads:
+spanWords miss tokenizations x mixedWords row scans, beam
+expansion itself, typo lane, model load score=3459ms +
+prefix=1605ms (attributed, not fixed).

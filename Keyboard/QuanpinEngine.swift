@@ -95,6 +95,27 @@ final class QuanpinEngine {
     private static let initialLetters: Set<Character> =
         Set("bcdfghjklmnpqrstwxyz")
 
+    /// Syllables packed base-27: DP probes (6 lengths x
+    /// positions x lanes) used to allocate+hash a String
+    /// slice each; value-type key, as shuangpin RowKey.
+    private static let packedSyllables: Set<Int> = Set(
+        syllables.map { packSyllable(Array($0)) })
+    private static func packSyllable(
+        _ chars: [Character], _ pos: Int = 0,
+        _ length: Int? = nil) -> Int {
+        var packed = length ?? chars.count
+        for i in pos..<(pos + (length ?? chars.count)) {
+            packed = packed * 27
+                + Int(chars[i].asciiValue ?? 96) - 96
+        }
+        return packed
+    }
+    private static func isSyllable(
+        _ chars: [Character], _ pos: Int, _ length: Int
+    ) -> Bool {
+        packedSyllables.contains(packSyllable(chars, pos, length))
+    }
+
     /// Every proper prefix of a syllable, for the
     /// unfinished-tail lane (niha -> ni hao).
     private static let syllablePrefixes: Set<String> = {
@@ -284,11 +305,39 @@ final class QuanpinEngine {
     /// buffer is a sentence composition, not a typo --
     /// offer nothing and spend no beam calls.
     private static let typoSegMargin = 500
+    /// Foundation review (2026-12-15, zheshisha /
+    /// nikande): lane scores are not commensurable --
+    /// exact words carry raw dictionary scores (~5500),
+    /// tail guesses word score - 800, beam compositions
+    /// a per-syllable normalised ~1300-1700. Two unified
+    /// features, fitted jointly on eval_audit
+    /// (tail-complete vs typo / typo-vowel fit+test,
+    /// device cases excluded; tools/FITTING.md):
+    /// - tailCompleteExtra: tail lane guessing untyped
+    ///   letters (sha -> shang, 这世上） when the typed
+    ///   tail is already a complete syllable contradicts
+    ///   the as-typed reading; penalised when the head
+    ///   already has >= 2 syllables (a 1-syllable head
+    ///   is the normal mid-word state: niha -> 你好
+    ///   completion must stay, extra 0 there).
+    /// - segBeamIntercept: a cleanly segmentable buffer
+    ///   with no exact whole word is a composition
+    ///   intent （这是啥 / 你看的）; beam compositions get
+    ///   an intercept onto the word scale. Knee at 2000:
+    ///   tail-complete fit top1 77->84, test 89->97,
+    ///   typo classes unchanged; 2400+ starts burying
+    ///   typo corrections.
+    private static let tailCompleteExtra = 2400
+    private static let segBeamIntercept = 2000
 
     // MARK: - State
 
     private let lock = NSLock()
     private var db: OpaquePointer?
+    /// Prepared statements by SQL text (shuangpin
+    /// Engine's stmtCache): misses and bypassed typo
+    /// probes used to prepare+finalize per span.
+    private var stmtCache: [String: OpaquePointer] = [:]
     private var dbPath: String?
     private var dbStamp: String?
     /// File stat happens on appear (reload) and first use
@@ -365,6 +414,8 @@ final class QuanpinEngine {
         let last: String
         let word: String
     }
+    // 512 keys: an initials entry holds ~140 rows, so
+    // a 2048-key cap could pin ~280k rows (1.1.38).
     private var queryCache = HalfEvictingCache<QueryKey, [Row]>(
         limit: 512, byteLimit: 1_000_000,
         keyCost: { 24 + $0.arg.utf8.count },
@@ -416,8 +467,9 @@ final class QuanpinEngine {
     /// (initials/mixed lanes: hundreds per keystroke).
     /// Same HalfEvictingCache mechanism and reclaim
     /// wiring as the other quanpin caches; -1 = no row.
-    private var charScoreCache = HalfEvictingCache<String, Int>(
-        limit: 512, byteLimit: 16_000, costOf: { _ in 16 })
+    private var charScoreCache = HalfEvictingCache<Character, Int>(
+        limit: 512, byteLimit: 16_000,
+        keyCost: { _ in 8 }, costOf: { _ in 16 })
 
     /// Learned picks, isolated from shuangpin learning:
     /// qp_learning.json in the shared learning directory,
@@ -497,10 +549,7 @@ final class QuanpinEngine {
         candidateCache.removeAll()
         pairMemo.removeAll()
         charScoreCache.removeAll()
-        if let db {
-            sqlite3_close(db)
-            self.db = nil
-        }
+        closeDBLocked()
         dbPath = nil
         dbStamp = nil
         dbChecked = false
@@ -538,6 +587,15 @@ final class QuanpinEngine {
 
     // MARK: - Dictionary file
 
+    /// Finalize cached statements, then close: a cached
+    /// statement must never outlive its handle (swap /
+    /// mode release).
+    private func closeDBLocked() {
+        for stmt in stmtCache.values { sqlite3_finalize(stmt) }
+        stmtCache = [:]
+        if let db { sqlite3_close(db); self.db = nil }
+    }
+
     /// The same active base-dictionary file the shuangpin
     /// Engine opens (dicts/<active_dict_id>.db); before
     /// any install records an active id, the catalog base
@@ -567,10 +625,7 @@ final class QuanpinEngine {
         if stamp == dbStamp, (db != nil) == (stamp != nil) {
             return
         }
-        if let db {
-            sqlite3_close(db)
-            self.db = nil
-        }
+        closeDBLocked()
         dbPath = nil
         dbStamp = stamp
         queryCache.removeAll()
@@ -598,23 +653,38 @@ final class QuanpinEngine {
 
     // MARK: - Queries (indexed, LIMITed, cached)
 
-    private func query(_ sql: String, _ binds: [String],
+    /// SQL is an autoclosure: building the interpolated
+    /// text on cache hits was per-key churn.
+    private func query(_ sql: @autoclosure () -> String,
+                       _ binds: [String],
                        cacheKey: QueryKey) -> [Row] {
         if !cacheBypass, let cached = queryCache[cacheKey] {
             return cached
         }
         if !dbChecked { openDictionaryIfNeededLocked() }
         guard let db else { return [] }
-        // Cap is rows, not keys, in effect: an initials
-        // entry holds ~140 rows, so 2048 keys could pin
-        // ~280k rows resident over a long session
-        // (1.1.38 mem 21.6 -> 40.3MB). 512 keys still
-        // covers a typing session's working set.
         let perfT0 = CFAbsoluteTimeGetCurrent()
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
-                == SQLITE_OK, let stmt else { return [] }
-        defer { sqlite3_finalize(stmt) }
+        let sqlText = sql()
+        let stmt: OpaquePointer?
+        if let cached = stmtCache[sqlText] {
+            stmt = cached
+            sqlite3_reset(stmt)
+            sqlite3_clear_bindings(stmt)
+        } else {
+            var prepared: OpaquePointer?
+            guard sqlite3_prepare_v2(
+                db, sqlText, -1, &prepared, nil) == SQLITE_OK,
+                  let prepared else { return [] }
+            if stmtCache.count >= 128 {  // safety valve
+                for old in stmtCache.values {
+                    sqlite3_finalize(old)
+                }
+                stmtCache = [:]
+            }
+            stmtCache[sqlText] = prepared
+            stmt = prepared
+        }
+        guard let stmt else { return [] }
         let transient = unsafeBitCast(
             -1, to: sqlite3_destructor_type.self)
         for (index, value) in binds.enumerated() {
@@ -673,15 +743,17 @@ final class QuanpinEngine {
         // Two pages: daily band first, addon band capped
         // at 20 -- one ORDER BY score page is filled by
         // addon rows and daily words never get fetched.
-        let filter = syllableFilter(syllables)
-            + (wordLength.map { " AND length(word) = \($0)" }
-               ?? "")
         let keySyllables = syllables
             ?? (wordLength.map { -$0 } ?? 0)
+        func filter() -> String {
+            syllableFilter(syllables)
+                + (wordLength.map {
+                    " AND length(word) = \($0)" } ?? "")
+        }
         return query(
             "SELECT code, pinyin, word, score FROM entries "
             + "WHERE initials = ? AND score <= 7000"
-            + filter
+            + filter()
             + " ORDER BY score DESC LIMIT \(limit)",
             [initials],
             cacheKey: QueryKey(kind: 1, arg: initials,
@@ -690,7 +762,7 @@ final class QuanpinEngine {
         + query(
             "SELECT code, pinyin, word, score FROM entries "
             + "WHERE initials = ? AND score > 7000"
-            + filter
+            + filter()
             + " ORDER BY score DESC LIMIT 20",
             [initials],
             cacheKey: QueryKey(kind: 2, arg: initials,
@@ -701,11 +773,10 @@ final class QuanpinEngine {
     private func byPinyinPrefix(
         _ prefix: String, limit: Int, want: Int
     ) -> [Row] {
-        let filter = syllableFilter(want)
         return query(
             "SELECT code, pinyin, word, score FROM entries "
             + "WHERE pinyin >= ? AND pinyin < ? "
-            + "AND score <= 7000" + filter
+            + "AND score <= 7000" + syllableFilter(want)
             + " ORDER BY score DESC LIMIT \(limit)",
             [prefix, prefix + "\u{FFFD}"],
             cacheKey: QueryKey(kind: 3, arg: prefix,
@@ -713,7 +784,7 @@ final class QuanpinEngine {
         + query(
             "SELECT code, pinyin, word, score FROM entries "
             + "WHERE pinyin >= ? AND pinyin < ? "
-            + "AND score > 7000" + filter
+            + "AND score > 7000" + syllableFilter(want)
             + " ORDER BY score DESC LIMIT 20",
             [prefix, prefix + "\u{FFFD}"],
             cacheKey: QueryKey(kind: 4, arg: prefix,
@@ -733,11 +804,10 @@ final class QuanpinEngine {
         _ initials: String, limit: Int, syllables: Int,
         _ body: (Row) -> Bool
     ) {
-        let filter = syllableFilter(syllables)
         for row in query(
             "SELECT code, pinyin, word, score FROM entries "
             + "WHERE initials = ? AND score <= 7000"
-            + filter
+            + syllableFilter(syllables)
             + " ORDER BY score DESC LIMIT \(limit)",
             [initials],
             cacheKey: QueryKey(kind: 1, arg: initials,
@@ -747,7 +817,7 @@ final class QuanpinEngine {
         for row in query(
             "SELECT code, pinyin, word, score FROM entries "
             + "WHERE initials = ? AND score > 7000"
-            + filter
+            + syllableFilter(syllables)
             + " ORDER BY score DESC LIMIT 20",
             [initials],
             cacheKey: QueryKey(kind: 2, arg: initials,
@@ -768,12 +838,12 @@ final class QuanpinEngine {
     /// Indexed word lookup through the query cache;
     /// bounded by the same byte quota.
     private func charScore(_ ch: Character) -> Int? {
-        let key = String(ch)
-        if let cached = charScoreCache[key] {
+        // Character key: no String(ch) alloc per char.
+        if let cached = charScoreCache[ch] {
             return cached < 0 ? nil : cached
         }
-        let score = byWord(key).map(\.freq).max()
-        charScoreCache[key] = score ?? -1
+        let score = byWord(String(ch)).map(\.freq).max()
+        charScoreCache[ch] = score ?? -1
         return score
     }
 
@@ -802,8 +872,7 @@ final class QuanpinEngine {
         for pos in 0..<chars.count where reach[pos] {
             var length = 1
             while length <= min(6, chars.count - pos) {
-                if Self.syllables.contains(
-                    String(chars[pos..<(pos + length)])) {
+                if Self.isSyllable(chars, pos, length) {
                     reach[pos + length] = true
                 }
                 length += 1
@@ -830,8 +899,7 @@ final class QuanpinEngine {
             best[pos + 1] = max(best[pos + 1], best[pos])
             let maxLen = min(6, n - pos)
             for length in 1...maxLen
-            where Self.syllables.contains(
-                String(chars[pos..<(pos + length)])) {
+            where Self.isSyllable(chars, pos, length) {
                 best[pos + length] = max(
                     best[pos + length], best[pos] + length)
             }
@@ -861,8 +929,7 @@ final class QuanpinEngine {
                 var length = 1
                 while length <= min(6, chars.count - pos) {
                     if canReachEnd[pos + length],
-                       Self.syllables.contains(String(
-                           chars[pos..<(pos + length)])) {
+                       Self.isSyllable(chars, pos, length) {
                         canReachEnd[pos] = true
                         break
                     }
@@ -871,7 +938,9 @@ final class QuanpinEngine {
             }
         }
         var out: [[String]] = []
-        func walk(_ pos: Int, _ acc: [String]) {
+        // acc in place: acc + [x] copied per DP node.
+        var acc: [String] = []
+        func walk(_ pos: Int) {
             if out.count >= cap * 4 || acc.count > maxSyllables {
                 return
             }
@@ -881,15 +950,17 @@ final class QuanpinEngine {
             }
             var length = min(6, chars.count - pos)
             while length >= 1 {
-                let syllable = String(chars[pos..<(pos + length)])
                 if canReachEnd[pos + length],
-                   Self.syllables.contains(syllable) {
-                    walk(pos + length, acc + [syllable])
+                   Self.isSyllable(chars, pos, length) {
+                    acc.append(String(
+                        chars[pos..<(pos + length)]))
+                    walk(pos + length)
+                    acc.removeLast()
                 }
                 length -= 1
             }
         }
-        walk(0, [])
+        walk(0)
         out.sort {
             if $0.count != $1.count { return $0.count < $1.count }
             for (a, b) in zip($0, $1) where a.count != b.count {
@@ -913,7 +984,8 @@ final class QuanpinEngine {
                                cap: Int = 48) -> [[Token]] {
         let chars = Array(buf)
         var out: [[Token]] = []
-        func walk(_ pos: Int, _ acc: [Token]) {
+        var acc: [Token] = []
+        func walk(_ pos: Int) {
             if out.count >= cap * 4 || acc.count > maxTokens {
                 return
             }
@@ -923,36 +995,43 @@ final class QuanpinEngine {
             }
             var length = min(6, chars.count - pos)
             while length >= 1 {
-                let token = String(chars[pos..<(pos + length)])
-                if Self.syllables.contains(token) {
-                    walk(pos + length,
-                         acc + [Token(text: token,
-                                      isFullSyllable: true)])
+                if Self.isSyllable(chars, pos, length) {
+                    acc.append(Token(
+                        text: String(
+                            chars[pos..<(pos + length)]),
+                        isFullSyllable: true))
+                    walk(pos + length)
+                    acc.removeLast()
                 }
                 length -= 1
             }
-            if pos + 2 <= chars.count {
-                let pair = String(chars[pos..<(pos + 2)])
-                if pair == "zh" || pair == "ch" || pair == "sh" {
-                    walk(pos + 2,
-                         acc + [Token(text: pair,
-                                      isFullSyllable: false)])
-                }
+            if Self.isDigraph(chars, pos) {
+                acc.append(Token(
+                    text: String(chars[pos..<(pos + 2)]),
+                    isFullSyllable: false))
+                walk(pos + 2)
+                acc.removeLast()
             }
             if Self.initialLetters.contains(chars[pos]) {
-                walk(pos + 1,
-                     acc + [Token(text: String(chars[pos]),
-                                  isFullSyllable: false)])
+                acc.append(Token(text: String(chars[pos]),
+                                 isFullSyllable: false))
+                walk(pos + 1)
+                acc.removeLast()
             }
         }
-        walk(0, [])
-        out.sort {
-            let aFull = $0.filter(\.isFullSyllable).count
-            let bFull = $1.filter(\.isFullSyllable).count
-            if aFull != bFull { return aFull > bFull }
-            return $0.count < $1.count
-        }
-        return Array(out.prefix(cap))
+        walk(0)
+        // Full count precomputed, not per compare.
+        return out.map { tokens in
+            (tokens, tokens.filter(\.isFullSyllable).count)
+        }.sorted {
+            if $0.1 != $1.1 { return $0.1 > $1.1 }
+            return $0.0.count < $1.0.count
+        }.prefix(cap).map { $0.0 }
+    }
+
+    private static func normalized(_ buffer: String) -> String {
+        buffer.lowercased()
+            .replacingOccurrences(of: "'", with: "")
     }
 
     /// Composing preview segmentation: syllables separated
@@ -962,8 +1041,7 @@ final class QuanpinEngine {
     /// candidate parse, see unitParseKeys). Other
     /// non-segmentable buffers (typos, mixed) stay raw.
     func preview(for buffer: String) -> String {
-        let buf = buffer.lowercased()
-            .replacingOccurrences(of: "'", with: "")
+        let buf = Self.normalized(buffer)
         if let seg = segmentations(
             buf, maxSyllables: 36, cap: 1).first {
             return seg.joined(separator: " ")
@@ -973,6 +1051,13 @@ final class QuanpinEngine {
                 .joined(separator: " ")
         }
         return buffer
+    }
+
+    private static func isDigraph(
+        _ chars: [Character], _ i: Int) -> Bool {
+        i + 1 < chars.count && chars[i + 1] == "h"
+            && (chars[i] == "z" || chars[i] == "c"
+                || chars[i] == "s")
     }
 
     /// Greedy initial-unit split preferring zh/ch/sh
@@ -985,9 +1070,7 @@ final class QuanpinEngine {
         var units: [String] = []
         var i = 0
         while i < chars.count {
-            if i + 1 < chars.count,
-               ["zh", "ch", "sh"].contains(
-                   String(chars[i...i + 1])) {
+            if Self.isDigraph(chars, i) {
                 units.append(String(chars[i...i + 1]))
                 i += 2
             } else {
@@ -1014,9 +1097,7 @@ final class QuanpinEngine {
                 if digraph, units >= 2 { out.append(key) }
                 return
             }
-            if pos + 1 < chars.count,
-               ["zh", "ch", "sh"].contains(
-                   String(chars[pos...pos + 1])) {
+            if Self.isDigraph(chars, pos) {
                 walk(pos + 2, key + String(chars[pos]),
                      true, units + 1)
             }
@@ -1044,8 +1125,7 @@ final class QuanpinEngine {
     func segmentBoundaries(
         for buffer: String
     ) -> [(title: String, consumed: Int)] {
-        let buf = buffer.lowercased()
-            .replacingOccurrences(of: "'", with: "")
+        let buf = Self.normalized(buffer)
         guard let seg = segmentations(
             buf, maxSyllables: 36, cap: 1).first
         else { return [] }
@@ -1059,6 +1139,20 @@ final class QuanpinEngine {
     }
 
     // MARK: - Fuzzy pinyin （模糊音）
+
+    /// Swap tables shared by the three fuzzy lanes
+    /// (each rebuilt its literal per call before).
+    private static let fuzzyInitialSwaps:
+        [(String, String, String)] = [
+        ("zh_z", "zh", "z"), ("ch_c", "ch", "c"),
+        ("sh_s", "sh", "s"), ("l_n", "l", "n"),
+        ("f_h", "f", "h"), ("r_l", "r", "l"),
+    ]
+    private static let fuzzyFinalSwaps:
+        [(String, String, String)] = [
+        ("an_ang", "an", "ang"), ("en_eng", "en", "eng"),
+        ("in_ing", "in", "ing"),
+    ]
 
     /// Equivalent syllables under the enabled fuzzy
     /// options, one substitution step, legal syllables
@@ -1091,15 +1185,12 @@ final class QuanpinEngine {
                 add(String(syllable.dropLast(a.count)) + b)
             }
         }
-        initialSwap("zh_z", "zh", "z")
-        initialSwap("ch_c", "ch", "c")
-        initialSwap("sh_s", "sh", "s")
-        initialSwap("l_n", "l", "n")
-        initialSwap("f_h", "f", "h")
-        initialSwap("r_l", "r", "l")
-        finalSwap("an_ang", "an", "ang")
-        finalSwap("en_eng", "en", "eng")
-        finalSwap("in_ing", "in", "ing")
+        for (id, a, b) in Self.fuzzyInitialSwaps {
+            initialSwap(id, a, b)
+        }
+        for (id, a, b) in Self.fuzzyFinalSwaps {
+            finalSwap(id, a, b)
+        }
         return out
     }
 
@@ -1130,9 +1221,11 @@ final class QuanpinEngine {
         }
         // Dedupe identical segmentations (two rules can
         // reach the same syllable, e.g. l/n + r/l).
-        var seen = Set<String>()
+        var seen: [[String]] = []
         return frontier.filter {
-            seen.insert($0.seg.joined(separator: " ")).inserted
+            if seen.contains($0.seg) { return false }
+            seen.append($0.seg)
+            return true
         }
     }
 
@@ -1150,17 +1243,16 @@ final class QuanpinEngine {
         // zh/ch/sh already share the z/c/s initials key.
         var initialsKeys = [initials]
         if !currentFuzzy.isEmpty {
-            let swaps: [(String, Character, Character)] = [
-                ("l_n", "l", "n"), ("f_h", "f", "h"),
-                ("r_l", "r", "l"),
-            ]
-            for (id, a, b) in swaps
+            for (id, a, b) in Self.fuzzyInitialSwaps
+                .suffix(3)
             where currentFuzzy.contains(id) {
                 for key in initialsKeys {
                     for (index, letter) in key.enumerated()
-                    where letter == a || letter == b {
+                    where letter == a.first!
+                        || letter == b.first! {
                         var chars = Array(key)
-                        chars[index] = letter == a ? b : a
+                        chars[index] = letter == a.first!
+                            ? b.first! : a.first!
                         let variant = String(chars)
                         if !initialsKeys.contains(variant) {
                             initialsKeys.append(variant)
@@ -1205,7 +1297,8 @@ final class QuanpinEngine {
                     if token.isFullSyllable {
                         if syllable == token.text[...] {
                             continue
-                        } else if fuzzyVariants(token.text)
+                        } else if !currentFuzzy.isEmpty,
+                                  fuzzyVariants(token.text)
                             .contains(String(syllable)) {
                             subs += 1
                         } else { ok = false; break }
@@ -1253,6 +1346,7 @@ final class QuanpinEngine {
             return cached
         }
         var best: [String: SpanWord] = [:]
+        best.reserveCapacity(forBeam ? 48 : 128)
         func offer(_ word: String, _ score: Int,
                    _ syllables: Int, _ coverage: Int = 0) {
             if let existing = best[word], existing.score >= score {
@@ -1291,8 +1385,9 @@ final class QuanpinEngine {
         }
         if allowInitials,
            span.count >= 2, span.count <= (forBeam ? 4 : 10) {
-            for row in byInitials(span, limit: 120,
-                                  syllables: span.count) {
+            // forEach, not byInitials concat (~140 rows).
+            forEachInitialsRow(span, limit: 120,
+                               syllables: span.count) { row in
                 offer(row.word, row.freq
                       + compositionBonus(
                           word: row.word,
@@ -1300,19 +1395,19 @@ final class QuanpinEngine {
                           percent: Self.charBlendInitials)
                       + Self.offInitials,
                       span.count)
+                return true
             }
         }
         if allowInitials, span.count <= (forBeam ? 16 : 20) {
-            var seen = Set<String>()
+            var seen = Set<[String]>()
             for tokens in tokenizations(
                 span, maxTokens: forBeam ? 4 : 6) {
                 guard tokens.count >= 2 else { continue }
                 let full = tokens.filter(\.isFullSyllable).count
                 // Pure lanes handled above.
                 guard full > 0, full < tokens.count else { continue }
-                let key = tokens.map(\.text)
-                    .joined(separator: "\u{1}")
-                guard seen.insert(key).inserted else { continue }
+                guard seen.insert(tokens.map(\.text)).inserted
+                else { continue }
                 let fullLetters = tokens
                     .filter(\.isFullSyllable)
                     .reduce(0) { $0 + $1.text.count }
@@ -1446,6 +1541,20 @@ final class QuanpinEngine {
         let word: String
         let textCount: Int
         let prefix2: String
+        /// FNV-1a over composed text, continued from
+        /// parent (boundaries not mixed: same text via
+        /// any segmentation hashes alike). Prune dedupe
+        /// used to join full text per passing state.
+        let textHash: UInt64
+    }
+
+    private static func beamTextHash(
+        _ parent: UInt64, _ word: String) -> UInt64 {
+        var hash = parent
+        for byte in word.utf8 {
+            hash = (hash ^ UInt64(byte)) &* 1_099_511_628_211
+        }
+        return hash
     }
 
     private static func beamNormalised(
@@ -1503,7 +1612,8 @@ final class QuanpinEngine {
                 total: 0, words: 0, syllables: 0,
                 bonusTaken: 0),
             parentPos: 0, parentIdx: 0, word: "",
-            textCount: 0, prefix2: "")]
+            textCount: 0, prefix2: "",
+            textHash: 14_695_981_039_346_656_037)]
         func text(of state: BeamState) -> String {
             var parts: [String] = []
             var current = state
@@ -1523,44 +1633,65 @@ final class QuanpinEngine {
                 let edges = spanWords(span, forBeam: true,
                                       allowInitials: allowInitials)
                 if edges.isEmpty { continue }
+                let beamEdges = Array(edges.prefix(12))
+                // Edge eff is state-independent: once
+                // per (pos, end), not per expansion.
+                let effs: [Int] = beamEdges.map { edge in
+                    if edge.syllables >= 2 {
+                        let capped = edge.score <= Self.beamEdgeCap
+                            ? edge.score
+                            : Self.beamEdgeCap + (edge.score
+                                - Self.beamEdgeCap)
+                                / Self.beamEdgeSoftDiv
+                        return capped + 1800 * (edge.syllables - 1)
+                    }
+                    // Compress, don't cap: common chars
+                    // must still outrank rare ones or
+                    // tie-variants flood beam.
+                    var value = 4000
+                        + (min(edge.score, 7500) - 4000) / 4
+                    if pos > 0, let first = span.first,
+                       first == "a" || first == "e" || first == "o",
+                       Self.syllables.contains(span) {
+                        // Zero-initial syllable mid-buffer
+                        // is almost always a mis-split.
+                        value += Self.beamZeroInitialPenalty
+                    }
+                    return value
+                }
+                // Pair bonus per distinct last (shuangpin
+                // pair-memo shape): was states x edges
+                // probes for distinctLasts x edges pairs.
+                // First-appearance order keeps gram-probe
+                // budget consumption identical.
+                var lastIndex: [String: Int] = [:]
+                var lasts: [String] = []
+                var stateLast: [Int] = []
+                stateLast.reserveCapacity(current.count)
+                for state in current {
+                    if let index = lastIndex[state.last] {
+                        stateLast.append(index)
+                    } else {
+                        lastIndex[state.last] = lasts.count
+                        stateLast.append(lasts.count)
+                        lasts.append(state.last)
+                    }
+                }
+                let bonuses: [[Int]] = lasts.map { last in
+                    beamEdges.map { pairBonus(last: last, word: $0.word) }
+                }
                 var bucket = states[end]
+                bucket.reserveCapacity(bucket.count
+                    + current.count * beamEdges.count)
                 for (parentIdx, state) in current.enumerated() {
-                    for edge in edges.prefix(12) {
-                        let eff: Int
-                        if edge.syllables >= 2 {
-                            let capped = edge.score
-                                <= Self.beamEdgeCap
-                                ? edge.score
-                                : Self.beamEdgeCap
-                                    + (edge.score
-                                        - Self.beamEdgeCap)
-                                        / Self.beamEdgeSoftDiv
-                            eff = capped
-                                + 1800 * (edge.syllables - 1)
-                        } else {
-                            // Compress, don't cap: common
-                            // chars must still outrank rare
-                            // ones or tie-variants flood beam.
-                            var value = 4000
-                                + (min(edge.score, 7500) - 4000) / 4
-                            if pos > 0,
-                               let first = span.first,
-                               first == "a" || first == "e"
-                                   || first == "o",
-                               Self.syllables.contains(span) {
-                                // Zero-initial syllable
-                                // mid-buffer is almost always
-                                // a mis-split.
-                                value += Self.beamZeroInitialPenalty
-                            }
-                            eff = value
-                        }
+                    for (edgeIdx, edge)
+                        in beamEdges.enumerated() {
+                        let eff = effs[edgeIdx]
                         // Gram pair bonus with sentence-wide
                         // cap (overlapping pairs must not
                         // double-count), as shuangpin.
                         let bonus = min(
-                            pairBonus(last: state.last,
-                                      word: edge.word),
+                            bonuses[stateLast[parentIdx]][edgeIdx],
                             max(0, Self.gramSentenceCap
                                 - state.bonusTaken))
                         let total = state.total + eff + bonus
@@ -1594,7 +1725,9 @@ final class QuanpinEngine {
                             word: edge.word,
                             textCount: state.textCount
                                 + edge.word.count,
-                            prefix2: prefix2))
+                            prefix2: prefix2,
+                            textHash: Self.beamTextHash(
+                                state.textHash, edge.word)))
                     }
                 }
                 // Prune by final normalised score, not raw
@@ -1603,8 +1736,14 @@ final class QuanpinEngine {
                 // (words, syllables) and per 2-char prefix
                 // keep near-identical variants from flooding
                 // out the word-edge path.
-                bucket.sort { $0.norm > $1.norm }
-                var seen = Set<String>()
+                // Sort indices (state swaps copy 3
+                // strings); (norm, index) = stable order.
+                let order = bucket.indices.sorted {
+                    bucket[$0].norm != bucket[$1].norm
+                        ? bucket[$0].norm > bucket[$1].norm
+                        : $0 < $1
+                }
+                var seen = Set<UInt64>()
                 var kept: [BeamState] = []
                 // Packed Int group key and Substring
                 // prefix: the prune built a "\(words)-
@@ -1616,7 +1755,9 @@ final class QuanpinEngine {
                 // Mid keep 32 (was 48): audit-identical
                 // on fit, expansions per key drop ~1/3.
                 let keepCap = end == n ? 96 : 32
-                for state in bucket {
+                kept.reserveCapacity(keepCap)
+                for index in order {
+                    let state = bucket[index]
                     let group = state.words << 8
                         | state.syllables
                     if (perGroup[group] ?? 0) >= groupCap {
@@ -1633,14 +1774,11 @@ final class QuanpinEngine {
                     // Dedupe after the caps: a duplicate
                     // of a kept state shares its group
                     // and prefix, so cap-first ordering
-                    // keeps/rejects identically and text
-                    // reconstruction runs only for states
-                    // that pass.
-                    let stateText = text(of: state)
-                    if seen.contains(stateText) { continue }
+                    // keeps/rejects identically.
+                    if seen.contains(state.textHash) { continue }
                     perGroup[group, default: 0] += 1
                     perPrefix[prefix, default: 0] += 1
-                    seen.insert(stateText)
+                    seen.insert(state.textHash)
                     kept.append(state)
                     if kept.count >= keepCap { break }
                 }
@@ -1682,12 +1820,7 @@ final class QuanpinEngine {
                 out.append(candidate)
             }
         }
-        let initialSwaps: [(String, String, String)] = [
-            ("zh_z", "zh", "z"), ("ch_c", "ch", "c"),
-            ("sh_s", "sh", "s"), ("l_n", "l", "n"),
-            ("f_h", "f", "h"), ("r_l", "r", "l"),
-        ]
-        for (id, a, b) in initialSwaps
+        for (id, a, b) in Self.fuzzyInitialSwaps
         where currentFuzzy.contains(id) {
             if tail.hasPrefix(a) {
                 add(b + tail.dropFirst(a.count))
@@ -1695,11 +1828,7 @@ final class QuanpinEngine {
                 add(a + tail.dropFirst(b.count))
             }
         }
-        let finalSwaps: [(String, String, String)] = [
-            ("an_ang", "an", "ang"), ("en_eng", "en", "eng"),
-            ("in_ing", "in", "ing"),
-        ]
-        for (id, a, b) in finalSwaps
+        for (id, a, b) in Self.fuzzyFinalSwaps
         where currentFuzzy.contains(id) {
             if tail.hasSuffix(b) {
                 add(String(tail.dropLast(b.count)) + a)
@@ -1752,15 +1881,41 @@ final class QuanpinEngine {
                     for row in byPinyinPrefix(
                         prefix, limit: Self.tailFetchLimit,
                         want: want) {
+                        // Guessed untyped letters: typed
+                        // tail is a complete syllable but
+                        // the word's last syllable is a
+                        // longer one (sha -> shang).
+                        let guessed = seg.count >= 2
+                            && Self.syllables.contains(tail)
+                            && row.pinyin != tail
+                            && !row.pinyin.hasSuffix(
+                                " " + tail)
                         out.append((row.word,
                                     row.freq + Self.offTail
-                                        + Self.offFuzzy * subs))
+                                        + Self.offFuzzy * subs
+                                        - (guessed
+                                           ? Self
+                                               .tailCompleteExtra
+                                           : 0)))
                     }
                 }
             }
         }
         return out
     }
+
+    /// QWERTY adjacency, built once (was per call).
+    private static let typoNeighbours: [Character: String] = [
+        "q": "wa", "w": "qeas", "e": "wrds",
+        "r": "etdf", "t": "ryfg", "y": "tugh",
+        "u": "yijh", "i": "uokj", "o": "iplk",
+        "p": "ol", "a": "qwsz", "s": "awedxz",
+        "d": "serfcx", "f": "drtgcv", "g": "ftyhvb",
+        "h": "gyujnb", "j": "huiknm", "k": "jiolm",
+        "l": "kop", "z": "asx", "x": "zsdc",
+        "c": "xdfv", "v": "cfgb", "b": "vghn",
+        "n": "bhjm", "m": "njk",
+    ]
 
     /// One-edit variants: QWERTY-adjacent substitution,
     /// transpose, delete -- plus the phonetic class:
@@ -1771,17 +1926,6 @@ final class QuanpinEngine {
     /// generator could never reach the intended reading
     /// (vowel audit recovery was 0/240).
     private func typoVariants(_ buf: String) -> [String] {
-        let neighbours: [Character: String] = [
-            "q": "wa", "w": "qeas", "e": "wrds",
-            "r": "etdf", "t": "ryfg", "y": "tugh",
-            "u": "yijh", "i": "uokj", "o": "iplk",
-            "p": "ol", "a": "qwsz", "s": "awedxz",
-            "d": "serfcx", "f": "drtgcv", "g": "ftyhvb",
-            "h": "gyujnb", "j": "huiknm", "k": "jiolm",
-            "l": "kop", "z": "asx", "x": "zsdc",
-            "c": "xdfv", "v": "cfgb", "b": "vghn",
-            "n": "bhjm", "m": "njk",
-        ]
         let chars = Array(buf)
         let n = chars.count
         var variants: [String] = []
@@ -1790,7 +1934,7 @@ final class QuanpinEngine {
             if seen.insert(v).inserted { variants.append(v) }
         }
         for i in 0..<n {
-            for ch in neighbours[chars[i]] ?? "" {
+            for ch in Self.typoNeighbours[chars[i]] ?? "" {
                 var sub = chars
                 sub[i] = ch
                 add(String(sub))
@@ -1848,8 +1992,7 @@ final class QuanpinEngine {
                                   fullSet: Bool,
                                   previousWord: String = "")
         -> [Candidate] {
-        let buf = buffer.lowercased()
-            .replacingOccurrences(of: "'", with: "")
+        let buf = Self.normalized(buffer)
         guard !buf.isEmpty,
               buf.allSatisfy({ $0.isASCII && $0.isLetter })
         else { return [] }
@@ -1884,6 +2027,7 @@ final class QuanpinEngine {
             let consumed: Int
         }
         var best: [BestKey: (Int, Candidate.Source)] = [:]
+        best.reserveCapacity(128)
         func offer(_ text: String, _ score: Int, _ consumed: Int,
                    _ source: Candidate.Source = .exact) {
             let key = BestKey(text: text, consumed: consumed)
@@ -2004,6 +2148,11 @@ final class QuanpinEngine {
                     intercept = jianpin
                         ? base
                         : base * (n - coverage) / n
+                } else if !segs.isEmpty && !exactExists {
+                    // Segmentable, no exact whole word:
+                    // composition intent, beam onto the
+                    // word scale (see segBeamIntercept).
+                    intercept = Self.segBeamIntercept
                 } else {
                     intercept = 0
                 }
@@ -2278,11 +2427,12 @@ final class QuanpinEngine {
         // capped 5329 + 750 boost, over 毛）. Inside the
         // cap, prefix candidates stay below the best
         // boosted full-coverage score.
+        // Prefix codes once per consumed length.
+        let prefixCodes = (0...n).map { String(buf.prefix($0)) }
         for (key, value) in best {
             let consumed = key.consumed
             let text = key.text
-            let code = String(buf.prefix(consumed))
-            let count = learning[code]?[text] ?? 0
+            let count = learning[prefixCodes[consumed]]?[text] ?? 0
             if count > 0 {
                 best[key] = (value.0
                     + min(900, 250 + count * 250), value.1)
@@ -2323,6 +2473,7 @@ final class QuanpinEngine {
         // candidate; keep its best score (device expand
         // panel showed duplicate rows).
         var byText: [String: Candidate] = [:]
+        byText.reserveCapacity(ranked.count)
         for candidate in ranked {
             if let existing = byText[candidate.text],
                (existing.score, existing.consumed)
@@ -2362,6 +2513,14 @@ final class QuanpinEngine {
             let tail = Array(ranked.dropFirst(Self.diversityHead))
             var placed: [Candidate] = []
             var rest = head
+            // Pre/suf keys once: greedy scan rebuilt
+            // both per candidate per placement.
+            var restPre: [String?] = head.map {
+                $0.text.count >= 2 ? String($0.text.prefix(2)) : nil
+            }
+            var restSuf: [String?] = head.map {
+                $0.text.count >= 2 ? String($0.text.suffix(2)) : nil
+            }
             var preCount: [String: Int] = [:]
             var sufCount: [String: Int] = [:]
             while !rest.isEmpty {
@@ -2370,11 +2529,10 @@ final class QuanpinEngine {
                 var bestConsumed = Int.min
                 for (index, cand) in rest.enumerated() {
                     var shared = 0
-                    if cand.text.count >= 2 {
-                        shared = (preCount[String(
-                            cand.text.prefix(2))] ?? 0)
-                            + (sufCount[String(
-                                cand.text.suffix(2))] ?? 0)
+                    if let pre = restPre[index],
+                       let suf = restSuf[index] {
+                        shared = (preCount[pre] ?? 0)
+                            + (sufCount[suf] ?? 0)
                     }
                     let penalty = min(
                         Self.diversityCap,
@@ -2390,12 +2548,12 @@ final class QuanpinEngine {
                     }
                 }
                 let chosen = rest.remove(at: bestIndex)
+                let chosenPre = restPre.remove(at: bestIndex)
+                let chosenSuf = restSuf.remove(at: bestIndex)
                 placed.append(chosen)
-                if chosen.text.count >= 2 {
-                    preCount[String(chosen.text.prefix(2)),
-                             default: 0] += 1
-                    sufCount[String(chosen.text.suffix(2)),
-                             default: 0] += 1
+                if let chosenPre, let chosenSuf {
+                    preCount[chosenPre, default: 0] += 1
+                    sufCount[chosenSuf, default: 0] += 1
                 }
             }
             ranked = placed + tail
@@ -2450,7 +2608,9 @@ final class QuanpinEngine {
         let leaves = learning.values.reduce(0) {
             $0 + $1.count
         }
+        var pruned = false
         if leaves > 12000 {
+            pruned = true
             for key in Array(learning.keys) {
                 learning[key] = learning[key]?
                     .filter { $0.value >= 2 }
@@ -2460,6 +2620,7 @@ final class QuanpinEngine {
             }
         }
         if learning.count > 4000 {
+            pruned = true
             // Prune weakest keys; learning is a boost, not
             // a database.
             let sorted = learning.sorted {
@@ -2470,7 +2631,17 @@ final class QuanpinEngine {
                 uniqueKeysWithValues: Array(sorted.prefix(3000)))
         }
         learningDirty = true
-        candidateCache.removeAll()
+        // Targeted invalidation (shuangpin discipline):
+        // only buffers with a learned key as prefix can
+        // change; removeAll dropped all 128 per pick.
+        if pruned {
+            // Pruning dropped other keys' boosts too.
+            candidateCache.removeAll()
+        } else {
+            candidateCache.removeAll(whereKey: { entry in
+                keys.contains { entry.buf.hasPrefix($0) }
+            })
+        }
         scheduleLearningSaveLocked()
         lock.unlock()
     }
@@ -2512,13 +2683,23 @@ final class QuanpinEngine {
         lock.unlock()
     }
 
+    /// First unsaved pick: 2s debounce capped at 10s
+    /// total defer, as shuangpin persist.
+    private var learningFirstDirtyAt: Date?
+
     private func scheduleLearningSaveLocked() {
+        if learningFirstDirtyAt == nil {
+            learningFirstDirtyAt = Date()
+        }
+        let waited = Date().timeIntervalSince(
+            learningFirstDirtyAt ?? Date())
+        let delay = max(0.5, min(2.0, 10.0 - waited))
         learningSaveWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.flushLearning()
         }
         learningSaveWork = work
-        learningQueue.asyncAfter(deadline: .now() + 2,
+        learningQueue.asyncAfter(deadline: .now() + delay,
                                  execute: work)
     }
 
@@ -2529,6 +2710,7 @@ final class QuanpinEngine {
             return
         }
         learningDirty = false
+        learningFirstDirtyAt = nil
         let snapshot = learning
         let url = learningURL()
         lock.unlock()

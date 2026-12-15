@@ -238,6 +238,60 @@ def build(db_path):
         rng3.shuffle(rows)
         cases += rows[:cap]
     sets["jianpin-units"] = cases
+
+    # Complete-tail competition (zheshisha device,
+    # 2026-12-15): buffer segments cleanly into full
+    # syllables and the last syllable is itself complete
+    # (sha), yet the tail lane guesses a longer syllable
+    # (sha -> shang, 这世上） and outranks the as-typed
+    # composition （这是啥）. Two strata, both with no
+    # exact whole-word entry so the composition is the
+    # intended reading: high-frequency 2-syllable word +
+    # colloquial particle （啥/呢/吧/吗/啊， pinyin from
+    # the dictionary's own single-char rows), and
+    # 4-char corpus segments typed in full pinyin.
+    # Separate rng, sets above unchanged.
+    rng4 = random.Random(20261218)
+    exact_py = {r[0] for r in db.execute(
+        "SELECT DISTINCT pinyin FROM entries "
+        "WHERE pinyin IS NOT NULL")}
+    cases = []
+    particles = []
+    for ch in "啥呢吧吗啊":
+        row = db.execute(
+            "SELECT pinyin FROM entries WHERE word = ? "
+            "AND length(word) = 1 AND pinyin IS NOT NULL "
+            "ORDER BY score DESC LIMIT 1", (ch,)).fetchone()
+        if row:
+            particles.append((ch, row[0].split()[0]))
+    pool = dict_words(db, 2, 4800, 1200, rng4)
+    per = 240 // max(1, len(particles))
+    for ch, py in particles:
+        got = 0
+        for pinyin, _i, word, _s in pool:
+            full = pinyin + " " + py
+            if full in exact_py:
+                continue
+            cases.append(("".join(full.split()),
+                          word + ch, f"particle-{ch}"))
+            got += 1
+            if got >= per:
+                break
+    pool3 = [r["expect"] for r in corpus
+             if len(r["expect"]) == 4
+             and all(c in char_py for c in r["expect"])]
+    rng4.shuffle(pool3)
+    got = 0
+    for text in pool3:
+        full = " ".join(char_py[c] for c in text)
+        if full in exact_py:
+            continue
+        cases.append(("".join(full.split()), text,
+                      "corpus4-full"))
+        got += 1
+        if got >= 160:
+            break
+    sets["tail-complete"] = cases
     return sets
 
 

@@ -251,6 +251,29 @@ PREFIX_JIANPIN = _param("QP_PREFIX_JIANPIN", 0)
 INT_SHORT3 = _param("QP_INT_SHORT3", 100)
 INT_SHORT4 = _param("QP_INT_SHORT4", 100)
 UNIT_PARSE_OFF = _param("QP_UNIT_PARSE_OFF", 0)
+# Foundation review (2026-12-15, zheshisha/nikande):
+# lane scores are not commensurable -- exact words
+# carry raw dictionary scores (~5500), tail guesses
+# word score - 800, beam compositions a per-syllable
+# normalised ~1300-1700. Two unified features, fitted
+# jointly on eval_audit (tail-complete vs typo /
+# typo-vowel fit+test, device cases excluded):
+# - TAIL_COMPLETE_EXTRA: tail lane guessing untyped
+#   letters (sha -> shang) when the typed tail is
+#   already a complete syllable contradicts the
+#   as-typed reading; penalised.
+# - SEG_BEAM_INT: a cleanly segmentable buffer with
+#   no exact whole word is a composition intent;
+#   beam compositions get an intercept onto the word
+#   scale. Knee at 2000: tail-complete fit top1
+#   77->84 test 89->97, typo classes unchanged;
+#   2400+ starts burying typo corrections.
+TAIL_COMPLETE_EXTRA = _param("QP_TAIL_COMPLETE_EXTRA", 2400)
+# Head-length scaling: niha (1-syllable head) is the
+# normal mid-word state, ha -> hao completion must
+# stay; zheshisha (2-syllable head) reads finished.
+TAIL_COMPLETE_HEAD1 = _param("QP_TAIL_COMPLETE_HEAD1", 0)
+SEG_BEAM_INT = _param("QP_SEG_BEAM_INT", 2000)
 
 
 class Gram:
@@ -980,11 +1003,20 @@ class QuanpinEngine:
                             break
                     for pinyin, word, score in \
                             self.by_pinyin_prefix(prefix, TAIL_LIMIT, want):
-                        if len(pinyin.split()) == want:
+                        parts = pinyin.split()
+                        if len(parts) == want:
+                            guessed = (
+                                tail in SYLLABLES
+                                and parts[-1] != tail)
                             out.append((word,
                                         self.freq(score, word)
                                         + OFF_TAIL
-                                        + OFF_FUZZY * subs))
+                                        + OFF_FUZZY * subs
+                                        - ((TAIL_COMPLETE_EXTRA
+                                            if len(seg) >= 2
+                                            else
+                                            TAIL_COMPLETE_HEAD1)
+                                           if guessed else 0)))
         return out
 
     def typo_variants(self, buf):
@@ -1133,6 +1165,8 @@ class QuanpinEngine:
                         intercept = intercept * INT_SHORT3 // 100
                     if jianpin and n == 4:
                         intercept = intercept * INT_SHORT4 // 100
+                elif segs and not exact_exists:
+                    intercept = SEG_BEAM_INT
                 else:
                     intercept = 0
                 for text, score, consumed in full:
