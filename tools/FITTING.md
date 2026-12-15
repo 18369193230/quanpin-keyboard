@@ -169,3 +169,93 @@ points in one model:
   rank 0, guabdibgzhu/guandogzhu segment-commit
   first). kckjvvvkkjcxxk stays prefix segment-commit
   （看出/开车/课程， spread by soft cap).
+
+## 2026-12-15 long-jianpin batch (kshju/cshyxchshj/grn)
+
+User diagnosis verified: the fitting sets had initials
+cases of length 1-5 only (31 cases, max nssmn). Long
+initials strings (whole sentence as initials, 6-12
+letters) were never fitted or measured. New set:
+tools/eval_long_jianpin.py -- real-corpus segments
+(corpus_samples.jsonl: Tatoeba/UD GSDSimp/zhwiki,
+see tools/eval/CORPUS.md) mapped to initials strings,
+strata 6-12, deterministic fit/test split 140/140.
+Device cases are signal checks only, not in either
+half.
+
+Baseline (old constants): fit top1/top3/top5/top16
+1/1/1/2, test 0/0/0/3. Whole-string compositions
+scored ~0 to -1650 (beamNormalised, no intercept --
+the jianpin intercept required an exact initials
+word for the whole buffer) against 3000-4500
+partial-word candidates, so they never reached the
+rerank head; the typo lane then ran ~50 one-edit
+variants x spanWords + up to 8 beams per keystroke
+on initials buffers and admitted initials-matched
+garbage （成熟性-class) at exact-word scores.
+
+Mechanisms, all fitted/swept, no case rules:
+- Buffer-class feature syllableCoverage (max letters
+  coverable by legal syllables): typo intent is
+  near-segmentable (guandog 5/7, hiuxuanci 6/9),
+  initials intent covers ~0 (cshyxchshj 0/10). Typo
+  lane gated to coverage >= n/2; typo words admitted
+  only if syllables cover >= half the variant
+  letters （管道工 3/6 passes, 成熟性 3/9 does not);
+  typo beam only for near-segmentable variants and
+  pays the same -1200 as exact typo words (it paid
+  0 before).
+- Long initials intercept 1500 + 130/letter for
+  n>=6 low-coverage buffers. Sweep A/B: 1200+100
+  compositions top5 85/140 fit; 1500+130 top5
+  140/140, top1-full 104/140, partial segment
+  candidates still in head 85/140; 2600+220 buried
+  partials (16/140). Exact-target top16 stays low
+  (fit 2->4, test 3->3): initials-only sentence
+  reconstruction is generation-limited (target in
+  beam-96 only 5/140; wider beam/edges did not
+  help -- target words often outside the initials
+  edge table, e.g. 犯错 rank 23 for fc, gram
+  喜欢犯错 = 0). The intercept's job is getting
+  whole-string compositions into the rerank head
+  where the local model scores them; offline
+  exact-hit is not the whole story and is reported
+  as-is.
+- Gram bonus convex shaping: fragment scores are
+  bimodal (weak band ~1.05-1.3 cross-boundary
+  trigrams, 开数据 1.19 > 看数据 1.17; strong band
+  2.0 clamp for real collocations). Linear *250
+  paid weak ~290 vs strong 500. Shaped
+  max(0, frag-0.8)*500: weak ~175, strong 600.
+  Sweep T/W: sentences top3 28->29, long top16 up.
+- Tail exact-evidence extra 600: tail completions
+  guess a longer final syllable (pin->ping); when
+  an exact word covers the buffer as typed the
+  guess pays extra (jianpin 建平 tail 3848 over
+  exact 简拼 3686 -> 简拼 first; niha has no exact
+  word, unaffected). Global tail/fuzzy penalty
+  increases broke niha/xin and were rejected.
+- Diversity rerank (MMR, head 48, penalty 45 per
+  shared prefix2/suffix2 beyond the first, cap
+  480): audit top-8 max same-family count kshju
+  5->4, changjianpin 7->4, cshyxchshj 6->3;
+  guards 候选词/存在感 ranks unchanged (60+
+  buried 候选词, rejected).
+- Beam admission window 2600 below best (exact/
+  fuzzy exempt, keep >=24): negative-score beam
+  tail no longer fills the expand grid.
+
+Results: lane 20/20, sentences 25/29 top1/top3
+(was 25/28), initials 20/26, mixed 7/12, exact
+10/10, all device guards pass. Long-jianpin fit
+2/3/4/4, test 2/3/3/3 (top1/3/5/16). Signal
+checks: kshju 看数据/开数据/开收据/快说句/可数据
+（数据 family 5 of top8 -> 4, 宽松环境 up);
+changjianpin 常见 family 7 of top8 -> 4, 长简拼
+still absent (not a dictionary word; composition
+长+简拼 loses to 常见+X on unigram evidence --
+generation limit, not patched per-case);
+jianpin 简拼 first; cshy 从事行业 first, X还有
+family thinned; grn unchanged offline (device
+beam row came from merged-dict initials hit +
+intercept; diversity applies there too).

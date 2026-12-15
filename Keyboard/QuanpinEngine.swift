@@ -132,7 +132,23 @@ final class QuanpinEngine {
     /// 16/33 at the shuangpin 600/200, 22/33 at
     /// 200-250/50-100 plateau; this beam normalises per
     /// syllable so the same bonus weighs more here).
-    private static let gramWeight = 250
+    /// Gram bonus shaping (2026-12-15 long-jianpin
+    /// batch): fragment scores are bimodal -- a weak
+    /// band ~1.05-1.3 (cross-boundary char trigrams:
+    /// 开数据 inside 打开数据/公开数据） and a strong
+    /// band at the 2.0 clamp (real collocations
+    /// 存在感/开始后）. Linear fragment*250 paid the
+    /// weak band ~290 against the strong band's 500,
+    /// so pseudo-phrases kept most of the collocation
+    /// bonus and variant strings （开/可/快/空数据）
+    /// filled the head. Convex shaping: only evidence
+    /// above the weak band pays, 500/unit (weak ~175,
+    /// strong 600; swept T 0/0.8/1.0/1.2 x W
+    /// 500/600/750/900 -- 0.8/500 is the knee,
+    /// sentences top3 28 -> 29, long-jianpin top16
+    /// up, guards unchanged; tools/FITTING.md).
+    private static let gramThreshold = 0.8
+    private static let gramWeight = 500
     private static let gramPenalty = 400
     private static let gramCap = 1000
     private static let gramSentenceCap = 2000
@@ -188,6 +204,57 @@ final class QuanpinEngine {
     /// under it and the typo lane must still run
     /// (guandog -> 管道工 via one edit).
     private static let fullCredibleFloor = 1000
+    /// Long initials strings (>= 6 letters, low syllable
+    /// coverage = initials intent): whole-string beam
+    /// compositions scored ~0 to -1650 against
+    /// 3000-4500 partial-word candidates and never
+    /// reached the rerank head -- the fitting sets had
+    /// initials cases of length 1-5 only, so this
+    /// regime was never fitted (device cshyxchshj
+    /// 2026-12-15; long-jianpin eval top5 1/280
+    /// before). Length-scaled intercept fitted on
+    /// tools/eval_long_jianpin.py (real-corpus
+    /// initials strings, strata 6-12, fit/test split):
+    /// 1500 + 130/letter is the knee -- whole-string
+    /// compositions reach the top 5 in 140/140 fit
+    /// cases while partial segment-commit candidates
+    /// stay in the head in 85/140 (2600+220 buried
+    /// them, 1200+100 left compositions out).
+    private static let longInterceptBase = 1500
+    private static let longInterceptPerLetter = 130
+    /// Tail completions guess a longer final syllable
+    /// than typed (pin -> ping). When an exact word
+    /// already covers the buffer as typed, that guess
+    /// is weaker evidence and pays extra (jianpin:
+    /// 建平 tail over exact 简拼； niha has no exact
+    /// word, 你好 tail completion unaffected). A
+    /// global tail penalty increase broke niha.
+    private static let tailExactExtra = 600
+    /// Beam admission window: compositions further
+    /// than this below the best candidate are garbage
+    /// tail, not choices. Admitting them filled the
+    /// expand grid (and its button pool, device
+    /// candBtn 312) with negative-score rows.
+    /// Exact/fuzzy/learned lanes are exempt (the yi
+    /// full set of single chars stays whole); at
+    /// least admissionKeep candidates always stay.
+    private static let admissionWindow = 2600
+    private static let admissionKeep = 24
+    /// Final-list diversity (MMR over the head 48):
+    /// a candidate sharing its first/last two
+    /// characters with already-placed candidates pays
+    /// per shared neighbour beyond the first, capped.
+    /// Breaks variant strings （开/可/快/空数据，
+    /// 常见品/拼/贫， X还有） without touching model
+    /// scores. Fitted 45/free-1: audit top-8 max
+    /// same-family count 5-7 -> 3-4, device guards
+    /// （候选词/存在感 ranks) unchanged; 60+ buried
+    /// 候选词. Head-bounded so the greedy pass stays
+    /// off the per-key cost curve.
+    private static let diversityPenalty = 45
+    private static let diversityCap = 480
+    private static let diversityFree = 1
+    private static let diversityHead = 48
 
     // MARK: - State
 
@@ -515,6 +582,31 @@ final class QuanpinEngine {
     }
 
     // MARK: - Segmentation
+
+    /// Max letters coverable by legal syllables (DP,
+    /// gaps allowed). Buffer-class feature: a
+    /// full-pinyin buffer with one typo stays
+    /// near-fully covered (guandog 5/7, hiuxuanci
+    /// 6/9); a pure initials string covers almost
+    /// nothing (cshyxchshj 0/10). Separates typo
+    /// intent from long-jianpin intent for the typo
+    /// lane gate and the long intercept.
+    private func syllableCoverage(_ buf: String) -> Int {
+        let chars = Array(buf)
+        let n = chars.count
+        var best = [Int](repeating: 0, count: n + 1)
+        for pos in 0..<n {
+            best[pos + 1] = max(best[pos + 1], best[pos])
+            let maxLen = min(6, n - pos)
+            for length in 1...maxLen
+            where Self.syllables.contains(
+                String(chars[pos..<(pos + length)])) {
+                best[pos + length] = max(
+                    best[pos + length], best[pos] + length)
+            }
+        }
+        return best[n]
+    }
 
     /// All ways to split `buf` into legal syllables,
     /// fewest syllables first (xian -> [xian], [xi, an]).
@@ -919,23 +1011,25 @@ final class QuanpinEngine {
             return 0
         }
         gramProbesUsed += 1
+        func shaped(_ gram: Double) -> Int {
+            if gram <= 0 { return -Self.gramPenalty }
+            return min(
+                Int(max(0, gram - Self.gramThreshold)
+                    * Double(Self.gramWeight)),
+                Self.gramCap)
+        }
         var best: Int?
         let joined = last + word
         if joined.count == 3 || joined.count == 4,
            let gram = GramModel.shared.fragmentScore(joined) {
-            best = gram > 0
-                ? min(Int(gram * Double(Self.gramWeight)),
-                      Self.gramCap)
-                : -Self.gramPenalty
+            best = shaped(gram)
         }
         if last.count >= 2 {
             let suffix = String(last.suffix(1)) + word
             if suffix.count == 3 || suffix.count == 4,
                let gram = GramModel.shared
                    .fragmentScore(suffix), gram > 0 {
-                let bonus = min(
-                    Int(gram * Double(Self.gramWeight)),
-                    Self.gramCap) / 2
+                let bonus = shaped(gram) / 2
                 best = max(best ?? bonus, bonus)
             }
         }
@@ -1295,19 +1389,38 @@ final class QuanpinEngine {
             // + exact initials hits = jianpin buffer, tail
             // completions get the extra prior (see
             // offTailJianpin).
-            let jianpin = segmentations(buf).isEmpty
+            let segs = segmentations(buf)
+            let coverage = syllableCoverage(buf)
+            let jianpin = segs.isEmpty
                 && byInitials(buf, limit: 20).contains {
                     $0.pinyin.split(separator: " ").count == n
                 }
+            let exactExists = segs.contains {
+                !byPinyin($0.joined(separator: " "),
+                          limit: 1).isEmpty
+            }
             for (word, score) in tailWords(buf) {
                 offer(word, score
-                      + (jianpin ? Self.offTailJianpin : 0), n,
-                      .fuzzy)
+                      + (jianpin ? Self.offTailJianpin : 0)
+                      - (exactExists ? Self.tailExactExtra : 0),
+                      n, .fuzzy)
             }
             if n <= 36, n >= 4 || (jianpin && n >= 2) {
                 let (full, prefix) = beam(buf, previous: previousWord)
-                let intercept = jianpin
-                    ? Self.beamJianpinIntercept : 0
+                let intercept: Int
+                if jianpin {
+                    intercept = Self.beamJianpinIntercept
+                } else if n >= 6, segs.isEmpty,
+                          coverage * 2 <= n {
+                    // Long initials string (low syllable
+                    // coverage = initials intent, not a
+                    // typo'd full-pinyin buffer like
+                    // guandog at 5/7 coverage).
+                    intercept = Self.longInterceptBase
+                        + Self.longInterceptPerLetter * n
+                } else {
+                    intercept = 0
+                }
                 for (text, score, consumed) in full {
                     offer(text, score + intercept, consumed,
                           .beamClean)
@@ -1360,7 +1473,16 @@ final class QuanpinEngine {
         let deadEnd = fullNow.isEmpty
             || (!isSegmentable(buf)
                 && (fullNow.max() ?? 0) < Self.fullCredibleFloor)
-        if n >= 5, deadEnd {
+        // Typo intent is a near-segmentable buffer
+        // (coverage at least half the letters). Pure
+        // initials strings are jianpin intent: running
+        // ~50 one-edit variants x spanWords plus up to
+        // 8 beams on every keystroke was both the
+        // compute spike cohort and the fuzzy-garbage
+        // source （侧后闫相闯-class rows at exact-word
+        // scores) on long-jianpin buffers.
+        if n >= 5, deadEnd,
+           syllableCoverage(buf) * 2 >= n {
             let neighbours: [Character: String] = [
                 "q": "wa", "w": "qeas", "e": "wrds",
                 "r": "etdf", "t": "ryfg", "y": "tugh",
@@ -1405,19 +1527,28 @@ final class QuanpinEngine {
                     .prefix(3) {
                     offer(word, score - 1200, n, .fuzzy)
                 }
+                // Admission by typed evidence: the
+                // word's syllables must cover at least
+                // half the variant's letters （管道工
+                // 3 syl / guandg 6 letters passes;
+                // initials-matched garbage like 成熟性
+                // 3 / 9 does not).
                 let words = spanWords(variant, forBeam: false,
                                       allowInitials: true)
+                    .filter { $0.syllables * 2 >= variant.count }
                 if !words.isEmpty {
                     for word in words.prefix(3) {
                         offer(word.word, word.score - 1200,
                               n, .fuzzy)
                     }
-                } else if beamCalls < 8 {
+                } else if beamCalls < 8,
+                          syllableCoverage(variant)
+                              >= variant.count - 1 {
                     beamCalls += 1
                     let (full, _) = beam(
                         variant, previous: previousWord)
                     for (text, score, _) in full.prefix(6) {
-                        offer(text, score, n, .fuzzy)
+                        offer(text, score - 1200, n, .fuzzy)
                     }
                 }
             }
@@ -1515,6 +1646,57 @@ final class QuanpinEngine {
                 return $0.consumed > $1.consumed
             }
             return $0.text < $1.text
+        }
+        if let bestScore = ranked.first?.score {
+            let floor = bestScore - Self.admissionWindow
+            ranked = ranked.enumerated().filter { index, cand in
+                cand.source != .beamClean
+                    || cand.score >= floor
+                    || index < Self.admissionKeep
+            }.map(\.element)
+        }
+        if ranked.count > 2 {
+            let head = Array(ranked.prefix(Self.diversityHead))
+            let tail = Array(ranked.dropFirst(Self.diversityHead))
+            var placed: [Candidate] = []
+            var rest = head
+            var preCount: [String: Int] = [:]
+            var sufCount: [String: Int] = [:]
+            while !rest.isEmpty {
+                var bestIndex = 0
+                var bestKey = Int.min
+                var bestConsumed = Int.min
+                for (index, cand) in rest.enumerated() {
+                    var shared = 0
+                    if cand.text.count >= 2 {
+                        shared = (preCount[String(
+                            cand.text.prefix(2))] ?? 0)
+                            + (sufCount[String(
+                                cand.text.suffix(2))] ?? 0)
+                    }
+                    let penalty = min(
+                        Self.diversityCap,
+                        max(0, shared - Self.diversityFree)
+                            * Self.diversityPenalty)
+                    let key = cand.score - penalty
+                    if key > bestKey
+                        || (key == bestKey
+                            && cand.consumed > bestConsumed) {
+                        bestIndex = index
+                        bestKey = key
+                        bestConsumed = cand.consumed
+                    }
+                }
+                let chosen = rest.remove(at: bestIndex)
+                placed.append(chosen)
+                if chosen.text.count >= 2 {
+                    preCount[String(chosen.text.prefix(2)),
+                             default: 0] += 1
+                    sufCount[String(chosen.text.suffix(2)),
+                             default: 0] += 1
+                }
+            }
+            ranked = placed + tail
         }
         ranked = Array(ranked.prefix(fullSet ? 400 : 80))
         candidateCache[cacheKey] = ranked

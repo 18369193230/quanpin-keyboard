@@ -332,6 +332,13 @@ private var rerankWork: DispatchWorkItem?
     private var expandSingleOnly = false
     private var expandFilterConsumed = 0  // 0 = all
     private var expandSignature = ""
+    /// Lazy grid materialisation continuation: cells
+    /// beyond the initial budget are built only when
+    /// the user scrolls toward them (see
+    /// refreshExpandOverlay). Cleared on close,
+    /// teardown and every rebuild.
+    private var expandPendingBuild: (() -> Void)?
+    private var expandPendingSignature = ""
     /// Full set prepared on candidateQueue while the grid
     /// is open, keyed by filter buffer + previous word.
     /// refreshExpandOverlay used to compute it
@@ -716,6 +723,8 @@ private var rerankWork: DispatchWorkItem?
         viewTreeBuilt = false
         candidateExpanded = false
         expandSignature = ""
+        expandPendingBuild = nil
+        expandPendingSignature = ""
         expandFullCache = []
         expandFullCacheKey = ""
         // Per-controller caches die with the tree: the
@@ -1883,6 +1892,8 @@ private var rerankWork: DispatchWorkItem?
             // tree on the show->hide transition (signature
             // non-empty marks it), then trim pools to
             // quota; reopening rebuilds from the pools.
+            expandPendingBuild = nil
+            expandPendingSignature = ""
             if !expandSignature.isEmpty {
                 for arranged in expandStack.arrangedSubviews {
                     (arranged as? UIStackView)?.arrangedSubviews
@@ -2074,11 +2085,32 @@ private var rerankWork: DispatchWorkItem?
         // stack arrange each) in one main-thread pass was
         // the strip-expand 22.8ms single spike on device
         // (1.1.29 log) while prepared rebuilds of small
-        // grids sat at ~1ms. The first chunk covers the
-        // visible rows; the rest land on following
-        // runloops, aborted if the signature moved on
-        // (new buffer / filter / close), so pooled
-        // buttons are never handed out twice.
+        // grids sat at ~1ms. Materialisation is also
+        // lazy: only the first budget of cells is built
+        // up front (enough for the visible rows plus
+        // the restored scroll offset); the rest are
+        // built when the user scrolls toward them
+        // (expandPendingBuild, driven from the pan
+        // handler). Building every cell of a 300-400
+        // candidate full set on open -- buttons, layers
+        // and gesture recognisers the user may never
+        // scroll to -- was the candBtn 312 / iosurface
+        // cohort in the 2026-12-15 log: pool quota only
+        // trimmed after close, so open-state allocation
+        // scaled with candidate count, not viewport.
+        // Allocation now scales with viewed content;
+        // the pool remains the reuse mechanism and the
+        // quota trim on close/hide/sweep is unchanged.
+        expandPendingBuild = nil
+        expandPendingSignature = ""
+        if resetExpandScroll {
+            expandScroll.setContentOffset(.zero,
+                                          animated: false)
+        }
+        var cellBudget = resetExpandScroll
+            ? 120
+            : max(120,
+                  Int(previousExpandOffsetY / 50.5) * 6 + 120)
         var shownIndex = 0
         var buildExpandChunk: (() -> Void)!
         buildExpandChunk = { [weak self] in
@@ -2195,14 +2227,31 @@ private var rerankWork: DispatchWorkItem?
             usedWidth += cellWidth
         }
         if shownIndex < shown.count {
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.candidateExpanded,
-                      self.expandSignature == signature
-                else { return }
-                buildExpandChunk()
+            if shownIndex < cellBudget {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.candidateExpanded,
+                          self.expandSignature == signature
+                    else { return }
+                    buildExpandChunk()
+                }
+            } else {
+                // Pause: flush the partial row so the
+                // stack is valid, and park the
+                // continuation for the scroll handler.
+                flushRow()
+                self.expandPendingSignature = signature
+                self.expandPendingBuild = { [weak self] in
+                    guard let self, self.candidateExpanded,
+                          self.expandSignature == signature
+                    else { return }
+                    cellBudget += 120
+                    buildExpandChunk()
+                }
             }
             return
         }
+        self.expandPendingBuild = nil
+        self.expandPendingSignature = ""
         flushRow()
         if resetExpandScroll {
             expandScroll.setContentOffset(.zero, animated: false)
@@ -3551,6 +3600,35 @@ private var rerankWork: DispatchWorkItem?
             clamped = target
         }
         expandScroll.contentOffset = CGPoint(x: 0, y: clamped)
+        buildExpandCellsIfNearBottom()
+    }
+
+    /// Drive lazy grid materialisation from scrolling:
+    /// when the offset approaches the built content's
+    /// bottom, build the next budget of cells (at most
+    /// two chunks per pan event, bounding main-thread
+    /// work per gesture frame).
+    private func buildExpandCellsIfNearBottom() {
+        guard candidateExpanded,
+              expandPendingBuild != nil,
+              expandPendingSignature == expandSignature
+        else { return }
+        let nearBottom = expandScroll.contentOffset.y
+            + expandScroll.bounds.height * 1.5
+            >= expandScroll.contentSize.height
+        guard nearBottom else { return }
+        for _ in 0..<2 {
+            guard let pending = expandPendingBuild else {
+                break
+            }
+            expandPendingBuild = nil
+            pending()
+            if expandScroll.contentOffset.y
+                + expandScroll.bounds.height * 1.5
+                < expandScroll.contentSize.height {
+                break
+            }
+        }
     }
 
     /// Pan starting in the gaps between keys (keys handle their own drag;
