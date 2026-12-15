@@ -1509,8 +1509,7 @@ final class QuanpinEngine {
             var current = state
             while current.words > 0 {
                 parts.append(current.word)
-                current = states[current.parentPos]
-                    [current.parentIdx]
+                current = states[current.parentPos][current.parentIdx]
             }
             return parts.reversed().joined()
         }
