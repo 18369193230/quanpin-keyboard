@@ -145,6 +145,11 @@ final class QuanpinEngine {
     /// wordfreq rescore spread word scores out (1200 put
     /// 西安 over 先）.
     private static let exactMultiBonus = 600
+    /// Fuzzy-pinyin （模糊音） penalty per substituted
+    /// syllable: an attested fuzzy reading ranks below
+    /// the exact reading of the same word but stays
+    /// reachable (zidao -> 知道 with zh/z on).
+    private static let offFuzzy = -650
 
     // MARK: - State
 
@@ -190,6 +195,10 @@ final class QuanpinEngine {
     private var pairMemo: [String: Int] = [:]
     /// New fragment probes spent this candidates() call.
     private var gramProbesUsed = 0
+    /// Fuzzy options for the candidates() call in
+    /// flight (lock held throughout); empty = all off,
+    /// zero extra queries.
+    private var currentFuzzy: Set<String> = []
 
     /// Learned picks, isolated from shuangpin learning:
     /// qp_learning.json in the shared learning directory,
@@ -527,6 +536,84 @@ final class QuanpinEngine {
         return out
     }
 
+    // MARK: - Fuzzy pinyin （模糊音）
+
+    /// Equivalent syllables under the enabled fuzzy
+    /// options, one substitution step, legal syllables
+    /// only. Jianpin initials folding (zh/ch/sh -> z/c/s)
+    /// is separate and always on; these govern whole-word,
+    /// mixed and tail lanes.
+    private func fuzzyVariants(_ syllable: String) -> [String] {
+        guard !currentFuzzy.isEmpty else { return [] }
+        var out: [String] = []
+        func add(_ candidate: String) {
+            if candidate != syllable,
+               Self.syllables.contains(candidate),
+               !out.contains(candidate) {
+                out.append(candidate)
+            }
+        }
+        func initialSwap(_ id: String, _ a: String, _ b: String) {
+            guard currentFuzzy.contains(id) else { return }
+            if syllable.hasPrefix(a) {
+                add(b + syllable.dropFirst(a.count))
+            } else if syllable.hasPrefix(b) {
+                add(a + syllable.dropFirst(b.count))
+            }
+        }
+        func finalSwap(_ id: String, _ a: String, _ b: String) {
+            guard currentFuzzy.contains(id) else { return }
+            if syllable.hasSuffix(b) {
+                add(String(syllable.dropLast(b.count)) + a)
+            } else if syllable.hasSuffix(a) {
+                add(String(syllable.dropLast(a.count)) + b)
+            }
+        }
+        initialSwap("zh_z", "zh", "z")
+        initialSwap("ch_c", "ch", "c")
+        initialSwap("sh_s", "sh", "s")
+        initialSwap("l_n", "l", "n")
+        initialSwap("f_h", "f", "h")
+        initialSwap("r_l", "r", "l")
+        finalSwap("an_ang", "an", "ang")
+        finalSwap("en_eng", "en", "eng")
+        finalSwap("in_ing", "in", "ing")
+        return out
+    }
+
+    /// Segmentations with fuzzy substitutions, original
+    /// first, each with its substitution count. Bounded:
+    /// at most `cap` variants per segmentation (13PM
+    /// query budget); empty fuzzy set returns the
+    /// original only, zero extra work.
+    private func fuzzySegmentations(
+        _ seg: [String], cap: Int
+    ) -> [(seg: [String], subs: Int)] {
+        var out: [(seg: [String], subs: Int)] = [(seg, 0)]
+        guard !currentFuzzy.isEmpty else { return out }
+        var frontier = out
+        for index in seg.indices {
+            var next = frontier
+            for (current, subs) in frontier {
+                for variant in fuzzyVariants(seg[index]) {
+                    var copy = current
+                    copy[index] = variant
+                    next.append((copy, subs + 1))
+                    if next.count >= cap { break }
+                }
+                if next.count >= cap { break }
+            }
+            frontier = Array(next.prefix(cap))
+            if frontier.count >= cap { break }
+        }
+        // Dedupe identical segmentations (two rules can
+        // reach the same syllable, e.g. l/n + r/l).
+        var seen = Set<String>()
+        return frontier.filter {
+            seen.insert($0.seg.joined(separator: " ")).inserted
+        }
+    }
+
     // MARK: - Word matching for one typed span
 
     /// Words whose syllables match a mixed token list:
@@ -536,23 +623,65 @@ final class QuanpinEngine {
     private func mixedWords(_ tokens: [Token],
                             limit: Int) -> [SpanWord] {
         let initials = String(tokens.map { $0.text.first! })
+        // Fuzzy initials (l/n, f/h, r/l) fetch their
+        // variant initials keys too, bounded at 8 keys;
+        // zh/ch/sh already share the z/c/s initials key.
+        var initialsKeys = [initials]
+        if !currentFuzzy.isEmpty {
+            let swaps: [(String, Character, Character)] = [
+                ("l_n", "l", "n"), ("f_h", "f", "h"),
+                ("r_l", "r", "l"),
+            ]
+            for (id, a, b) in swaps
+            where currentFuzzy.contains(id) {
+                for key in initialsKeys {
+                    for (index, letter) in key.enumerated()
+                    where letter == a || letter == b {
+                        var chars = Array(key)
+                        chars[index] = letter == a ? b : a
+                        let variant = String(chars)
+                        if !initialsKeys.contains(variant) {
+                            initialsKeys.append(variant)
+                        }
+                    }
+                }
+                initialsKeys = Array(initialsKeys.prefix(8))
+            }
+        }
+        let fetchLimit = initialsKeys.count > 1 ? 150 : 300
+        var rows: [Row] = []
+        var seenRows = Set<String>()
+        for key in initialsKeys {
+            for row in byInitials(key, limit: fetchLimit)
+            where seenRows.insert(
+                row.word + "\u{1}" + row.pinyin).inserted {
+                rows.append(row)
+            }
+        }
         var out: [SpanWord] = []
-        for row in byInitials(initials, limit: 300) {
+        for row in rows {
             let syllables = row.pinyin.split(separator: " ")
                 .map(String.init)
             guard syllables.count == tokens.count else { continue }
+            var subs = 0
             var ok = true
             for (token, syllable) in zip(tokens, syllables) {
                 if token.isFullSyllable {
-                    if syllable != token.text { ok = false; break }
+                    if syllable == token.text {
+                        continue
+                    } else if fuzzyVariants(token.text)
+                        .contains(syllable) {
+                        subs += 1
+                    } else { ok = false; break }
                 } else if !syllable.hasPrefix(token.text) {
                     ok = false; break
                 }
             }
             if ok {
-                out.append(SpanWord(word: row.word,
-                                    score: row.freq,
-                                    syllables: syllables.count))
+                out.append(SpanWord(
+                    word: row.word,
+                    score: row.freq + Self.offFuzzy * subs,
+                    syllables: syllables.count))
                 if out.count >= limit { break }
             }
         }
@@ -566,6 +695,7 @@ final class QuanpinEngine {
     private func spanWords(_ span: String, forBeam: Bool,
                            allowInitials: Bool) -> [SpanWord] {
         let cacheKey = span + (allowInitials ? "\u{1}I" : "\u{1}F")
+            + "\u{1}" + currentFuzzy.sorted().joined(separator: ",")
         if forBeam, let cached = edgeCache[cacheKey] {
             return cached
         }
@@ -578,14 +708,29 @@ final class QuanpinEngine {
                                   syllables: syllables)
         }
         let limit = forBeam ? 12 : 60
+        var fuzzyQueries = 0
         for seg in segmentations(
             span, maxSyllables: forBeam ? 3 : 8,
             cap: forBeam ? 8 : 32) {
-            for row in byPinyin(seg.joined(separator: " "),
-                                limit: limit) {
-                let bonus = (seg.count >= 2 && !forBeam)
-                    ? Self.exactMultiBonus : 0
-                offer(row.word, row.freq + bonus, seg.count)
+            // Fuzzy variants share the exact lane with a
+            // per-substitution penalty; total variant
+            // queries per span are budgeted (13PM).
+            for (variant, subs) in fuzzySegmentations(
+                seg, cap: forBeam ? 4 : 8) {
+                if subs > 0 {
+                    fuzzyQueries += 1
+                    if fuzzyQueries > 64 { break }
+                }
+                for row in byPinyin(
+                    variant.joined(separator: " "),
+                    limit: limit) {
+                    let bonus = (seg.count >= 2 && !forBeam)
+                        ? Self.exactMultiBonus : 0
+                    offer(row.word,
+                          row.freq + bonus
+                              + Self.offFuzzy * subs,
+                          seg.count)
+                }
             }
         }
         if allowInitials,
@@ -828,11 +973,54 @@ final class QuanpinEngine {
 
     // MARK: - Tail completion (niha -> ni hao)
 
+    /// Fuzzy variants of an unfinished tail: initial
+    /// swaps on the first letter and n/ng final swaps,
+    /// so xin reaches xing （星） with in/ing on.
+    private func fuzzyTailVariants(_ tail: String) -> [String] {
+        guard !currentFuzzy.isEmpty, !tail.isEmpty else {
+            return []
+        }
+        var out: [String] = []
+        func add(_ candidate: String) {
+            if candidate != tail, !candidate.isEmpty,
+               !out.contains(candidate) {
+                out.append(candidate)
+            }
+        }
+        let initialSwaps: [(String, String, String)] = [
+            ("zh_z", "zh", "z"), ("ch_c", "ch", "c"),
+            ("sh_s", "sh", "s"), ("l_n", "l", "n"),
+            ("f_h", "f", "h"), ("r_l", "r", "l"),
+        ]
+        for (id, a, b) in initialSwaps
+        where currentFuzzy.contains(id) {
+            if tail.hasPrefix(a) {
+                add(b + tail.dropFirst(a.count))
+            } else if tail.hasPrefix(b) {
+                add(a + tail.dropFirst(b.count))
+            }
+        }
+        let finalSwaps: [(String, String, String)] = [
+            ("an_ang", "an", "ang"), ("en_eng", "en", "eng"),
+            ("in_ing", "in", "ing"),
+        ]
+        for (id, a, b) in finalSwaps
+        where currentFuzzy.contains(id) {
+            if tail.hasSuffix(b) {
+                add(String(tail.dropLast(b.count)) + a)
+            } else if tail.hasSuffix(a) {
+                add(String(tail.dropLast(a.count)) + b)
+            }
+        }
+        return out
+    }
+
     private func tailWords(_ buf: String) -> [(String, Int)] {
         var out: [(String, Int)] = []
         let chars = Array(buf)
         let maxTail = min(5, chars.count)
         guard maxTail >= 1 else { return out }
+        var fuzzyQueries = 0
         for tailLength in 1...maxTail {
             let head = String(chars.dropLast(tailLength))
             let tail = String(chars.suffix(tailLength))
@@ -842,14 +1030,37 @@ final class QuanpinEngine {
             let headSegs = head.isEmpty
                 ? [[]] : segmentations(head)
             for seg in headSegs.prefix(8) {
-                let prefix = (seg + [tail])
-                    .joined(separator: " ")
+                // Original prefix plus fuzzy head/tail
+                // variants, budgeted per call (13PM).
+                var prefixes: [(String, Int)] = [
+                    ((seg + [tail]).joined(separator: " "), 0)
+                ]
+                if !currentFuzzy.isEmpty {
+                    for (variant, subs) in fuzzySegmentations(
+                        seg, cap: 4) where subs > 0 {
+                        prefixes.append(
+                            ((variant + [tail])
+                                .joined(separator: " "), subs))
+                    }
+                    for tailVariant in fuzzyTailVariants(tail) {
+                        prefixes.append(
+                            ((seg + [tailVariant])
+                                .joined(separator: " "), 1))
+                    }
+                }
                 let want = seg.count + 1
-                for row in byPinyinPrefix(prefix, limit: 200)
-                where row.pinyin.split(separator: " ").count
-                        == want {
-                    out.append((row.word,
-                                row.freq + Self.offTail))
+                for (prefix, subs) in prefixes {
+                    if subs > 0 {
+                        fuzzyQueries += 1
+                        if fuzzyQueries > 32 { break }
+                    }
+                    for row in byPinyinPrefix(prefix, limit: 200)
+                    where row.pinyin.split(separator: " ").count
+                            == want {
+                        out.append((row.word,
+                                    row.freq + Self.offTail
+                                        + Self.offFuzzy * subs))
+                    }
                 }
             }
         }
@@ -886,8 +1097,11 @@ final class QuanpinEngine {
         guard !buf.isEmpty,
               buf.allSatisfy({ $0.isASCII && $0.isLetter })
         else { return [] }
+        currentFuzzy = Settings.fuzzyPinyin
         let cacheKey = buf + "\u{1}" + previousWord
             + (fullSet ? "\u{2}F" : "")
+            + "\u{1}" + currentFuzzy.sorted()
+                .joined(separator: ",")
         if let cached = candidateCache[cacheKey] {
             return cached
         }

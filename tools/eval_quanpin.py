@@ -90,6 +90,7 @@ BEAM_ZERO_INITIAL_PENALTY = -1000
 # without burying it: 600 since the wordfreq rescore
 # spread word scores out (1200 put 西安 over 先).
 EXACT_MULTI_BONUS = _param("QP_EXACT_MULTI_BONUS", 600)
+OFF_FUZZY = _param("QP_OFF_FUZZY", -650)  # per fuzzy substitution
 # Gram collocation (wanxiang RIME-LMDG distilled table, same
 # file GramModel.swift mmaps): adjacent-word fragment
 # evidence enters beam decoding, octagram shape as in the
@@ -194,7 +195,8 @@ class Gram:
 
 
 class QuanpinEngine:
-    def __init__(self, db_path):
+    def __init__(self, db_path, fuzzy=frozenset()):
+        self.fuzzy = set(fuzzy)
         self.db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         self.query_cache = {}
         self.edge_cache = {}
@@ -339,6 +341,87 @@ class QuanpinEngine:
             -sum(1 for _, full in t if full), len(t)))
         return out[:cap]
 
+
+    # ---- fuzzy pinyin (mirror QuanpinEngine) ----
+
+    def fuzzy_variants(self, syllable):
+        if not self.fuzzy:
+            return []
+        out = []
+        def add(cand):
+            if cand != syllable and cand in SYLLABLES \
+                    and cand not in out:
+                out.append(cand)
+        for fid, a, b in (("zh_z", "zh", "z"), ("ch_c", "ch", "c"),
+                          ("sh_s", "sh", "s"), ("l_n", "l", "n"),
+                          ("f_h", "f", "h"), ("r_l", "r", "l")):
+            if fid in self.fuzzy:
+                if syllable.startswith(a):
+                    add(b + syllable[len(a):])
+                elif syllable.startswith(b):
+                    add(a + syllable[len(b):])
+        for fid, a, b in (("an_ang", "an", "ang"),
+                          ("en_eng", "en", "eng"),
+                          ("in_ing", "in", "ing")):
+            if fid in self.fuzzy:
+                if syllable.endswith(b):
+                    add(syllable[:-len(b)] + a)
+                elif syllable.endswith(a):
+                    add(syllable[:-len(a)] + b)
+        return out
+
+    def fuzzy_segmentations(self, seg, cap):
+        out = [(list(seg), 0)]
+        if not self.fuzzy:
+            return out
+        frontier = out
+        for i in range(len(seg)):
+            nxt = list(frontier)
+            for cur, subs in frontier:
+                for var in self.fuzzy_variants(seg[i]):
+                    copy = list(cur)
+                    copy[i] = var
+                    nxt.append((copy, subs + 1))
+                    if len(nxt) >= cap:
+                        break
+                if len(nxt) >= cap:
+                    break
+            frontier = nxt[:cap]
+            if len(frontier) >= cap:
+                break
+        seen, deduped = set(), []
+        for cur, subs in frontier:
+            key = " ".join(cur)
+            if key not in seen:
+                seen.add(key)
+                deduped.append((cur, subs))
+        return deduped
+
+    def fuzzy_tail_variants(self, tail):
+        if not self.fuzzy or not tail:
+            return []
+        out = []
+        def add(cand):
+            if cand and cand != tail and cand not in out:
+                out.append(cand)
+        for fid, a, b in (("zh_z", "zh", "z"), ("ch_c", "ch", "c"),
+                          ("sh_s", "sh", "s"), ("l_n", "l", "n"),
+                          ("f_h", "f", "h"), ("r_l", "r", "l")):
+            if fid in self.fuzzy:
+                if tail.startswith(a):
+                    add(b + tail[len(a):])
+                elif tail.startswith(b):
+                    add(a + tail[len(b):])
+        for fid, a, b in (("an_ang", "an", "ang"),
+                          ("en_eng", "en", "eng"),
+                          ("in_ing", "in", "ing")):
+            if fid in self.fuzzy:
+                if tail.endswith(b):
+                    add(tail[:-len(b)] + a)
+                elif tail.endswith(a):
+                    add(tail[:-len(a)] + b)
+        return out
+
     # ---- word matching for one typed span ----
 
     def mixed_words(self, tokens, limit):
@@ -347,23 +430,48 @@ class QuanpinEngine:
         its first letter(s). Fetched by the initials key,
         filtered per syllable -- no transcoding anywhere."""
         initials = "".join(tok[0] for tok, _ in tokens)
-        rows = self.by_initials(initials, 300)
+        initials_keys = [initials]
+        if self.fuzzy:
+            for fid, a, b in (("l_n", "l", "n"), ("f_h", "f", "h"),
+                              ("r_l", "r", "l")):
+                if fid not in self.fuzzy:
+                    continue
+                for key in list(initials_keys):
+                    for i, letter in enumerate(key):
+                        if letter in (a, b):
+                            variant = key[:i] + \
+                                (b if letter == a else a) + key[i+1:]
+                            if variant not in initials_keys:
+                                initials_keys.append(variant)
+                initials_keys = initials_keys[:8]
+        fetch = 150 if len(initials_keys) > 1 else 300
+        rows, seen_rows = [], set()
+        for key in initials_keys:
+            for row in self.by_initials(key, fetch):
+                if (row[1], row[0]) not in seen_rows:
+                    seen_rows.add((row[1], row[0]))
+                    rows.append(row)
         out = []
         for pinyin, word, score in rows:
             syllables = pinyin.split()
             if len(syllables) != len(tokens):
                 continue
-            ok = True
+            ok, subs = True, 0
             for (tok, full), syl in zip(tokens, syllables):
                 if full:
-                    if syl != tok:
+                    if syl == tok:
+                        continue
+                    elif syl in self.fuzzy_variants(tok):
+                        subs += 1
+                    else:
                         ok = False
                         break
                 elif not syl.startswith(tok):
                     ok = False
                     break
             if ok:
-                out.append((word, score, len(syllables)))
+                out.append((word, score + OFF_FUZZY * subs,
+                            len(syllables)))
                 if len(out) >= limit:
                     break
         return out
@@ -373,7 +481,7 @@ class QuanpinEngine:
         as (word, adjusted_score, syllable_count). Lanes:
         exact syllables, jianpin initials, mixed tokens,
         single bare initial (beam only, heavily penalised)."""
-        cache_key = (span, allow_initials)
+        cache_key = (span, allow_initials, tuple(sorted(self.fuzzy)))
         if for_beam and cache_key in self.edge_cache:
             return self.edge_cache[cache_key]
         best = {}
@@ -395,11 +503,20 @@ class QuanpinEngine:
                 best[word] = (score, syllables)
 
         limit = 12 if for_beam else 60
+        fuzzy_queries = 0
         for seg in self.segmentations(span, max_syllables=3 if for_beam else 8, cap=8 if for_beam else 32):
-            for _, word, score in self.by_pinyin(" ".join(seg), limit):
-                bonus = EXACT_MULTI_BONUS if (len(seg) >= 2
-                                              and not for_beam) else 0
-                offer(word, daily(score, word) + bonus, len(seg))
+            for variant, subs in self.fuzzy_segmentations(
+                    seg, cap=4 if for_beam else 8):
+                if subs:
+                    fuzzy_queries += 1
+                    if fuzzy_queries > 64:
+                        break
+                for _, word, score in self.by_pinyin(
+                        " ".join(variant), limit):
+                    bonus = EXACT_MULTI_BONUS if (len(seg) >= 2
+                                                  and not for_beam) else 0
+                    offer(word, daily(score, word) + bonus
+                          + OFF_FUZZY * subs, len(seg))
         if allow_initials and 2 <= len(span) <= (4 if for_beam else 10):
             for pinyin, word, score in self.by_initials(span, 120):
                 if len(pinyin.split()) == len(span):
@@ -558,6 +675,7 @@ class QuanpinEngine:
 
     def tail_words(self, buf):
         out = []
+        fuzzy_queries = 0
         # Split: complete syllables + unfinished last syllable.
         for tail_len in range(1, min(5, len(buf)) + 1):
             head, tail = buf[:-tail_len], buf[-tail_len:]
@@ -565,13 +683,29 @@ class QuanpinEngine:
                 continue
             head_segs = self.segmentations(head) if head else [[]]
             for seg in head_segs[:8]:
-                prefix = " ".join(seg + [tail])
+                prefixes = [(" ".join(seg + [tail]), 0)]
+                if self.fuzzy:
+                    for variant, subs in self.fuzzy_segmentations(
+                            seg, cap=4):
+                        if subs:
+                            prefixes.append(
+                                (" ".join(variant + [tail]), subs))
+                    for tail_var in self.fuzzy_tail_variants(tail):
+                        prefixes.append(
+                            (" ".join(seg + [tail_var]), 1))
                 want = len(seg) + 1
-                for pinyin, word, score in self.by_pinyin_prefix(
-                        prefix, 200):
-                    if len(pinyin.split()) == want:
-                        out.append((word, self.freq(score, word)
-                                    + OFF_TAIL))
+                for prefix, subs in prefixes:
+                    if subs:
+                        fuzzy_queries += 1
+                        if fuzzy_queries > 32:
+                            break
+                    for pinyin, word, score in \
+                            self.by_pinyin_prefix(prefix, 200):
+                        if len(pinyin.split()) == want:
+                            out.append((word,
+                                        self.freq(score, word)
+                                        + OFF_TAIL
+                                        + OFF_FUZZY * subs))
         return out
 
     # ---- top level ----
@@ -821,6 +955,36 @@ def main():
                 print(f"{label} MISS {buf} want {want} rank {rank} "
                       f"top1 {cands[0][0] if cands else '-'}")
         print(f"{label} top1 {t1}/{len(cases)} top3 {t3}/{len(cases)}")
+    # Fuzzy pinyin: enabled options reach the fuzzy
+    # reading; disabled, it must not surface in top 10.
+    fuzzy_cases = [
+        ({"zh_z"}, "zidao", "知道"),
+        ({"zh_z", "sh_s"}, "zidao", "知道"),
+        ({"sh_s"}, "souji", "手机"),
+        ({"in_ing"}, "xin", "星"),
+        ({"in_ing"}, "xinxin", "星星"),
+        ({"an_ang"}, "nangfang", "南方"),
+        ({"l_n"}, "nantian", "蓝天"),
+        ({"f_h"}, "hujin", "附近"),
+        ({"ch_c"}, "cifan", "吃饭"),
+        ({"en_eng"}, "rengzhen", "认真"),
+        ({"r_l"}, "luguo", "如果"),
+    ]
+    fuzzy_failures = 0
+    for options, buf, want in fuzzy_cases:
+        eng = QuanpinEngine(db_path, fuzzy=options)
+        rank = _rank(eng.candidates(buf), want, len(buf))
+        ok = rank < 10
+        fuzzy_failures += 0 if ok else 1
+        print(f"{'PASS' if ok else 'FAIL'} fuzzy {sorted(options)} "
+              f"{buf} want {want} rank {rank}")
+    for buf, want in (("zidao", "知道"), ("souji", "手机")):
+        rank = _rank(engine.candidates(buf), want, len(buf))
+        ok = rank >= 10
+        fuzzy_failures += 0 if ok else 1
+        print(f"{'PASS' if ok else 'FAIL'} fuzzy-off {buf} "
+              f"{want} rank {rank} (must be >=10)")
+    failures += fuzzy_failures
     print(f"sentences top1 {top1}/{len(SENTENCES)} "
           f"top3 {top3}/{len(SENTENCES)} "
           f"gram={'on' if engine.gram.data else 'off'} "

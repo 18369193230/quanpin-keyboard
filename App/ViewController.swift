@@ -33,6 +33,7 @@ private struct HomeView: View {
     @State private var promptAlert: String?
     @State private var inputMode = Settings.inputMode
     @State private var shuangpinScheme = Settings.shuangpinScheme
+    @State private var fuzzyPinyin = Settings.fuzzyPinyin
     @State private var cloudCandidates = Settings.cloudCandidates
     @State private var localRerank = Settings.localRerank
     @State private var fallingLeaves = Settings.fallingLeaves
@@ -68,8 +69,18 @@ private struct HomeView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 28) {
                     header
-                    groupTitle("输入方式")
-                    inputModeBlocks
+                    NavigationLink {
+                        inputModePage
+                    } label: {
+                        inputModeBlock(
+                            icon: "keyboard",
+                            title: "输入方式",
+                            subtitle: inputMode == "quanpin"
+                                ? "拼音" : "双拼 · \(currentSchemeName)",
+                            selected: false,
+                            chevron: true)
+                    }
+                    .buttonStyle(.plain)
                     groupTitle("设置")
                     LazyVGrid(columns: gridColumns, spacing: 14) {
                         NavigationLink {
@@ -122,6 +133,7 @@ private struct HomeView: View {
                 Settings.refresh()
                 inputMode = Settings.inputMode
                 shuangpinScheme = Settings.shuangpinScheme
+                fuzzyPinyin = Settings.fuzzyPinyin
                 localRerank = Settings.localRerank
                 if config.associationPrompt.isEmpty {
                     config.associationPrompt =
@@ -212,34 +224,119 @@ private struct HomeView: View {
             .name ?? "自然码"
     }
 
-    /// 输入方式 as two big blocks on the home page:
-    /// 拼音 selects in place; 双拼 selects and pushes
-    /// the scheme picker.
-    private var inputModeBlocks: some View {
-        HStack(spacing: 14) {
-            Button {
-                inputMode = "quanpin"
-                Settings.inputMode = "quanpin"
-            } label: {
-                inputModeBlock(
-                    icon: "textformat.abc",
-                    title: "拼音",
-                    subtitle: "全拼 · 简拼 · 混输",
-                    selected: inputMode == "quanpin",
-                    chevron: false)
+    /// 输入方式页：拼音 / 双拼两个大方块。点拼音
+    /// 切换到全拼并进模糊音页；点双拼切换到双拼
+    /// 并进方案选择页（切换在目标页 onAppear 落盘）。
+    private var inputModePage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                HStack(spacing: 14) {
+                    NavigationLink {
+                        fuzzyPinyinPage
+                    } label: {
+                        inputModeBlock(
+                            icon: "textformat.abc",
+                            title: "拼音",
+                            subtitle: "全拼 · 简拼 · 混输",
+                            selected: inputMode == "quanpin",
+                            chevron: true)
+                    }
+                    .buttonStyle(.plain)
+                    NavigationLink {
+                        shuangpinSchemePage
+                    } label: {
+                        inputModeBlock(
+                            icon: "keyboard",
+                            title: "双拼",
+                            subtitle: currentSchemeName,
+                            selected: inputMode == "shuangpin",
+                            chevron: true)
+                    }
+                    .buttonStyle(.plain)
+                }
             }
-            .buttonStyle(.plain)
-            NavigationLink {
-                shuangpinSchemePage
-            } label: {
-                inputModeBlock(
-                    icon: "keyboard",
-                    title: "双拼",
-                    subtitle: currentSchemeName,
-                    selected: inputMode == "shuangpin",
-                    chevron: true)
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .padding(.bottom, 32)
+        }
+        .background(pageBackground.ignoresSafeArea())
+        .navigationTitle("输入方式")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            Settings.refresh()
+            inputMode = Settings.inputMode
+            shuangpinScheme = Settings.shuangpinScheme
+        }
+    }
+
+    /// 模糊音 options, data-driven like the shuangpin
+    /// schemes: id is the Settings.fuzzyPinyin key the
+    /// quanpin engine reads.
+    private struct FuzzyOption: Identifiable {
+        let id: String
+        let name: String
+        let subtitle: String
+    }
+
+    private var fuzzyOptions: [FuzzyOption] {
+        [
+            FuzzyOption(id: "zh_z", name: "zh / z",
+                        subtitle: "平翘舌：知道 zidao 也能出"),
+            FuzzyOption(id: "ch_c", name: "ch / c",
+                        subtitle: "平翘舌：吃饭 cifan 也能出"),
+            FuzzyOption(id: "sh_s", name: "sh / s",
+                        subtitle: "平翘舌：手机 souji 也能出"),
+            FuzzyOption(id: "an_ang", name: "an / ang",
+                        subtitle: "前后鼻音：南方 nangfang 也能出"),
+            FuzzyOption(id: "en_eng", name: "en / eng",
+                        subtitle: "前后鼻音：认真 rengzhen 也能出"),
+            FuzzyOption(id: "in_ing", name: "in / ing",
+                        subtitle: "前后鼻音：星星 xinxin 不分"),
+            FuzzyOption(id: "l_n", name: "l / n",
+                        subtitle: "蓝天 nantian 也能出"),
+            FuzzyOption(id: "f_h", name: "f / h",
+                        subtitle: "附近 hujin 也能出"),
+            FuzzyOption(id: "r_l", name: "r / l",
+                        subtitle: "如果 luguo 也能出"),
+        ]
+    }
+
+    private var fuzzyPinyinPage: some View {
+        Form {
+            Section {
+                ForEach(fuzzyOptions) { option in
+                    Toggle(isOn: Binding(
+                        get: { fuzzyPinyin.contains(option.id) },
+                        set: { on in
+                            if on {
+                                fuzzyPinyin.insert(option.id)
+                            } else {
+                                fuzzyPinyin.remove(option.id)
+                            }
+                            Settings.fuzzyPinyin = fuzzyPinyin
+                        })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(option.name)
+                            Text(option.subtitle)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } header: {
+                Text("模糊音")
+            } footer: {
+                Text("默认全关。开启后整词、混输和未打完的尾巴都按模糊音匹配；简拼首字母本来就不分 zh/ch/sh 与 z/c/s，不受这里影响。")
             }
-            .buttonStyle(.plain)
+        }
+        .navigationTitle("模糊音")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            // Entering the fuzzy page means 拼音.
+            inputMode = "quanpin"
+            Settings.inputMode = "quanpin"
+            Settings.refresh()
+            fuzzyPinyin = Settings.fuzzyPinyin
         }
     }
 
@@ -290,34 +387,23 @@ private struct HomeView: View {
     private var shuangpinSchemePage: some View {
         Form {
             Section {
-                ForEach(shuangpinSchemes) { scheme in
-                    Button {
-                        shuangpinScheme = scheme.id
-                        Settings.shuangpinScheme = scheme.id
+                Picker("双拼方案", selection: Binding(
+                    get: { shuangpinScheme },
+                    set: { scheme in
+                        shuangpinScheme = scheme
+                        Settings.shuangpinScheme = scheme
                         inputMode = "shuangpin"
                         Settings.inputMode = "shuangpin"
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading,
-                                   spacing: 2) {
-                                Text(scheme.name)
-                                    .foregroundStyle(.primary)
-                                Text(scheme.subtitle)
-                                    .font(.footnote)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if shuangpinScheme == scheme.id {
-                                Image(systemName: "checkmark")
-                                    .foregroundStyle(.green)
-                            }
-                        }
+                    })) {
+                    ForEach(shuangpinSchemes) { scheme in
+                        Text(scheme.name).tag(scheme.id)
                     }
                 }
+                .pickerStyle(.menu)
             } header: {
                 Text("双拼方案")
             } footer: {
-                Text("选方案即切换到双拼输入。更多方案（微软、小鹤等）后续支持。")
+                Text("当前唯一支持自然码。更多方案（微软、小鹤等）后续支持，选方案即切换到双拼输入。")
             }
         }
         .navigationTitle("双拼方案")

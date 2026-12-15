@@ -93,7 +93,7 @@ enum Settings {
     /// user_last_learned are learning-directory files now
     /// and no longer live in the suite at all.
     private static let cachedKeys = [
-        "input_mode", "shuangpin_scheme",
+        "input_mode", "shuangpin_scheme", "fuzzy_pinyin",
         "cloud_candidates", "local_rerank",
         "falling_leaves", "falling_leaves_style",
         "cat_paw", "cat_paw_style",
@@ -148,6 +148,24 @@ enum Settings {
     static var shuangpinScheme: String {
         get { cached("shuangpin_scheme") as? String ?? "natural" }
         set { write(newValue, "shuangpin_scheme") }
+    }
+
+    /// Fuzzy-pinyin （模糊音） option ids enabled for
+    /// quanpin, stored comma-joined. Default empty (all
+    /// off): exact readings only. Jianpin initials
+    /// already fold zh/ch/sh to z/c/s regardless; these
+    /// switches govern whole-word / mixed / tail lanes.
+    /// Ids: zh_z, ch_c, sh_s, an_ang, en_eng, in_ing,
+    /// l_n, f_h, r_l.
+    static var fuzzyPinyin: Set<String> {
+        get {
+            Set((cached("fuzzy_pinyin") as? String ?? "")
+                .split(separator: ",").map(String.init))
+        }
+        set {
+            write(newValue.sorted().joined(separator: ","),
+                  "fuzzy_pinyin")
+        }
     }
 
     // Default on: only an explicit off disables.
