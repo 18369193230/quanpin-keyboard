@@ -479,9 +479,10 @@ final class QuanpinEngine {
     private var learning: [String: [String: Int]] = [:]
     private var learningLoaded = false
     private var learningDirty = false
-    private var learningSaveWork: DispatchWorkItem?
-    private let learningQueue = DispatchQueue(
-        label: "quanpin.learning", qos: .utility)
+    private let learningScheduler = DebouncedPersist(
+        queue: DispatchQueue(
+            label: "quanpin.learning", qos: .utility),
+        debounce: 2.0)
 
     private init() {}
 
@@ -1485,32 +1486,16 @@ final class QuanpinEngine {
             return 0
         }
         gramProbesUsed += 1
-        func shaped(_ gram: Double) -> Int {
-            if gram <= 0 { return -Self.gramPenalty }
-            return min(
-                Int(max(0, gram - Self.gramThreshold)
-                    * Double(Self.gramWeight)),
-                Self.gramCap)
-        }
-        var best: Int?
-        let joined = last + word
-        if joined.count == 3 || joined.count == 4,
-           let gram = GramModel.shared.fragmentScore(joined) {
-            best = shaped(gram)
-        }
-        if last.count >= 2 {
-            let suffix = String(last.suffix(1)) + word
-            if suffix.count == 3 || suffix.count == 4,
-               let gram = GramModel.shared
-                   .fragmentScore(suffix), gram > 0 {
-                let bonus = shaped(gram) / 2
-                best = max(best ?? bonus, bonus)
-            }
-        }
-        // best nil = gram unavailable (not installed /
-        // not loaded): do not memoize the 0, or pairs
-        // probed before install stay 0 after it lands.
-        guard let best else { return 0 }
+        // Shared probe/shaping (GramPairShaper); nil =
+        // gram unavailable: do not memoize the 0, or
+        // pairs probed before install stay 0 after it
+        // lands.
+        guard let best = GramPairShaper(
+            threshold: Self.gramThreshold,
+            weight: Self.gramWeight, cap: Self.gramCap,
+            penalty: Self.gramPenalty, suffixHalf: true)
+            .bonus(last: last, word: word)
+        else { return 0 }
         pairMemo[key] = best
         return best
     }
@@ -2574,11 +2559,13 @@ final class QuanpinEngine {
     private func loadLearningIfNeededLocked() {
         guard !learningLoaded else { return }
         learningLoaded = true
-        guard let data = try? Data(contentsOf: learningURL()),
-              let decoded = try? JSONDecoder().decode(
-                [String: [String: Int]].self, from: data)
-        else { return }
-        learning = decoded
+        // Unified store, same file/format as before;
+        // guarded load preserves a corrupt file as
+        // .bak instead of letting the next save
+        // overwrite the user's only copy.
+        learning = LearningStore.loadGuarded(
+            [String: [String: Int]].self,
+            url: learningURL()) ?? [:]
     }
 
     /// Record a pick. Stored under the typed code and,
@@ -2602,34 +2589,11 @@ final class QuanpinEngine {
         for key in keys {
             learning[key, default: [:]][word, default: 0] += 1
         }
-        // Leaf cap as well as key cap: inner rows were
-        // unbounded, so 4000 keys could pin far more
-        // than the budget intends.
-        let leaves = learning.values.reduce(0) {
-            $0 + $1.count
-        }
-        var pruned = false
-        if leaves > 12000 {
-            pruned = true
-            for key in Array(learning.keys) {
-                learning[key] = learning[key]?
-                    .filter { $0.value >= 2 }
-                if learning[key]?.isEmpty == true {
-                    learning[key] = nil
-                }
-            }
-        }
-        if learning.count > 4000 {
-            pruned = true
-            // Prune weakest keys; learning is a boost, not
-            // a database.
-            let sorted = learning.sorted {
-                ($0.value.values.max() ?? 0)
-                    > ($1.value.values.max() ?? 0)
-            }
-            learning = Dictionary(
-                uniqueKeysWithValues: Array(sorted.prefix(3000)))
-        }
+        // Leaf cap as well as key cap, via the unified
+        // store prune both modes share.
+        let pruned = LearningStore.pruneNested(
+            &learning, leafCap: 12000, keyCap: 4000,
+            keepKeys: 3000)
         learningDirty = true
         // Targeted invalidation (shuangpin discipline):
         // only buffers with a learned key as prefix can
@@ -2671,12 +2635,7 @@ final class QuanpinEngine {
     func resetFrequency(_ word: String) {
         lock.lock()
         loadLearningIfNeededLocked()
-        for key in Array(learning.keys) {
-            learning[key]?[word] = nil
-            if learning[key]?.isEmpty == true {
-                learning[key] = nil
-            }
-        }
+        LearningStore.removeWord(word, from: &learning)
         learningDirty = true
         candidateCache.removeAll()
         scheduleLearningSaveLocked()
@@ -2684,23 +2643,11 @@ final class QuanpinEngine {
     }
 
     /// First unsaved pick: 2s debounce capped at 10s
-    /// total defer, as shuangpin persist.
-    private var learningFirstDirtyAt: Date?
-
+    /// total defer, shared DebouncedPersist mechanism.
     private func scheduleLearningSaveLocked() {
-        if learningFirstDirtyAt == nil {
-            learningFirstDirtyAt = Date()
-        }
-        let waited = Date().timeIntervalSince(
-            learningFirstDirtyAt ?? Date())
-        let delay = max(0.5, min(2.0, 10.0 - waited))
-        learningSaveWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in
+        learningScheduler.schedule { [weak self] in
             self?.flushLearning()
         }
-        learningSaveWork = work
-        learningQueue.asyncAfter(deadline: .now() + delay,
-                                 execute: work)
     }
 
     func flushLearning() {
@@ -2710,15 +2657,9 @@ final class QuanpinEngine {
             return
         }
         learningDirty = false
-        learningFirstDirtyAt = nil
         let snapshot = learning
         let url = learningURL()
         lock.unlock()
-        guard let data = try? JSONEncoder().encode(snapshot)
-        else { return }
-        try? FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(),
-            withIntermediateDirectories: true)
-        try? data.write(to: url, options: .atomic)
+        LearningStore.write(snapshot, url: url)
     }
 }

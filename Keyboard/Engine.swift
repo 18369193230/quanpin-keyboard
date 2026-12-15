@@ -705,9 +705,7 @@ final class Engine {
                     forKey: legacyKey)
             }
         }
-        if let data = try? Data(contentsOf: url),
-           let decoded = try? JSONDecoder().decode(
-               T.self, from: data) {
+        if let decoded = LearningStore.load(T.self, url: url) {
             // File is authoritative; a leftover suite copy
             // is stale double residency, drop it.
             if Settings.defaults.object(forKey: legacyKey) != nil {
@@ -719,8 +717,7 @@ final class Engine {
             forKey: legacyKey) as? T else {
             return (nil, false)
         }
-        if let data = try? JSONEncoder().encode(legacy),
-           (try? data.write(to: url, options: .atomic)) != nil {
+        if LearningStore.write(legacy, url: url) {
             clearLegacyKeys()
             return (legacy, false)
         }
@@ -755,46 +752,29 @@ final class Engine {
             "user_context_count_times.json")
         dictsURL = SharedContainer.dictsDirectory()
         loadedDictionaryState = Self.dictionaryStateSnapshot()
-        if let data = try? Data(contentsOf: userCountsURL),
-           let decoded = try? JSONDecoder().decode([String: Int].self, from: data) {
-            userCounts = decoded
-        }
-        if let data = try? Data(contentsOf: codeCountsURL),
-           let decoded = try? JSONDecoder()
-               .decode([String: [String: Int]].self, from: data) {
-            codeCounts = decoded
-        }
-        if let data = try? Data(contentsOf: codeCountTimesURL),
-           let decoded = try? JSONDecoder()
-               .decode([String: [String: Double]].self, from: data) {
-            codeCountTimes = decoded
-        }
-        if let data = try? Data(contentsOf: userPhrasesURL),
-           let decoded = try? JSONDecoder()
-               .decode([String: [String: Int]].self, from: data) {
-            userPhrases = decoded
-        }
-        if let data = try? Data(contentsOf: userPhraseTimesURL),
-           let decoded = try? JSONDecoder()
-               .decode([String: [String: Double]].self, from: data) {
-            userPhraseTimes = decoded
-        }
-        // Context learning: installs from before this table
-        // simply have no files, which decode as empty; the
-        // first context pick creates them via persist.
-        if let data = try? Data(contentsOf: contextCountsURL),
-           let decoded = try? JSONDecoder().decode(
-               [String: [String: [String: Int]]].self,
-               from: data) {
-            contextCounts = decoded
-        }
-        if let data = try? Data(
-            contentsOf: contextCountTimesURL),
-           let decoded = try? JSONDecoder().decode(
-               [String: [String: [String: Double]]].self,
-               from: data) {
-            contextCountTimes = decoded
-        }
+        userCounts = LearningStore.load(
+            [String: Int].self, url: userCountsURL) ?? [:]
+        codeCounts = LearningStore.load(
+            [String: [String: Int]].self,
+            url: codeCountsURL) ?? [:]
+        codeCountTimes = LearningStore.load(
+            [String: [String: Double]].self,
+            url: codeCountTimesURL) ?? [:]
+        userPhrases = LearningStore.load(
+            [String: [String: Int]].self,
+            url: userPhrasesURL) ?? [:]
+        userPhraseTimes = LearningStore.load(
+            [String: [String: Double]].self,
+            url: userPhraseTimesURL) ?? [:]
+        // Context learning: installs from before this
+        // table simply have no files, which decode as
+        // empty; the first context pick creates them.
+        contextCounts = LearningStore.load(
+            [String: [String: [String: Int]]].self,
+            url: contextCountsURL) ?? [:]
+        contextCountTimes = LearningStore.load(
+            [String: [String: [String: Double]]].self,
+            url: contextCountTimesURL) ?? [:]
         // Cached in memory: userBoost runs per candidate row per
         // keystroke, reading UserDefaults there was a typing lag
         // source. Both tables are JSON files now; first launch
@@ -4555,17 +4535,18 @@ final class Engine {
                                                 Self.collocationCap) / 2)
                                     }
                                 }
-                                if bonus == 0 {
-                                    if joinedCount == 3
-                                        || joinedCount == 4,
-                                       let gram = GramModel.shared
-                                           .fragmentScore(joined) {
-                                        bonus = gram > 0
-                                            ? min(Int(gram * Double(
-                                                Self.gramCollocationWeight)),
-                                                Self.collocationCap)
-                                            : -Self.gramNonCollocationPenalty
-                                    }
+                                if bonus == 0,
+                                   let gramBonus = GramPairShaper(
+                                       threshold: 0,
+                                       weight: Self
+                                           .gramCollocationWeight,
+                                       cap: Self.collocationCap,
+                                       penalty: Self
+                                           .gramNonCollocationPenalty,
+                                       suffixHalf: false)
+                                       .bonus(last: current.last,
+                                              word: row.0) {
+                                    bonus = gramBonus
                                 }
                                 trackPrevs.insert(current.last.hashValue)
                                 if let count = bigrams[current.last]?[row.0] {
@@ -5076,30 +5057,15 @@ final class Engine {
         userCounts.removeValue(forKey: word)
         // Code-keyed boost too: forgetting must forget, or the
         // word keeps its personal rank under every code.
-        for code in Array(codeCounts.keys) {
-            codeCounts[code]?.removeValue(forKey: word)
-            codeCountTimes[code]?.removeValue(forKey: word)
-            if codeCounts[code]?.isEmpty == true {
-                codeCounts.removeValue(forKey: code)
-                codeCountTimes.removeValue(forKey: code)
-            }
-        }
+        LearningStore.removeWord(word, from: &codeCounts)
+        LearningStore.removeWord(
+            word, from: &codeCountTimes)
         lastLearned.removeValue(forKey: word)
-        for code in Array(userPhrases.keys) {
-            userPhrases[code]?.removeValue(forKey: word)
-            userPhraseTimes[code]?.removeValue(forKey: word)
-            if userPhrases[code]?.isEmpty == true {
-                userPhrases.removeValue(forKey: code)
-                userPhraseTimes.removeValue(forKey: code)
-            }
-        }
+        LearningStore.removeWord(word, from: &userPhrases)
+        LearningStore.removeWord(
+            word, from: &userPhraseTimes)
         bigrams.removeValue(forKey: word)
-        for previous in Array(bigrams.keys) {
-            bigrams[previous]?.removeValue(forKey: word)
-            if bigrams[previous]?.isEmpty == true {
-                bigrams.removeValue(forKey: previous)
-            }
-        }
+        LearningStore.removeWord(word, from: &bigrams)
         // Context counts too: forgetting must forget in
         // every context, or the word keeps its rank after
         // the words it was picked after.
@@ -5132,28 +5098,16 @@ final class Engine {
         persistNowUnlocked()
     }
 
-    private var persistWork: DispatchWorkItem?
-    /// First unsaved learn time: the 3s debounce resets on
-    /// every pick, so continuous typing deferred persist
-    /// (and with it the persist-time learning-table
-    /// prune) without bound. Cap the defer at 10s.
-    private var persistFirstScheduledAt: Date?
+    /// Shared debounced persist (3s, 10s cap): learning
+    /// fires several times per commit; coalesce into
+    /// one write instead of blocking on every pick.
+    private let persistScheduler = DebouncedPersist(
+        queue: .main, debounce: 3.0)
 
-    /// Learning fires several times per commit (word + sentence parts
-    /// + bigram); writing every learning table each
-    /// time blocked the main thread. Coalesce into one write.
     private func schedulePersist() {
-        if persistFirstScheduledAt == nil {
-            persistFirstScheduledAt = Date()
+        persistScheduler.schedule { [weak self] in
+            self?.persistNow()
         }
-        let waited = Date().timeIntervalSince(
-            persistFirstScheduledAt ?? Date())
-        let delay = max(0.5, min(3.0, 10.0 - waited))
-        persistWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.persistNow() }
-        persistWork = work
-        DispatchQueue.main.asyncAfter(
-            deadline: .now() + delay, execute: work)
     }
 
     /// Serial queue for learning-table persistence: encoding and
@@ -5180,9 +5134,7 @@ final class Engine {
     /// the rest, so a persist cannot make CFPreferences
     /// re-serialize the suite.
     private func persistNowUnlocked() {
-        persistWork?.cancel()
-        persistWork = nil
-        persistFirstScheduledAt = nil
+        persistScheduler.cancel()
         // Prune before snapshot so the written tables stay bounded.
         // pruneLearningTables only runs past 4000 entries and is rare;
         // it clears the candidate cache so the next keystroke recomputes
@@ -5194,52 +5146,26 @@ final class Engine {
         // Snapshot value types (copy-on-write shared until
         // the next mutation), encode/write off the lock.
         var jobs: [(LearningTable, URL, () -> Data?)] = []
-        if dirty.contains(.userCounts) {
-            let snapshot = userCounts
-            jobs.append((.userCounts, userCountsURL,
-                         { try? JSONEncoder().encode(snapshot) }))
+        func add<T: Encodable>(
+            _ table: LearningTable, _ url: URL,
+            _ snapshot: T) {
+            if dirty.contains(table) {
+                jobs.append((table, url,
+                    { try? JSONEncoder().encode(snapshot) }))
+            }
         }
-        if dirty.contains(.codeCounts) {
-            let snapshot = codeCounts
-            jobs.append((.codeCounts, codeCountsURL,
-                         { try? JSONEncoder().encode(snapshot) }))
-        }
-        if dirty.contains(.codeCountTimes) {
-            let snapshot = codeCountTimes
-            jobs.append((.codeCountTimes, codeCountTimesURL,
-                         { try? JSONEncoder().encode(snapshot) }))
-        }
-        if dirty.contains(.lastLearned) {
-            let snapshot = lastLearned
-            jobs.append((.lastLearned, lastLearnedURL,
-                         { try? JSONEncoder().encode(snapshot) }))
-        }
-        if dirty.contains(.userPhrases) {
-            let snapshot = userPhrases
-            jobs.append((.userPhrases, userPhrasesURL,
-                         { try? JSONEncoder().encode(snapshot) }))
-        }
-        if dirty.contains(.userPhraseTimes) {
-            let snapshot = userPhraseTimes
-            jobs.append((.userPhraseTimes, userPhraseTimesURL,
-                         { try? JSONEncoder().encode(snapshot) }))
-        }
-        if dirty.contains(.bigrams) {
-            let snapshot = bigrams
-            jobs.append((.bigrams, bigramCountsURL,
-                         { try? JSONEncoder().encode(snapshot) }))
-        }
-        if dirty.contains(.contextCounts) {
-            let snapshot = contextCounts
-            jobs.append((.contextCounts, contextCountsURL,
-                         { try? JSONEncoder().encode(snapshot) }))
-        }
-        if dirty.contains(.contextCountTimes) {
-            let snapshot = contextCountTimes
-            jobs.append((.contextCountTimes,
-                         contextCountTimesURL,
-                         { try? JSONEncoder().encode(snapshot) }))
-        }
+        add(.userCounts, userCountsURL, userCounts)
+        add(.codeCounts, codeCountsURL, codeCounts)
+        add(.codeCountTimes, codeCountTimesURL,
+            codeCountTimes)
+        add(.lastLearned, lastLearnedURL, lastLearned)
+        add(.userPhrases, userPhrasesURL, userPhrases)
+        add(.userPhraseTimes, userPhraseTimesURL,
+            userPhraseTimes)
+        add(.bigrams, bigramCountsURL, bigrams)
+        add(.contextCounts, contextCountsURL, contextCounts)
+        add(.contextCountTimes, contextCountTimesURL,
+            contextCountTimes)
         Self.persistQueue.async { [weak self] in
             let persistBeforeMB = PerfLog.footprintMB()
             // One table at a time, dropping each snapshot
@@ -5256,9 +5182,9 @@ final class Engine {
                 let (table, url, encode) = pending.removeFirst()
                 var written = false
                 autoreleasepool {
-                    written = encode().flatMap {
-                        try? $0.write(to: url, options: .atomic)
-                    } != nil
+                    written = encode().map {
+                        LearningStore.write($0, url: url)
+                    } ?? false
                 }
                 if !written {
                     guard let self else { continue }
@@ -5363,20 +5289,8 @@ final class Engine {
             // even when nothing was orphaned -- an
             // allocation/encode spike 0.5-3s after a pick,
             // on the main thread under accessLock.
-            for code in Array(codeCountTimes.keys) {
-                let live = codeCounts[code] ?? [:]
-                if let row = codeCountTimes[code] {
-                    let kept = row.filter {
-                        live[$0.key] != nil
-                    }
-                    if kept.count != row.count {
-                        codeCountTimes[code] = kept
-                    }
-                }
-                if codeCountTimes[code]?.isEmpty == true {
-                    codeCountTimes.removeValue(forKey: code)
-                }
-            }
+            LearningStore.sweepOrphans(
+                &codeCountTimes, liveIn: codeCounts)
             for context in Array(contextCountTimes.keys) {
                 for code in Array(
                     (contextCountTimes[context] ?? [:]).keys) {
@@ -5404,20 +5318,8 @@ final class Engine {
                         forKey: context)
                 }
             }
-            for code in Array(userPhraseTimes.keys) {
-                let live = userPhrases[code] ?? [:]
-                if let row = userPhraseTimes[code] {
-                    let kept = row.filter {
-                        live[$0.key] != nil
-                    }
-                    if kept.count != row.count {
-                        userPhraseTimes[code] = kept
-                    }
-                }
-                if userPhraseTimes[code]?.isEmpty == true {
-                    userPhraseTimes.removeValue(forKey: code)
-                }
-            }
+            LearningStore.sweepOrphans(
+                &userPhraseTimes, liveIn: userPhrases)
         }
         if pruned {
             // Pruned words lose their boost: cached results
@@ -5752,7 +5654,7 @@ final class Engine {
         // Also flush a migration retry (dirty tables with
         // no scheduled persist, e.g. the suite->file move
         // could not write during init).
-        if persistWork != nil || !dirtyTables.isEmpty {
+        if persistScheduler.isPending || !dirtyTables.isEmpty {
             persistNowUnlocked()
         }
     }

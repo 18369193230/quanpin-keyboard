@@ -659,3 +659,40 @@ final class GramModel {
         return nil
     }
 }
+
+/// Unified gram pair-bonus shaping for both beams;
+/// fitted constants stay per-mode. Nil = gram
+/// unavailable, caller must not memoize as 0.
+struct GramPairShaper {
+    let threshold: Double
+    let weight: Int
+    let cap: Int
+    let penalty: Int
+    let suffixHalf: Bool
+
+    func bonus(last: String, word: String) -> Int? {
+        func shaped(_ gram: Double) -> Int {
+            if gram <= 0 { return -penalty }
+            return min(
+                Int(max(0, gram - threshold)
+                    * Double(weight)), cap)
+        }
+        var best: Int?
+        let joined = last + word
+        if joined.count == 3 || joined.count == 4,
+           let gram = GramModel.shared
+               .fragmentScore(joined) {
+            best = shaped(gram)
+        }
+        if suffixHalf, last.count >= 2 {
+            let suffix = String(last.suffix(1)) + word
+            if suffix.count == 3 || suffix.count == 4,
+               let gram = GramModel.shared
+                   .fragmentScore(suffix), gram > 0 {
+                let bonus = shaped(gram) / 2
+                best = max(best ?? bonus, bonus)
+            }
+        }
+        return best
+    }
+}
