@@ -637,3 +637,37 @@ working set not polluted). Segmentable probe byPinyin
 limit 12 -> 4 (only best row + top-3 offers used;
 typo-vowel audit identical fit+test). Device log decides
 the ms; not claimed until measured.
+
+## 2026-12-16 addon names demoted (user decision)
+
+User overruled the keep-exact-first tradeoff above:
+addon names need not rank that high, common words
+first. The neutral-gap feature flips sign: multi-char
+prefix words now sit a fitted lead over the neutral
+exact reading (capNeutralLead / QP_CAP_NEUTRAL_LEAD,
+was capNeutralGap 30 under). Swept as negative gap
+10..400 on addon-vs-common / addon-exact fit+test
+(merged dictionary reconstructed locally: unified +
+people addon dual-keyed by char-reading reverse
+lookup; signal scores reproduce zhuyong 3800/3740
+exactly, class n=240/241 vs 239/241 previously --
+other addon packs absent, numbers not directly
+comparable to the batch above).
+
+Lead 45 chosen: common top1 reaches its plateau
+(fit 3 -> 39, test 2 -> 29; top3 81 -> 84 / 66 ->
+69, top5 112 -> 115 / 101 -> 102) while addon
+reachability barely moves (top5 fit 141 -> 137,
+test 150 -> 149; top16 174 -> 172 / 176 -> 176).
+Addon top1 collapses by design (129 -> 14 fit):
+typing a name in full now ranks the common-word
+guess first, name second-ish, still top5. Lead 60+
+buys no more common top1 and erodes addon top5
+(133/145 at 60, 97/96 at 120). Signal: zhuyong
+common guess 3815 first, name 3800 second; zhuyon
+2725 vs 2700. All pre-existing audit classes
+identical fit+test; eval_quanpin guards identical
+(3 pre-existing FAILs); shuangpin eval_rank
+175/238 top1, 219/238 top5 = baseline (change is
+QuanpinEngine-only, Engine untouched, so shuangpin
+name behaviour cannot move).

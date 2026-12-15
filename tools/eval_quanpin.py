@@ -139,10 +139,14 @@ PREFIX_SOFT_CAP_DIV = _param("QP_PREFIX_SOFT_CAP_DIV", 4)
 # high-frequency prefix/mixed guesses under any addon
 # name (zhuyong: common-word guess capped below the
 # name's neutral score). 1 = neutral-floor candidates
-# do not anchor the cap.
+# do not anchor the cap. CAP_NEUTRAL_LEAD: prefix
+# words sit this far over the neutral exact reading
+# (user 2026-12-16: names need not rank that high;
+# swept 10..400 as negative gap, 45 = common top1
+# plateau with addon top5 near-intact).
 CAP_ANCHOR_EVIDENCE = _param("QP_CAP_ANCHOR_EVIDENCE", 1)
 CAP_ANCHOR_FLOOR = _param("QP_CAP_ANCHOR_FLOOR", 3000)
-CAP_NEUTRAL_GAP = _param("QP_CAP_NEUTRAL_GAP", 30)
+CAP_NEUTRAL_LEAD = _param("QP_CAP_NEUTRAL_LEAD", 45)
 NEUTRAL_FREQ = _param("QP_NEUTRAL_FREQ", 3500)
 FULL_CREDIBLE_FLOOR = _param("QP_FULL_FLOOR", 1000)
 BEAM_MIN_JIANPIN = _param("QP_BEAM_MIN_JIANPIN", 2)
@@ -1480,13 +1484,13 @@ class QuanpinEngine:
         segmentable = self.is_segmentable(buf)
         neutral_full = [v[0] for (_, c), v in best.items()
                         if c == n and v[2]]
-        # Neutral-anchor prefix words: exact reading
-        # stays first (typed in full), but the gap
-        # under it is fitted small -- the neutral floor
-        # is uncertainty, not frequency evidence that
-        # the name outranks a common word by the full
-        # cap margin. Spread preserved compressed
-        # from the top prefix-word score.
+        # Neutral-anchor prefix words sit a fitted
+        # lead over the neutral exact reading: user
+        # decision 2026-12-16, addon names need not
+        # rank that high, common words first; the
+        # neutral floor is uncertainty, not frequency
+        # evidence. Spread preserved compressed from
+        # the top prefix-word score.
         neutral_anchor = bool(neutral_full) and \
             (not ev_full
              or max(neutral_full) > max(ev_full))
@@ -1500,7 +1504,7 @@ class QuanpinEngine:
                 top = max(v[0] for _t, _c, v in words)
                 for text, consumed, (score, source, low) \
                         in words:
-                    capped = anchor - CAP_NEUTRAL_GAP \
+                    capped = anchor + CAP_NEUTRAL_LEAD \
                         - (top - score) // 4 \
                         - (n - consumed) * 10
                     if score > capped:

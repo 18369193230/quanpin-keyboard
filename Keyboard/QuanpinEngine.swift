@@ -343,13 +343,16 @@ final class QuanpinEngine {
     /// words cap only under a credible evidence anchor
     /// (>= capAnchorFloor), and when the neutral-floor
     /// candidate is the best full reading they sit a
-    /// fitted small gap under it instead (exact typed
-    /// reading stays first, context rerank can close a
-    /// 30-point gap; forcing the guess first cost
-    /// addon-exact top5 -36/239 for +7 common top1 on
-    /// the audit fit half -- tools/FITTING.md).
+    /// fitted lead over it instead: user decision
+    /// 2026-12-16, addon names need not rank that high,
+    /// common words first. Lead 45 swept on the
+    /// addon-vs-common / addon-exact audit halves:
+    /// common top1 fit 3 -> 39, test 2 -> 29; addon
+    /// top5 fit 141 -> 137, test 150 -> 149, top16
+    /// near-unchanged (name stays reachable) --
+    /// tools/FITTING.md.
     private static let capAnchorFloor = 3000
-    private static let capNeutralGap = 30
+    private static let capNeutralLead = 45
 
     // MARK: - State
 
@@ -2534,7 +2537,8 @@ final class QuanpinEngine {
         // never outrank the best full-coverage score;
         // multi-char prefix words cap only under a
         // credible evidence anchor, and sit a small
-        // fitted gap under a neutral-floor best reading.
+        // fitted lead over a neutral-floor best reading
+        // (common word first, addon name reachable).
         let allFull = best.compactMap { key, value -> Int? in
             key.consumed == n ? value.0 : nil
         }
@@ -2558,7 +2562,7 @@ final class QuanpinEngine {
             }
             if let top = words.values.map { $0.0 }.max() {
                 for (key, value) in words {
-                    let capped = anchor - Self.capNeutralGap
+                    let capped = anchor + Self.capNeutralLead
                         - (top - value.0) / 4
                         - (n - key.consumed) * 10
                     if value.0 > capped {
