@@ -1252,6 +1252,12 @@ private var rerankWork: DispatchWorkItem?
         isOnScreen = false
         tearDownViewTree()
         malloc_zone_pressure_relief(nil, 0)
+        // Recorded so a footprint spike at the next
+        // controller's viewDidLoad can be attributed
+        // (disappear teardown vs allocation between
+        // controllers); without it the ring jumped
+        // appear -> next load with no boundary.
+        PerfLog.recordLifecycle("viewWillDisappear")
     }
 
     /// Same work the clipboard timer tick did before.
