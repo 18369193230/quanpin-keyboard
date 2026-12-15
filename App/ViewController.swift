@@ -97,6 +97,14 @@ private struct HomeView: View {
                                  subtitle: modelSettingsSubtitle)
                         }
                         NavigationLink {
+                            promptsPage
+                        } label: {
+                            card(icon: "text.bubble",
+                                 title: "云端大模型提示词",
+                                 subtitle: promptsCustomized
+                                     ? "已自定义" : "默认")
+                        }
+                        NavigationLink {
                             dictionarySettingsPage
                         } label: {
                             card(icon: "books.vertical",
@@ -498,20 +506,6 @@ private struct HomeView: View {
                 Text("云端大模型")
             } footer: {
                 Text("上屏一个词后，键盘会把光标前最近一小段文字发给云端模型，候选栏出它预测的下个词。只发当前上下文，不发剪贴板。配置保存在本机，键盘通过 App Group 读取。")
-            }
-            Section {
-                NavigationLink {
-                    promptsPage
-                } label: {
-                    HStack {
-                        Label("云端大模型提示词",
-                              systemImage: "text.bubble")
-                        Spacer()
-                        Text(promptsCustomized
-                             ? "已自定义" : "默认")
-                            .foregroundStyle(.secondary)
-                    }
-                }
             }
         }
         .navigationTitle("云端大模型")
