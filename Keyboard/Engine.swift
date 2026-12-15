@@ -2649,6 +2649,24 @@ final class Engine {
         lastBeam = nil
     }
 
+    /// Drop per-sentence beam scratch (lastBeam dp+arena,
+    /// up to 12000 arena nodes, and the pair-memo bucket
+    /// table) at an arena sweep when no composition is in
+    /// flight. These are reuse caches, not ranking state:
+    /// the next sentence's beam never reuses the previous
+    /// sentence's dp, so retaining them across sentences
+    /// only pins arena pages (allocated 100 vs inUse 30,
+    /// frag 70 in the 1.0.5 log; sweep relief cannot
+    /// return pages a live arena array sits in). Caller
+    /// gates on empty buffer so a mid-sentence pause does
+    /// not lose incremental beam reuse.
+    func releaseTransientScratch() {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        lastBeam = nil
+        pairMemoScratch = [:]
+    }
+
     /// Cache occupancy for PerfLog: entries/estimated KB
     /// per cache, so the next memory log shows which cache
     /// actually fills instead of guessing.
@@ -3087,6 +3105,7 @@ final class Engine {
             // Still valid unless a consulted word's age bracket
             // (7d / 30d recency factor) has rolled over since.
             if now < cached.expiry {
+                PerfLog.recordCounter("spCandHit")
                 if trackDepth > 0 {
                     trackWords.formUnion(cached.words)
                     trackPrevs.formUnion(cached.prevs)
@@ -3097,6 +3116,7 @@ final class Engine {
             }
             candidateCache[cacheKey] = nil
         }
+        PerfLog.recordCounter("spCandMiss")
         boostNow = now
         let outerWords = trackWords
         let outerPrevs = trackPrevs

@@ -259,3 +259,90 @@ jianpin 简拼 first; cshy 从事行业 first, X还有
 family thinned; grn unchanged offline (device
 beam row came from merged-dict initials hit +
 intercept; diversity applies there too).
+
+## 2026-12-15 evening batch (mkm/mao/shiwo/fianxin/shuozhe)
+
+Foundation audit, not case patches. Five wrong
+assumptions, each verified against device arithmetic
+or the new audit sets (tools/eval_audit.py: short
+jianpin 560 = dict 2/3-syllable initials + corpus 4/5
+segments; mixed 480; exact-vs-prefix 240 + learned-
+char simulation; typo 600 one-edit common words,
+first/mid/last substitution + delete + transpose;
+all fit/test split, device cases signal-only):
+
+1. Learning boost was added AFTER the prefix cap.
+   Boost is keyed by the consumed prefix code, so a
+   habitually picked single char broke the cap
+   invariant and outranked the whole word (mao: capped
+   吗 5329 + 750 = device e=6079 over 毛 5671; shiwo:
+   是 over 是我）. Boost now enters before the cap;
+   prefix stays below best boosted full coverage.
+2. Typo admission used syllable count
+   (syllables*2 >= letters): every long-syllable word
+   was rejected （点心 2 syl/7 letters) and only the
+   tail-guess path admitted it at -800 extra.
+   Admission is now typed evidence: letters matched
+   as full syllables >= half the variant （点心 7/7,
+   管道工 4/6 mixed, initials garbage 成熟性 0/9).
+3. Typo trigger required a dead end: beam garbage
+   above the 1000 floor （用典型 1201 on yongfianxin)
+   blocked correction for an illegal syllable
+   segment (fian). Rule now: near-segmentable +
+   non-segmentable + no exact-lane full word =>
+   correction runs (mixed xgei has an exact-lane
+   word, jianpin is low-coverage; both excluded).
+   Variants are prioritised segmentable-first (the
+   8 beam calls were spent left-to-right before the
+   f->d variant), and typo beam compositions pay
+   200 not 1200 (normalised scale ~1300 vs raw
+   dictionary ~5500; sweep 400/200: typo audit
+   unchanged, yongfianxin 用点心 rank 11 -> 1).
+4. Mixed lane had no intent prior: on a segmentable
+   span the bare-initial reading rode the 80%
+   composition blend over the exact word (shuozhe:
+   s+huo+zhe 生活着 vs shuo+zhe 说着）. Penalty 600
+   per initial token on segmentable spans (sweep
+   0/300/600/900: exact top1 87->88/90/91 fit,
+   mixed top16 199->198, short unchanged at 600).
+5. Beam intercept was flat 3000 for jianpin with an
+   exact initials word, 1500+130n for long strings,
+   and 0 for 4-5 letter initials strings without an
+   exact word. Unified 2600+100n for jianpin /
+   low-coverage buffers at any length (beam from
+   n=3 low-coverage). Sweep: 2100+200 scored higher
+   on the short-jianpin audit (dict3 top3 54 vs 45
+   fit) but broke the yhl/czg composition guards
+   （也好了 rank 4->9, 存在感 4->6); 2600+100 keeps
+   n=3 near the fitted 3000 (2900), lifts 4-5
+   letter strings from 0, and keeps long-string
+   partial segment candidates in the head
+   (34/140 fit vs 10/140 at 2250+250). mkm exact 木卡姆 stays rank 7 (beam row
+   still flattened above it; in rerank head, not
+   solved -- intercept level trades dict-word intent
+   against composition intent and gram-extra sweeps
+   50+ cost sentences/short audit).
+
+Audit results (fit/test top1/top3/top5/top16):
+short-jianpin 36/54/67/102 -> 39/63/75/104 fit,
+26/55/75/97 -> 28/63/81/100 test;
+mixed 44/84/114/199 -> 44/84/114/198 fit,
+59/114/136/210 -> 59/113/135/210 test (guess
+penalty cost, reported); exact-vs-prefix top1
+87->90 fit, 104->105 test, learned-char simulation
+now identical to unlearned (was the mao mechanism);
+typo 78/82/84/99 -> 107/122/128/146 fit,
+105/108/110/117 -> 133/150/159/165 test.
+dict2 stratum is collision-bound: target median
+frequency rank 48 among initials collisions, oracle
+top16 29/160 vs engine 31/160 -- not an engine
+defect. corpus4/5 and long-jianpin remain
+generation-bound (target often outside beam edges;
+SINGLE_KEEP 8/10 and EDGE_KEEP 16 swept, no gain).
+Lane 20/20, sentences 25/30, initials 20/26,
+mixed19 7/12, exact 10/10, long-jianpin fit
+2/2/3/4 test 2/2/3/3: unchanged. Signals: fianxin
+点心 rank1, yongfianxin 用点心 rank1, shuozhe 说着
+first, mao/shiwo learned-char whole word first,
+maomao 毛毛 over 猫猫 is dictionary frequency
+(4730 vs 4548), not a scale bug.

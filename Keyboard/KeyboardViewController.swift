@@ -206,10 +206,20 @@ final class KeyboardViewController: UIInputViewController {
     /// both modes (they score hanzi/context, not codes);
     /// only cloud-dictionary candidates stay
     /// shuangpin-only (endpoint is shuangpin-keyed).
+    /// Mode is a parameter, not re-read from Settings
+    /// inside the async search: the buffer snapshot and
+    /// the mode that interprets it must be captured
+    /// together on the main thread. Re-reading isQuanpin
+    /// on candidateQueue meant a mode switch landing
+    /// between keystroke and search ran the other engine
+    /// over this buffer (and filled its caches) -- one
+    /// of the ways qp caches showed data in a session
+    /// the user experienced as shuangpin.
     private func engineCandidates(
-        for buffer: String, previousWord: String
+        for buffer: String, previousWord: String,
+        quanpin: Bool? = nil
     ) -> [Candidate] {
-        isQuanpin
+        (quanpin ?? isQuanpin)
             ? QuanpinEngine.shared.candidates(
                 for: buffer, previousWord: previousWord)
             : Engine.shared.candidates(
@@ -217,9 +227,10 @@ final class KeyboardViewController: UIInputViewController {
     }
 
     private func engineFullCandidates(
-        for buffer: String, previousWord: String
+        for buffer: String, previousWord: String,
+        quanpin: Bool? = nil
     ) -> [Candidate] {
-        isQuanpin
+        (quanpin ?? isQuanpin)
             ? QuanpinEngine.shared.fullCandidates(
                 for: buffer, previousWord: previousWord)
             : Engine.shared.fullCandidates(
@@ -375,6 +386,26 @@ private var rerankWork: DispatchWorkItem?
     /// 140ms is that order of magnitude.
     private static let stripDeferWindow: TimeInterval = 0.06
     private var lastKeyAt = Date.distantPast
+    /// Host-context fingerprint (before + after) captured
+    /// when a composition starts and after each partial
+    /// pick. The buffer is internal state with no marked
+    /// text in the host, so nothing tied it to the field
+    /// it was composed in: dismiss the keyboard (or tap
+    /// another field/app) with shiwo composing, and the
+    /// same controller resurfaced the composition over
+    /// the new field's text (device: host "mkmk", preview
+    /// "shi wo"). A fingerprint mismatch on appear /
+    /// textDidChange drops the composition instead of
+    /// committing it into the wrong field. Nil =
+    /// unknown (host hides context): never drop on a
+    /// guess. Same field, same cursor: fingerprint
+    /// matches and the composition restores as before.
+    private var composingHostContext: String?
+    /// Our own insertText during a pick fires
+    /// textDidChange with the new context before the
+    /// fingerprint is recaptured; suppress the check
+    /// across our own mutations.
+    private var suppressHostContextCheck = false
     private var stripRefreshTimer: Timer?
     private var idleReliefWork: DispatchWorkItem?
     private var lastIdleRelief = Date.distantPast
@@ -737,6 +768,11 @@ private var rerankWork: DispatchWorkItem?
         cloudTitleCache.removeAll()
         llmCache.removeAll()
         llmSentenceCache.removeAll()
+        // modelAssocCache was the one per-controller
+        // cache teardown missed (trimMemory cleared it,
+        // teardown did not): retained idle controllers
+        // each kept up to 61 phrase lists resident.
+        modelAssocCache.removeAll()
         calcCacheKey = nil
         calcCacheValue = []
         llmConfigCache = nil
@@ -893,6 +929,9 @@ private var rerankWork: DispatchWorkItem?
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         isOnScreen = true
+        // Composition retained across hide restores only
+        // into the same field/cursor it was composed in.
+        validateComposingHostContext()
         // App-switch stacking: the system retains one
         // controller per host session, and the previous
         // host's viewWillDisappear may not have run (or
@@ -942,9 +981,24 @@ private var rerankWork: DispatchWorkItem?
            !buffer.isEmpty {
             scheduleCandidateRefresh()
         }
-        if QuanpinEngine.shared.reloadIfDictionaryChanged(),
-           isQuanpin, !buffer.isEmpty {
-            scheduleCandidateRefresh()
+        // Mode isolation: in shuangpin mode the quanpin
+        // engine must hold nothing -- no caches, no
+        // second SQLite handle on the unified dictionary
+        // (this reload used to open it on every appear
+        // regardless of mode, and a quanpin session
+        // earlier in the process left qp caches resident
+        // through shuangpin use; hide only trimHalf).
+        // Switching back to quanpin reloads on that
+        // appear. Engine stays resident in both modes:
+        // association/bigram/frequency are shared.
+        if isQuanpin {
+            if QuanpinEngine.shared
+                .reloadIfDictionaryChanged(),
+               !buffer.isEmpty {
+                scheduleCandidateRefresh()
+            }
+        } else {
+            QuanpinEngine.shared.releaseIfResident()
         }
         letterKeyButtons = letterKeyButtons.filter {
             $0.superview != nil
@@ -1196,10 +1250,65 @@ private var rerankWork: DispatchWorkItem?
         }
     }
 
+    private func hostContextFingerprint() -> String? {
+        guard let before = textDocumentProxy
+                .documentContextBeforeInput,
+              let after = textDocumentProxy
+                .documentContextAfterInput
+        else { return nil }
+        return before + "\u{1}" + after
+    }
+
+    private func captureComposingHostContext() {
+        composingHostContext = hostContextFingerprint()
+    }
+
+    /// Drop a composition whose host field/cursor is no
+    /// longer the one it was composed in. Never commits:
+    /// inserting the pick into a different field is the
+    /// failure this prevents.
+    private func validateComposingHostContext() {
+        guard !buffer.isEmpty,
+              let expected = composingHostContext,
+              let now = hostContextFingerprint(),
+              now != expected
+        else { return }
+        buffer = ""
+        resetComposingPicks()
+        candidates = []
+        candidatesBuffer = nil
+        candidateExpanded = false
+        expandFilterConsumed = 0
+        composingHostContext = nil
+        assocSuggestions = []
+        llmMarkedWords = []
+        modelMarkedWords = []
+        assocLearnedCount = 0
+        lastCommittedWord = ""
+        if viewTreeBuilt {
+            updateComposingPreview()
+            refreshTopBar()
+        }
+    }
+
     override func textDidChange(_ textInput: UITextInput?) {
         super.textDidChange(textInput)
         // Cursor may have moved; the cached context is stale.
         cachedContextBefore = nil
+        if !suppressHostContextCheck {
+            validateComposingHostContext()
+        }
+        // Every host text change is typing activity for
+        // idle-relief purposes and arms the sweep: relief
+        // used to arm only from the Chinese candidate
+        // path, panel switches and picks, so an English/
+        // digits/punctuation session (or a session ending
+        // in host deletes) never swept and the arena sat
+        // at its peak. Arm-once + lastKeyAt gate inside
+        // scheduleIdleArenaRelief keeps this off the
+        // typing path (one nil check per change).
+        lastKeyAt = Date()
+        scheduleIdleArenaRelief()
         // Message sent / field cleared: the association bar
         // belongs to the text that was there. Without this
         // it kept showing continuations of a sent sentence
@@ -1689,6 +1798,7 @@ private var rerankWork: DispatchWorkItem?
         let previousWord = lastCommittedWord
         let quanpin = isQuanpin
         candidateQueue.async { [weak self] in
+            let fullT0 = CFAbsoluteTimeGetCurrent()
             let full = quanpin
                 ? QuanpinEngine.shared.fullCandidates(
                     for: filterBuffer,
@@ -1696,6 +1806,8 @@ private var rerankWork: DispatchWorkItem?
                 : Engine.shared.fullCandidates(
                     for: filterBuffer,
                     previousWord: previousWord)
+            PerfLog.recordStage(
+                quanpin ? "full-qp" : "full-sp", fullT0)
             DispatchQueue.main.async {
                 guard let self else { return }
                 if self.expandFullInFlightKey == key {
@@ -1966,9 +2078,27 @@ private var rerankWork: DispatchWorkItem?
         // Left sidebar: 全部 + one entry per syllable; tapping a syllable
         // filters to candidates covering up to that syllable.
         expandSidebar.subviews.forEach { $0.removeFromSuperview() }
-        let boundaries = isQuanpin
-            ? QuanpinEngine.shared.segmentBoundaries(for: buffer)
-            : []
+        // Jianpin buffers do not segment, so
+        // segmentBoundaries is empty and the sidebar
+        // showed a bare 全部 with blank space below
+        // (shuangpin always labels its pairs). Label
+        // per typed letter through the same rendering
+        // and filter mechanism: tapping y/yh/yhl filters
+        // to that prefix's candidates, exactly like a
+        // syllable entry filters to its prefix.
+        let boundaries: [(title: String, consumed: Int)]
+        if isQuanpin {
+            let segmented = QuanpinEngine.shared
+                .segmentBoundaries(for: buffer)
+            boundaries = segmented.isEmpty
+                ? buffer.enumerated().map {
+                    (title: String($0.element),
+                     consumed: $0.offset + 1)
+                }
+                : segmented
+        } else {
+            boundaries = []
+        }
         let syllables = isQuanpin
             ? boundaries.map(\.title)
             : pairs.map { PinyinDisplay.fullPinyin(for: $0) }
@@ -2080,7 +2210,12 @@ private var rerankWork: DispatchWorkItem?
             currentRow = nil
             usedWidth = 0
         }
-        // Build the grid in chunks of 60 cells: a full
+        // Build the grid in chunks of 30 cells (60 made
+        // the synchronous first chunk the strip max,
+        // 27.70ms in the 1.0.5 log, strip max ==
+        // strip-expand max; ~25 cells are visible, the
+        // rest of the 120 budget lands over the next
+        // runloops): a full
         // rebuild (yi: 135+ cells, style + constraints +
         // stack arrange each) in one main-thread pass was
         // the strip-expand 22.8ms single spike on device
@@ -2115,7 +2250,7 @@ private var rerankWork: DispatchWorkItem?
         var buildExpandChunk: (() -> Void)!
         buildExpandChunk = { [weak self] in
         guard let self else { return }
-        let chunkEnd = min(shown.count, shownIndex + 60)
+        let chunkEnd = min(shown.count, shownIndex + 30)
         while shownIndex < chunkEnd {
             let (offset, candidate) = shown[shownIndex]
             shownIndex += 1
@@ -2386,9 +2521,16 @@ private var rerankWork: DispatchWorkItem?
             candidateExpanded = false
             if !previewLabel.isHidden { previewLabel.isHidden = true }
         }
+        // Only expanded refreshes are strip-expand
+        // samples: recording every top-bar refresh
+        // diluted the stage with ~0ms closed samples
+        // and hid how often the grid actually rebuilds.
         let expandT0 = CFAbsoluteTimeGetCurrent()
+        let wasExpanded = candidateExpanded
         refreshExpandOverlay()
-        PerfLog.recordStage("strip-expand", expandT0)
+        if wasExpanded {
+            PerfLog.recordStage("strip-expand", expandT0)
+        }
         // Expanded grid covers the strip; don't rebuild hidden buttons.
         if candidateExpanded, !buffer.isEmpty, !candidates.isEmpty { return }
         let composing = !buffer.isEmpty || !calcCandidates.isEmpty
@@ -3127,9 +3269,21 @@ private var rerankWork: DispatchWorkItem?
             PerfLog.recordStageDelta(
                 "panelBuild", beforeMB: panelBeforeMB)
             if let closingPanel {
-                PerfLog.recordPanelClose(
-                    from: closingPanel,
-                    beforeMB: closingMemBefore)
+                let afterMB = PerfLog.footprintMB()
+                // Settled sample: CA surface release for
+                // the closed panel and letters' surface
+                // re-attach both land after the next
+                // runloop; only the +0.6s value can tell
+                // a close leak from surface churn.
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + 0.6
+                ) {
+                    PerfLog.recordPanelClose(
+                        from: closingPanel,
+                        beforeMB: closingMemBefore,
+                        afterMB: afterMB,
+                        delayedMB: PerfLog.footprintMB())
+                }
             }
         }
     }
@@ -3306,6 +3460,7 @@ private var rerankWork: DispatchWorkItem?
                     pickText: self.composingPickText,
                     pickCount: self.composingPickCount))
                 self.buffer = ""
+                self.composingHostContext = nil
                 self.resetComposingPicks()
                 self.refreshCandidates()
                 return cleared
@@ -4618,7 +4773,10 @@ private var rerankWork: DispatchWorkItem?
         if chineseMode && !shiftOn && !capsLock {
             // A fresh composition must not inherit picks from an
             // abandoned one (partial pick, then the rest deleted).
-            if buffer.isEmpty { resetComposingPicks() }
+            if buffer.isEmpty {
+                resetComposingPicks()
+                captureComposingHostContext()
+            }
             if buffer.count < 36 {
                 buffer += letter.lowercased()
                 lastKeyAt = Date()
@@ -4641,6 +4799,8 @@ private var rerankWork: DispatchWorkItem?
                 ? letter : letter.lowercased()
             let spaced = autoSpaced(text)
             lastLetterAutoSpaced = spaced != text
+            lastKeyAt = Date()
+            scheduleIdleArenaRelief()
             textDocumentProxy.insertText(spaced)
             if shiftOn && !capsLock {
                 shiftOn = false
@@ -4918,6 +5078,7 @@ private var rerankWork: DispatchWorkItem?
     /// Main-thread, throttled by callers to once/8s.
     private func performArenaRelief() {
         lastIdleRelief = Date()
+        PerfLog.arenaReliefCount += 1
         // Expand pool is reuse, not residence: at sweep
         // time keep only a strip-sized warm set (device
         // candBtn 108 in the mem 55.3 log, pool quota 96
@@ -4930,6 +5091,14 @@ private var rerankWork: DispatchWorkItem?
             }
             expandFullCache = []
             expandFullCacheKey = ""
+        }
+        // Between sentences the beam dp/arena scratch is
+        // dead weight pinning arena pages; mid-sentence
+        // it is the incremental-reuse state, so only
+        // release with an empty buffer (commit sweep
+        // always qualifies, idle sweep usually does).
+        if buffer.isEmpty {
+            Engine.shared.releaseTransientScratch()
         }
         malloc_zone_pressure_relief(nil, 0)
     }
@@ -4979,6 +5148,7 @@ private var rerankWork: DispatchWorkItem?
         // not read controller state from there. Context
         // learning keys on this word (Engine.candidates).
         let previousWord = lastCommittedWord
+        let quanpinSnapshot = isQuanpin
         let expandedSnapshot = candidateExpanded
         let filterSnapshot = expandFilterConsumed
         candidateRefreshScheduled = true
@@ -4996,11 +5166,17 @@ private var rerankWork: DispatchWorkItem?
             // result lands would label an old-dictionary result
             // as current if a swap happened in between, and the
             // flush guard would then skip recomputing.
-            let dictGeneration = self.engineGeneration
+            let dictGeneration = quanpinSnapshot
+                ? 1_000_000
+                    + QuanpinEngine.shared.generation
+                : Engine.shared.dictionaryGeneration
             let perfT0 = CFAbsoluteTimeGetCurrent()
             let result = self.engineCandidates(
-                for: snapshot, previousWord: previousWord)
-            PerfLog.recordCompute(perfT0, bufferCount: snapshot.count)
+                for: snapshot, previousWord: previousWord,
+                quanpin: quanpinSnapshot)
+            PerfLog.recordCompute(
+                perfT0, bufferCount: snapshot.count,
+                quanpin: quanpinSnapshot)
             // Grid open: prepare the full set here, on the
             // candidate queue, so the main-thread grid
             // rebuild never computes it (or waits on the
@@ -5013,10 +5189,15 @@ private var rerankWork: DispatchWorkItem?
                     : String(snapshot.prefix(filterSnapshot))
                 preparedFullKey = filterBuffer + "\u{1}"
                     + previousWord + "\u{1}"
-                    + String(self.engineGeneration)
+                    + String(dictGeneration)
+                let fullT0 = CFAbsoluteTimeGetCurrent()
                 preparedFull = self.engineFullCandidates(
                     for: filterBuffer,
-                    previousWord: previousWord)
+                    previousWord: previousWord,
+                    quanpin: quanpinSnapshot)
+                PerfLog.recordStage(
+                    quanpinSnapshot ? "full-qp" : "full-sp",
+                    fullT0)
             }
             DispatchQueue.main.async {
                 self.candidateStateLock.lock()
@@ -6135,18 +6316,24 @@ private var rerankWork: DispatchWorkItem?
 
     /// Commit the buffer as typed letters.
     private func insertRawLetters() {
+        suppressHostContextCheck = true
         textDocumentProxy.insertText(autoSpaced(buffer))
+        suppressHostContextCheck = false
         buffer = ""
+        composingHostContext = nil
         resetComposingPicks()
         refreshCandidates()
         refreshTopBar()
     }
 
     private func insertRawBuffer() {
+        suppressHostContextCheck = true
         textDocumentProxy.insertText(autoSpaced(
             isQuanpin ? buffer
                       : PinyinDisplay.fullPinyin(for: buffer)))
+        suppressHostContextCheck = false
         buffer = ""
+        composingHostContext = nil
         resetComposingPicks()
         refreshCandidates()
     }
@@ -6159,7 +6346,9 @@ private var rerankWork: DispatchWorkItem?
 
     private func selectCandidate(_ candidate: Candidate) {
         let inserted = autoSpaced(Self.spacedBoundaries(candidate.text))
+        suppressHostContextCheck = true
         textDocumentProxy.insertText(inserted)
+        suppressHostContextCheck = false
         contextHint = lastAutoSpaceContext.map {
             Self.keepContext($0 + inserted)
         }
@@ -6195,6 +6384,14 @@ private var rerankWork: DispatchWorkItem?
         composingPickText += candidate.text
         composingPickCount += 1
         buffer = String(buffer.dropFirst(candidate.consumed))
+        // Partial pick: the composition continues in the
+        // same field at the new cursor; recapture. Full
+        // pick: composition over, fingerprint dies.
+        if buffer.isEmpty {
+            composingHostContext = nil
+        } else {
+            captureComposingHostContext()
+        }
         if !buffer.isEmpty {
             expandResetPending = true
             // Partial pick: compute the remaining buffer's
@@ -6712,7 +6909,25 @@ private var rerankWork: DispatchWorkItem?
         if clearCalc { calcBuffer = "" }
         while !buffer.isEmpty {
             if let first = candidates.first {
+                let before = buffer.count
                 selectCandidate(first)
+                if !buffer.isEmpty {
+                    if buffer.count >= before {
+                        // A candidate that consumed nothing
+                        // must not loop forever re-picking
+                        // itself; commit the rest raw.
+                        insertRawBuffer()
+                        break
+                    }
+                    // Partial pick: candidates still holds
+                    // the pre-pick list (the async refresh
+                    // has not landed), so looping on
+                    // candidates.first re-picked the same
+                    // word for the remaining buffer.
+                    // Recompute synchronously for the
+                    // remainder before the next pick.
+                    flushCandidateRefresh()
+                }
             } else {
                 insertRawBuffer()
             }
@@ -6720,6 +6935,8 @@ private var rerankWork: DispatchWorkItem?
     }
 
     private func deleteStep() -> String? {
+        lastKeyAt = Date()
+        scheduleIdleArenaRelief()
         // Restore stack only serves one delete-key hold (cleared on
         // touch end); cap it so a long hold cannot grow it forever.
         if deleteRestoreStack.count > 200 {
@@ -6729,6 +6946,7 @@ private var rerankWork: DispatchWorkItem?
         // No haptic on delete (user request 2026-12-08).
         if !buffer.isEmpty {
             let letter = buffer.removeLast()
+            if buffer.isEmpty { composingHostContext = nil }
             deleteRestoreStack.append(.bufferLetter(letter))
             // Same path as a letter key: buffer and preview
             // update now, the search runs on the background
@@ -6771,10 +6989,12 @@ private var rerankWork: DispatchWorkItem?
         guard let unit = deleteRestoreStack.popLast() else { return }
         switch unit {
         case .bufferLetter(let letter):
+            if buffer.isEmpty { captureComposingHostContext() }
             buffer.append(letter)
             refreshCandidates()
         case .bufferText(let text, let pickCode,
                          let pickText, let pickCount):
+            if buffer.isEmpty { captureComposingHostContext() }
             buffer.append(text)
             composingPickCode = pickCode
             composingPickText = pickText

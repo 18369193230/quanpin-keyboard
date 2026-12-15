@@ -1,5 +1,12 @@
 # 回归清单（改候选/排序/布局前必查）
 
+## 双拼回归门（2026-12-15 用户亲定，全拼开发起每批适用）
+- 用户主力是双拼。全拼与双拼同 App 共享词库/VC/展开/内存/联想/rerank：动共享路径（统一词库与 score、候选合并/多样性/准入、展开懒物化、内存预算与 sweep、联想准入、typo 门控、面板/玻璃树、背景图）必须同批跑双拼回归，数字进汇报，不许只报全拼数字。
+- 双拼离线评测必跑：`python3 tools/eval_rank.py --db <统一词库.db> --samples tools/eval/samples.jsonl`，汇报 top1/top5 与具名案例（nihk/ne/dmha/jibuvu/diyipirf）；基线（2026-12-15 统一词库）top1 175/238、top5 219/238。无 db 跑不了时明说缺什么，不许跳过不提。
+- 模式门控必验：双拼会话日志 qpQuery/qpEdge/qpCand/qpPair/qpChar 必须全 0（appear 时 releaseIfResident 清缓存+关 qp sqlite 句柄）；全拼会话双拼 Engine 缓存可有数据（联想/bigram/frequency 共享），但双拼候选车道不得被全拼 buffer 触发。compute 分模式看 compute-sp/compute-qp，阶段样本量须与 compute 同量级（sp 阶段 + qp- 阶段 + candHit/Miss 计数对账），样本量对不上先补埋点不谈优化。
+- 共享路径改动先报备影响面：改了哪个共享文件/机制、双拼哪条路径受影响、验证法（离线评测/真机看哪几行日志），再动手；只改全拼语义独有部分（QuanpinEngine 车道/切分）也要说明为什么不影响双拼。
+- 真机双拼验收线：compute-sp<=8 p95、compute-sp<=16 p95、key p95、strip p95/max、mem/peak/frag/allocated vs inUse、live vc/keys/candBtn、iosurface、reliefs 计数，逐项对日志给归属（日志看全，不挑数字）。
+
 ## 候选排序
 - ne 首选「呢」，纠错「和」不得压精确候选
 - dmha 首选「点哈」，纠错「电话」排精确整句之后
@@ -107,3 +114,8 @@
 - 背景图/颜色/色盘内存（2026-12-15 用户强调注意内存）：背景图选图即 ImageIO 降采样 ≤900px 存共享容器一张 JPEG，原图不落盘不常驻；键盘只解码一张（≤~2.7MB），清空/teardown/内存压力立即释放并恢复默认玻璃（glass alpha 0.35->1.0、border 0.10->0.22、shadow 0.05->0.12），无多图缓存不预加载，宿主预览图页面消失即释放；三色共用一个色盘 sheet（isPresented 单次呈现、切换目标只换绑定），不因开关色盘累积 VC/视图/观察者，颜色对象只在设置变更时解析缓存、每键零开销；交付前逐项核常驻增量/释放路径/vc 视图不累积/缓存上限/13PM 口径
 - 长简拼（2026-12-15）：6-12 字母首字母串整串组句必须进前五（tools/eval_long_jianpin.py 分层 fit/test，改排序必跑）；分段候选仍须在头部可见；kshju 类同后缀变体不得占满前八（多样性重排）；jianpin 首选「简拼」不得被 tail 猜测「建平」压过；typo 车道只对近可切分 buffer 跑，长简拼不得出 fuzzy 垃圾、compute 不得尖峰
 - 展开网格懒物化（2026-12-15）：打开展开 candBtn 不得随全集候选数涨到 300 量级（首建 ≤120 格），向下滚必须续建出全部候选（含 yi 乙全集可达），关闭/teardown 后 pending 续建不得复活旧网格；滚动手感与点选契约不变
+
+- 全拼展开左侧栏（2026-12-15）：单音节 yi 须有「全部+yi」两标签、>8 音节长组字每音节一标签、简拼 yhl 须有「全部+y+yh+yhl」按字母标签且点选按前缀过滤；yi 单字全集（含乙）与懒物化续建不破坏
+- 组字宿主绑定（2026-12-15）：组字中收起键盘切到另一输入框/App 再弹出，旧组字不得残留到新框（宿主已有文字时尤其）；同框同光标收起再弹出组字恢复；组字中点宿主移动光标，旧组字丢弃不提交到新位置；部分上屏后继续组字不误丢
+- commitBuffer 部分上屏（2026-12-15）：首选只消费部分 buffer 时切面板/切中英/标点提交，余段须按新候选提交，不得把同一词上屏两次
+- 全拼地基（2026-12-15 晚）：学习加分必须在前缀封顶之前（mao 学过吗仍毛第一、shiwo 学过是仍是我第一）；非法音节段（fianxin/yongfianxin）纠错必触发且点心/用点心进前五，typo 准入按全音节覆盖字母数不按音节数；可切分串混输裸首字母读法不得压 exact 整词（shuozhe 说着第一、生活着不得居首）；改候选必跑 tools/eval_audit.py（短简拼/混输/整词/typo 四类 fit+test）+ eval_quanpin + eval_long_jianpin + 双拼 eval_rank，数字进汇报

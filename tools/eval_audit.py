@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Same-class audit sets for the quanpin candidate model.
+
+Built 2026-12-15 after device evidence that the fitting
+sets missed whole input classes (short jianpin 2-5
+letters, mixed full+initial, exact word vs learned
+prefix single char, one-edit typos incl. illegal
+syllable segments). Device cases (mkm/mao/shiwo/
+fianxin/ceu) are signal checks only, never in a set.
+
+Construction (no invented words):
+- Dictionary classes: rows of the unified dictionary
+  itself (rime-ice + wordfreq rescore; see
+  tools/build_unified_dict.py), sampled deterministically
+  by score band. Input encodings are derived from the
+  row's own pinyin/initials columns.
+- Corpus class: tools/eval/corpus_samples.jsonl real
+  segments (Tatoeba/UD/zhwiki, tools/eval/CORPUS.md)
+  mapped per character through the dictionary's
+  highest-score single-char reading, as in
+  eval_long_jianpin.py.
+
+Classes (each split fit/test by the same seed; sweep on
+fit, report test):
+  short-jianpin   2-5 initials letters -> word/segment
+  mixed           initial+full / full+initial encodings
+  exact-vs-prefix 2-syllable word typed whole; also with
+                  a simulated learned first char (the
+                  mao/shiwo mechanism: learning boost
+                  must not let a prefix single char
+                  outrank the whole word)
+  typo            one adjacent-key substitution /
+                  deletion / transposition at first /
+                  middle / last letter of a common
+                  word's pinyin (illegal-segment class)
+
+Usage: eval_audit.py [db] [--half fit|test|all]
+       [--class name]   (default: all classes, both)
+Env params are eval_quanpin.py's QP_* knobs.
+"""
+import importlib.util
+import json
+import os
+import random
+import sqlite3
+import sys
+import time
+from collections import defaultdict
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+NEIGHBOURS = {
+    "q": "wa", "w": "qeas", "e": "wrds", "r": "etdf",
+    "t": "ryfg", "y": "tugh", "u": "yijh", "i": "uokj",
+    "o": "iplk", "p": "ol", "a": "qwsz", "s": "awedxz",
+    "d": "serfcx", "f": "drtgcv", "g": "ftyhvb",
+    "h": "gyujnb", "j": "huiknm", "k": "jiolm", "l": "kop",
+    "z": "asx", "x": "zsdc", "c": "xdfv", "v": "cfgb",
+    "b": "vghn", "n": "bhjm", "m": "njk",
+}
+
+
+def load_module():
+    spec = importlib.util.spec_from_file_location(
+        "eval_quanpin", os.path.join(ROOT, "tools",
+                                     "eval_quanpin.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def dict_words(db, syllables, min_score, cap, rng):
+    rows = db.execute(
+        "SELECT pinyin, initials, word, score FROM entries "
+        "WHERE pinyin IS NOT NULL AND initials IS NOT NULL "
+        "AND score BETWEEN ? AND 7000 "
+        "AND length(word) = ? ORDER BY score DESC",
+        (min_score, syllables)).fetchall()
+    rows = [r for r in rows
+            if len(r[0].split()) == syllables
+            and len(r[1]) == syllables]
+    rng.shuffle(rows)
+    return rows[:cap]
+
+
+def build(db_path):
+    db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    rng = random.Random(20261215)
+    sets = {}
+
+    # Short jianpin: dictionary words 2/3 syllables by
+    # initials + corpus segments 4/5 chars by initials.
+    cases = []
+    for syl, cap in ((2, 160), (3, 160)):
+        for _py, initials, word, _s in dict_words(
+                db, syl, 4200, cap, rng):
+            cases.append((initials, word, f"dict{syl}"))
+    char_init = {}
+    char_py = {}
+    for word, pinyin in db.execute(
+            "SELECT word, pinyin FROM entries "
+            "WHERE length(word) = 1 AND pinyin IS NOT NULL "
+            "AND pinyin != '' ORDER BY score DESC"):
+        if word not in char_init:
+            char_py[word] = pinyin.split()[0]
+            char_init[word] = pinyin.split()[0][0]
+    corpus = [json.loads(line) for line in open(os.path.join(
+        ROOT, "tools", "eval", "corpus_samples.jsonl"))]
+    for length, cap in ((4, 120), (5, 120)):
+        pool = [r["expect"] for r in corpus
+                if len(r["expect"]) == length
+                and all(c in char_init for c in r["expect"])]
+        rng.shuffle(pool)
+        for text in pool[:cap]:
+            cases.append(("".join(char_init[c] for c in text),
+                          text, f"corpus{length}"))
+    sets["short-jianpin"] = cases
+
+    # Mixed: 2-syllable dictionary words typed
+    # initial+full and full+initial.
+    cases = []
+    for pinyin, _i, word, _s in dict_words(db, 2, 4500, 240, rng):
+        syl = pinyin.split()
+        cases.append((syl[0][0] + syl[1], word, "init+full"))
+        cases.append((syl[0] + syl[1][0], word, "full+init"))
+    sets["mixed"] = cases
+
+    # Exact whole word vs prefix single char.
+    cases = []
+    for pinyin, _i, word, _s in dict_words(db, 2, 4500, 240, rng):
+        cases.append(("".join(pinyin.split()), word,
+                      "exact", pinyin.split()[0]))
+    sets["exact-vs-prefix"] = cases
+
+    # Typo: one edit in a common word's concatenated
+    # pinyin. Substitution uses a QWERTY neighbour,
+    # position strata first/middle/last.
+    cases = []
+    pool = []
+    for syl in (2, 3):
+        pool += dict_words(db, syl, 4500, 400, rng)
+    rng.shuffle(pool)
+    for pinyin, _i, word, _s in pool:
+        buf = "".join(pinyin.split())
+        if len(buf) < 5:
+            continue
+        for pos_name, pos in (("first", 0),
+                              ("mid", len(buf) // 2),
+                              ("last", len(buf) - 1)):
+            sub = NEIGHBOURS[buf[pos]][0]
+            cases.append((buf[:pos] + sub + buf[pos + 1:],
+                          word, f"sub-{pos_name}"))
+        cases.append((buf[:-2] + buf[-1] + buf[-2],
+                      word, "transpose"))
+        cases.append((buf[:2] + buf[3:], word, "delete"))
+        if len(cases) >= 600:
+            break
+    sets["typo"] = cases[:600]
+    return sets
+
+
+def split(cases):
+    fit, test = [], []
+    strata = defaultdict(list)
+    for case in cases:
+        strata[case[2]].append(case)
+    for key in sorted(strata):
+        half = len(strata[key]) // 2
+        fit += strata[key][:half]
+        test += strata[key][half:]
+    return fit, test
+
+
+def rank_of(cands, text, consumed):
+    for i, (t, _s, c) in enumerate(cands):
+        if t == text and c == consumed:
+            return i
+    return 999
+
+
+def run(engine, cases, label, learn_sim=False):
+    agg = defaultdict(lambda: [0, 0, 0, 0, 0])
+    start = time.time()
+    for case in cases:
+        buf, text, stratum = case[:3]
+        if learn_sim:
+            # Simulate the device mechanism: first char
+            # picked twice under its own syllable code.
+            engine.learning = {case[3]: {text[0]: 2}}
+        cands = engine.candidates(buf)
+        rank = rank_of(cands, text, len(buf))
+        a = agg[stratum]
+        a[0] += 1
+        a[1] += rank == 0
+        a[2] += rank < 3
+        a[3] += rank < 5
+        a[4] += rank < 16
+    if learn_sim:
+        engine.learning = {}
+    elapsed = time.time() - start
+    tot = [0] * 5
+    print(f"[{label}] n={len(cases)} {elapsed:.1f}s")
+    for key in sorted(agg):
+        a = agg[key]
+        print(f"  {key}: n={a[0]} top1={a[1]} top3={a[2]} "
+              f"top5={a[3]} top16={a[4]}")
+        for j in range(5):
+            tot[j] += a[j]
+    print(f"  TOTAL: n={tot[0]} top1={tot[1]} top3={tot[2]} "
+          f"top5={tot[3]} top16={tot[4]}")
+    return tot
+
+
+def main():
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    half = "all"
+    only = None
+    for a in sys.argv[1:]:
+        if a.startswith("--half="):
+            half = a.split("=", 1)[1]
+        if a.startswith("--class="):
+            only = a.split("=", 1)[1]
+    db_path = args[0] if args else os.path.join(
+        ROOT, "Keyboard", "unified_dict.db")
+    module = load_module()
+    engine = module.QuanpinEngine(db_path)
+    if not hasattr(engine, "learning"):
+        engine.learning = {}
+    sets = build(db_path)
+    for name, cases in sets.items():
+        if only and name != only:
+            continue
+        fit, test = split(cases)
+        if half in ("fit", "all"):
+            run(engine, fit, f"{name} fit")
+            if name == "exact-vs-prefix":
+                run(engine, fit, f"{name}+learned-char fit",
+                    learn_sim=True)
+        if half in ("test", "all"):
+            run(engine, test, f"{name} test")
+            if name == "exact-vs-prefix":
+                run(engine, test, f"{name}+learned-char test",
+                    learn_sim=True)
+
+
+if __name__ == "__main__":
+    main()

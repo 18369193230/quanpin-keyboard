@@ -198,6 +198,33 @@ BEAM_MID_KEEP = _param("QP_BEAM_MID_KEEP", 48)
 BEAM_MID_GROUP = _param("QP_BEAM_MID_GROUP", 12)
 BEAM_MID_PREFIX = _param("QP_BEAM_MID_PREFIX", 3)
 TAIL_EXACT_EXTRA = _param("QP_TAIL_EXACT_EXTRA", 600)
+# 2026-12-15 short-jianpin/typo/learning batch knobs
+# (swept on tools/eval_audit.py fit halves; see
+# FITTING.md). BOOST_BEFORE_CAP: learning boost applied
+# before the prefix cap so the cap invariant (prefix
+# never outranks best full coverage) survives learning
+# (device mao: capped 吗 5329 + 750 boost = 6079 over
+# 毛； shiwo: 是 over 是我）. TYPO_GATE=new: illegal
+# segment (near-segmentable, not segmentable) with no
+# exact-lane full word runs correction regardless of
+# beam-garbage score. INT_A/INT_B: unified beam
+# intercept A + B*n for jianpin/low-coverage buffers.
+BOOST_BEFORE_CAP = os.environ.get(
+    "QP_BOOST_BEFORE_CAP", "1") == "1"
+TYPO_GATE_NEW = os.environ.get("QP_TYPO_GATE", "new") == "new"
+TYPO_TAIL = os.environ.get("QP_TYPO_TAIL", "1") == "1"
+TYPO_BEAM_EXTRA = _param("QP_TYPO_BEAM_EXTRA", -1000)
+INT_A = os.environ.get("QP_INT_A", "2600")
+INT_B = os.environ.get("QP_INT_B", "100")
+BEAM_MIN_LOWCOV = _param("QP_BEAM_MIN_LOWCOV", 3)
+# Guessed-lane penalty on segmentable spans: a buffer
+# that splits cleanly into syllables (shuozhe = shuo
+# zhe) is full-pinyin intent; the mixed reading with a
+# bare initial (s + huo + zhe = 生活着） is a weaker
+# guess per initial token and must not ride the
+# composition blend over the exact word. Non-
+# segmentable mixed buffers (xgei) are unaffected.
+GUESS_SEG_PENALTY = _param("QP_GUESS_SEG_PENALTY", 600)
 
 
 class Gram:
@@ -303,6 +330,11 @@ class QuanpinEngine:
             "QP_GRAM_FILE", os.path.join(ROOT, ".eval",
                                          "wanxiang-gram-v1.bin")))
         self.pair_memo = {}
+        # Learned picks mirror (Swift qp_learning.json):
+        # {code: {word: count}}; empty in fitting sets,
+        # the audit sets it to measure the boost/cap
+        # interaction.
+        self.learning = {}
         # Shadow frequencies: base-dict score per word,
         # simulating Engine's overlay shadow map. On
         # device QuanpinEngine asks Engine.frequencyScore
@@ -655,13 +687,23 @@ class QuanpinEngine:
                 return shadow if shadow <= 7000 else 3500
             return score
 
-        def offer(word, score, syllables):
+        def offer(word, score, syllables, coverage=0):
+            # coverage = typed letters matched as full
+            # syllables (exact lane: whole span; mixed:
+            # full tokens; initials/single: 0). The typo
+            # lane admits by typed evidence, not syllable
+            # count: 点心 (2 syl / 7 letters, exact) was
+            # rejected by syllables*2 >= len while
+            # initials-matched garbage passed.
             if word not in best or best[word][0] < score:
-                best[word] = (score, syllables)
+                best[word] = (score, syllables, coverage)
 
         limit = 12 if for_beam else 60
         fuzzy_queries = 0
-        for seg in self.segmentations(span, max_syllables=3 if for_beam else 8, cap=8 if for_beam else 32):
+        span_segs = self.segmentations(
+            span, max_syllables=3 if for_beam else 8,
+            cap=8 if for_beam else 32)
+        for seg in span_segs:
             for variant, subs in self.fuzzy_segmentations(
                     seg, cap=4 if for_beam else 8):
                 if subs:
@@ -673,7 +715,8 @@ class QuanpinEngine:
                     bonus = EXACT_MULTI_BONUS if (len(seg) >= 2
                                                   and not for_beam) else 0
                     offer(word, daily(score, word) + bonus
-                          + OFF_FUZZY * subs, len(seg))
+                          + OFF_FUZZY * subs, len(seg),
+                          len(span))
         if allow_initials and 2 <= len(span) <= (4 if for_beam else 10):
             for pinyin, word, score in self.by_initials(span, 120):
                 if len(pinyin.split()) == len(span):
@@ -694,11 +737,17 @@ class QuanpinEngine:
                 if key in seen:
                     continue
                 seen.add(key)
+                full_letters = sum(len(tok) for tok, f
+                                   in tokens if f)
+                guess_penalty = GUESS_SEG_PENALTY * sum(
+                    1 for _t, f in tokens if not f) \
+                    if span_segs else 0
                 for word, score, syl in self.mixed_words(tokens, limit):
                     offer(word, daily(score, word)
                           + self.composition_bonus(word, daily(score, word))
-                          + OFF_MIXED
-                          + (BEAM_MIXED_EXTRA if for_beam else 0), syl)
+                          + OFF_MIXED - guess_penalty
+                          + (BEAM_MIXED_EXTRA if for_beam else 0), syl,
+                          full_letters)
         if (for_beam and allow_initials and len(span) == 1
                 and span in INITIAL_LETTERS):
             # Top chars by frequency across BOTH pages:
@@ -717,7 +766,7 @@ class QuanpinEngine:
             for word, freq in sorted(
                     chars.items(), key=lambda kv: -kv[1])[:SINGLE_KEEP]:
                 offer(word, freq + OFF_SINGLE_INITIAL, 1)
-        result = [(w, s, n) for w, (s, n) in best.items()]
+        result = [(w, s, n, cov) for w, (s, n, cov) in best.items()]
         result.sort(key=lambda r: -r[1])
         result = result[:24 if for_beam else 120]
         if for_beam:
@@ -763,7 +812,7 @@ class QuanpinEngine:
                     continue
                 bucket = states.setdefault(end, [])
                 for total, text, words, syl, last, taken in current:
-                    for word, score, wsyl in edges[:BEAM_EDGE_KEEP]:
+                    for word, score, wsyl, _cov in edges[:BEAM_EDGE_KEEP]:
                         if wsyl >= 2:
                             capped = min(score, BEAM_EDGE_CAP)
                             if BEAM_EDGE_SOFT and score > BEAM_EDGE_CAP:
@@ -909,7 +958,7 @@ class QuanpinEngine:
                 if len(word) == 1:
                     offer(word, score, 1)
         else:
-            for word, score, _ in self.span_words(buf):
+            for word, score, _s, _c in self.span_words(buf):
                 offer(word, score
                       + self.gram.pair_bonus(previous, word), n)
             # Buffer-type feature: a buffer that does not
@@ -938,22 +987,19 @@ class QuanpinEngine:
                       - (TAIL_EXACT_EXTRA if exact_exists
                          else 0), n, "fuzzy")
             if 4 <= n <= 36 or (jianpin
-                                and BEAM_MIN_JIANPIN <= n <= 36):
+                                and BEAM_MIN_JIANPIN <= n <= 36) \
+                    or (BEAM_MIN_LOWCOV <= n <= 36
+                        and not segs and coverage * 2 <= n):
                 full, prefix = self.beam(buf, previous)
-                if jianpin or not BEAM_INTERCEPT_JIANPIN_ONLY:
-                    intercept = BEAM_INTERCEPT
-                elif (n >= LONG_MIN
-                      and not self.is_segmentable(buf)
-                      and coverage * 2 <= n):
-                    # Long initials string (low syllable
-                    # coverage = initials intent, not a
-                    # typo'd full-pinyin buffer like
-                    # guandog at 6/7 coverage): whole-
-                    # string intent, length-scaled
-                    # intercept (fitted on the
-                    # long-jianpin set).
-                    intercept = LONG_INTERCEPT_A \
-                        + LONG_INTERCEPT_B * n
+                # Unified length-scaled intercept for
+                # jianpin / low-coverage initials intent
+                # at any length (fitted on eval_audit
+                # short-jianpin + long-jianpin fit
+                # halves). Segmentable full-pinyin and
+                # near-segmentable typo buffers get none.
+                if jianpin or (not segs
+                               and coverage * 2 <= n):
+                    intercept = int(INT_A) + int(INT_B) * n
                 else:
                     intercept = 0
                 for text, score, consumed in full:
@@ -970,7 +1016,7 @@ class QuanpinEngine:
                 if not words:
                     continue
                 hits += 1
-                for word, score, _ in words[:6]:
+                for word, score, _s, _c in words[:6]:
                     offer(word,
                           score + OFF_PREFIX - (n - length) * 60,
                           length)
@@ -1000,8 +1046,21 @@ class QuanpinEngine:
             not _full_now or max(_full_now) < FULL_CREDIBLE_FLOOR)
         _near_segmentable = \
             self.syllable_coverage(buf) * 2 >= n
-        if n >= 5 and _near_segmentable and (
-                not _full_now or _dead_end):
+        # Illegal-segment rule: a near-segmentable buffer
+        # that does not segment contains an illegal
+        # syllable segment (fian in fianxin); correction
+        # intent is established and the lane must run
+        # unless an exact-lane word already covers the
+        # buffer as typed (mixed xgei, jianpin is
+        # low-coverage and excluded above). Beam garbage
+        # above the credibility floor used to block it.
+        _exact_full = any(
+            src == "exact"
+            for (_t, c), (_s, src) in best.items() if c == n)
+        _typo_run = (not _full_now or _dead_end or (
+            TYPO_GATE_NEW and not self.is_segmentable(buf)
+            and not _exact_full))
+        if n >= 5 and _near_segmentable and _typo_run:
             neighbours = {
                 "q": "wa", "w": "qeas", "e": "wrds", "r": "etdf",
                 "t": "ryfg", "y": "tugh", "u": "yijh",
@@ -1025,22 +1084,35 @@ class QuanpinEngine:
                     variants.append(buf[:i] + buf[i + 1]
                                     + buf[i] + buf[i + 2:])
                 variants.append(buf[:i] + buf[i + 1:])
+            # Variant priority: fully segmentable variants
+            # first (yongfianxin -> yongdianxin), then by
+            # syllable coverage. Left-to-right order spent
+            # the 8 beam calls on early-position variants
+            # and the correction that mattered never ran.
+            ordered = sorted(
+                dict.fromkeys(variants),
+                key=lambda v: (
+                    not self.is_segmentable(v),
+                    -self.syllable_coverage(v)))
             beam_calls = 0
-            for variant in dict.fromkeys(variants):
+            for variant in ordered:
                 words = self.span_words(variant)
                 if TYPO_EXACT_ONLY:
-                    # Admission by typed evidence: the
-                    # word's syllables must cover at
+                    # Admission by typed evidence: at
                     # least half the variant's letters
-                    # (管道工 3 syl / guandg 6 letters
-                    # passes; initials-matched garbage
-                    # like 成熟性 3 / 9 does not).
+                    # matched as full syllables （点心
+                    # 7/7 exact, 管道工 4/6 mixed pass;
+                    # initials-matched garbage like
+                    # 成熟性 0/9 does not). Syllable
+                    # count was the wrong unit: it
+                    # rejected every long-syllable word.
                     words = [w for w in words
-                             if w[2] * 2 >= len(variant)]
-                for word, score in self.tail_words(variant)[:3]:
-                    offer(word, score - 1200, n, "fuzzy")
+                             if w[3] * 2 >= len(variant)]
+                if TYPO_TAIL:
+                    for word, score in self.tail_words(variant)[:3]:
+                        offer(word, score - 1200, n, "fuzzy")
                 if words:
-                    for word, score, _ in words[:3]:
+                    for word, score, _s, _c in words[:3]:
                         offer(word, score - 1200, n, "fuzzy")
                 elif beam_calls < 8 and \
                         self.syllable_coverage(variant) \
@@ -1048,7 +1120,8 @@ class QuanpinEngine:
                     beam_calls += 1
                     full, _ = self.beam(variant)
                     for text, score, _ in full[:6]:
-                        offer(text, score - 1200, n, "fuzzy")
+                        offer(text, score - 1200
+                              - TYPO_BEAM_EXTRA, n, "fuzzy")
         if not best:
             # Candidate list is never empty: fall back to the
             # commonest character for the first letter,
@@ -1060,6 +1133,32 @@ class QuanpinEngine:
         if not best:
             offer(buf, 0, n)  # dictionary missing entirely
 
+        # Learned phrases for the exact typed code merge
+        # in even when the dictionary has no such word.
+        for word, count in self.learning.get(buf, {}).items():
+            if (word, n) not in best:
+                offer(word, 3000 + min(900, count * 300), n)
+
+        def boost(text, consumed):
+            count = self.learning.get(
+                buf[:consumed], {}).get(text, 0)
+            return min(900, 250 + count * 250) if count else 0
+
+        # Learning boost enters BEFORE the prefix cap:
+        # boost is keyed by the consumed prefix code, so
+        # a habitually picked single char （是 under shi,
+        # 吗 under ma) otherwise breaks the cap invariant
+        # and outranks the whole word covering the buffer
+        # (shiwo -> 是 over 是我， mao -> 吗 over 毛；
+        # device 吗 e=6079 = capped 5329 + 750). With
+        # boost inside, the cap bounds prefix candidates
+        # below the best boosted full-coverage score.
+        if BOOST_BEFORE_CAP:
+            for (text, consumed), (score, source) in \
+                    list(best.items()):
+                b = boost(text, consumed)
+                if b:
+                    best[(text, consumed)] = (score + b, source)
         full_scores = [v[0] for (_, c), v in best.items()
                        if c == n]
         if full_scores and (self.is_segmentable(buf)
@@ -1075,6 +1174,12 @@ class QuanpinEngine:
                     else:
                         capped = cap - (n - consumed) * 10
                     best[(text, consumed)] = (capped, source)
+        if not BOOST_BEFORE_CAP:
+            for (text, consumed), (score, source) in \
+                    list(best.items()):
+                b = boost(text, consumed)
+                if b:
+                    best[(text, consumed)] = (score + b, source)
         # One row per text: the same word arriving via
         # exact (full consumed) and prefix lanes is one
         # candidate, keep its best score (device expand
@@ -1372,6 +1477,42 @@ def main():
         failures += 0 if ok else 1
         print(f"{'PASS' if ok else 'FAIL'} {buf} "
               f"segment-commit first {c[:3]}")
+    # Device batch 2026-12-15 evening (mkm/mao/shiwo/
+    # fianxin/yongfianxin/shuozhe): learning boost
+    # before prefix cap, typo evidence admission +
+    # illegal-segment gate + variant priority, unified
+    # intercept, guessed-lane segmentable penalty.
+    # Guards, not case rules; audit sets in
+    # tools/eval_audit.py.
+    fx = engine.candidates("fianxin", full_set=True)
+    ok = _rank(fx, "点心", 7) < 3
+    failures += 0 if ok else 1
+    print(f"{'PASS' if ok else 'FAIL'} fianxin typo 点心 "
+          f"rank {_rank(fx, '点心', 7)} top1 {fx[0][0]}")
+    yfx = engine.candidates("yongfianxin", full_set=True)
+    ok = _rank(yfx, "用点心", 11) < 5
+    failures += 0 if ok else 1
+    print(f"{'PASS' if ok else 'FAIL'} yongfianxin typo "
+          f"用点心 rank {_rank(yfx, '用点心', 11)} "
+          f"top1 {yfx[0][0]}")
+    sz = engine.candidates("shuozhe", full_set=True)
+    ok = sz and sz[0][0] == "说着"
+    failures += 0 if ok else 1
+    print(f"{'PASS' if ok else 'FAIL'} shuozhe 说着 first "
+          f"top3 {[t for t, _, _ in sz[:3]]}")
+    engine.learning = {"ma": {"吗": 2}, "shi": {"是": 3}}
+    mao = engine.candidates("mao")
+    shiwo = engine.candidates("shiwo")
+    engine.learning = {}
+    ok = mao[0][0] == "毛" and shiwo[0][0] == "是我"
+    failures += 0 if ok else 1
+    print(f"{'PASS' if ok else 'FAIL'} learned prefix char "
+          f"mao top1 {mao[0][0]} shiwo top1 {shiwo[0][0]}")
+    mkm = engine.candidates("mkm", full_set=True)
+    ok = _rank(mkm, "木卡姆", 3) < 10
+    failures += 0 if ok else 1
+    print(f"{'PASS' if ok else 'FAIL'} mkm exact 木卡姆 "
+          f"rank {_rank(mkm, '木卡姆', 3)} top1 {mkm[0][0]}")
     # Fuzzy pinyin: enabled options reach the fuzzy
     # reading; disabled, it must not surface in top 10.
     fuzzy_cases = [

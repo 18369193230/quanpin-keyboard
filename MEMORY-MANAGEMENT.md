@@ -275,3 +275,71 @@ phrase 池约 7MB 常驻未计入预算。
 | 候选生成量 | 否 | beam 负分尾巴全量准入展开全集（按钮物化源头）；typo 车道在长简拼 buffer 每键跑 ~50 变体 spanWords+8 beam（compute 尖峰+垃圾候选同源） | beam 准入窗（最佳分-2600，exact/fuzzy 豁免）；typo 车道按音节覆盖率门控（简拼意图不进纠错） |
 
 预期真机数字（待验，不得称已修好）：展开打开 candBtn ≤ 约 140（120 格+strip 20）除非用户深滚；关闭后回 ≤116、sweep 后 ≤52；vc 仍约 5（骨架）但 keys 只剩一套；长简拼 compute 尖峰回落（typo 变体海选消失）；mem/frag 长用对照 49.6/66.3 降。
+
+## 2026-12-15 全拼 compute/churn 与组字脱节审计（1.0.5 mem43.8/frag73.4/compute<=8 p95 36.67）
+
+根源不是回收机制缺失（idle 武装一次/自检重武装、commit sweep、hide trim、
+teardown、展开关闭清树裁池都在），是全拼每键临时分配绕过双拼已落地复用：
+非 beam spanWords 不进 edgeCache（整串+最长前缀每键重跑 tokenizations/
+mixed 扫描，前缀 span 正是上一键整串）、mixedWords 每 tokenization 拼接
+320 行+去重字符串集+逐行 split pinyin、compositionBonus 每字重查、
+beam 剪枝排序逐比较重算 norm 且逐状态拼 group/prefix 字符串、
+segmentations/coverage/isSegmentable 同 buffer 多 lane 重复 DP。
+落地：spanWords 双深度同进 edgeCache（配额 qpEdge 0.25→0.5MB、
+qpCand 0.5→0.25MB，总账不变）、mixed 两页迭代不拼接/单 key 不去重/
+Substring 匹配、syllableCount 免 split、charScore 进 HalfEvictingCache
+（16KB，trim/clear/换库全接线）、beam norm 预计算+位置数组+打包 group key、
+segmentations 可达性剪枝（输出不变）、buffer 特征一次计算多 lane 共用、
+fuzzyKey 每 call 一次。idle 武装中央化到 textDidChange（英文/数字/标点/
+宿主删除会话原先永不武装）；teardown 补清 modelAssocCache；malloc 行加
+reliefs 计数区分「sweep 没跑」与「跑了页仍被钉」。
+iosurface 12.2 在 vc=1/keys=33 下是一棵玻璃树的量级（33 玻璃键+候选条+
+全尺寸 backdrop），非双树残留；frag 73.4/allocated 96.1 是 arena 平台，
+relief 只能归还未被活对象钉住的页，churn 降下来平台才降。
+组字脱节（宿主 mkmk/组字 shi wo）：buffer 无 marked text、无宿主绑定，
+收起/切字段后旧组字残留。落地宿主上下文指纹（组字开始/部分上屏后捕获，
+appear/textDidChange 不匹配则丢弃组字不提交；宿主隐藏上下文时不猜）。
+commitBuffer 部分上屏后原用旧候选表二次上屏，改重算余段+无进展守卫。
+展开左侧栏：单音节/>8 音节/简拼三类数据为空只剩「全部」，分别修为
+单音节给标签、segmentBoundaries 放宽 36 音节、简拼按字母标签走同一
+渲染/过滤机制。验证线：compute<=8 p95 36.67→≤18、avg 9.20→≤5；
+停手 5 秒后 reliefs 增加且 frag 73.4→≤60、mem 43.8→≤41（同场景对照）。
+
+## 2026-12-15 双拼/共享路径审计（1.0.5 日志全量对账，用户主力双拼）
+
+全量归属：mem 45.7/peak 50.5、mallocInUse 29.7、allocated 100.1/frag 70.4
+是 arena 平台（relief 只能归还未被活对象钉住的页；钉页者为模型 phrase 池
+约 7MB、玻璃树 views、引擎缓存桶、lastBeam dp/arena、学习表）；iosurface
+12.7 在 vc 1-3/keys 33 下是一棵玻璃树（33 玻璃键+候选条+backdrop，背景图
+启用时另加一张 ≤900px 解码图），非双树残留；external 为 mmap（词库、
+overlay 187737/1660KBmap、wordFreq 335990 条×16B≈5.4MB mapped、gram），
+clean 页可回收不计 heap；clipboard textKB=82 loaded=0 是 unload 后保留的
+last-known 计数，解码历史不在内存。panelClose settings->letters
+47.6->49.5：before 是 settings 打开态（letters 已 detach、玻璃面已释放），
+after 是下一 runloop（letters 玻璃面重分配、settings 面未必经 CA 排空），
+旧口径分不清泄漏与面重贴；改记 settled(+0.6s) 三值，settled 高于开面板前
+letters 基线才算泄漏。panels viewsNow=156 是一棵树量级，vcDeinit=13 是
+进程累计回收数、live vc 1-3 才是常驻。
+
+模式隔离漏点（qp 缓存在双拼会话有数据）：候选/预览/学习调用点都有
+isQuanpin 门控，漏在生命周期——①viewWillAppear 无条件
+QuanpinEngine.reloadIfDictionaryChanged()，双拼模式也开第二个 sqlite
+连接；②同进程先用过全拼后切双拼，qp 缓存只在 hide trimHalf、从不清，
+整段双拼会话常驻；③scheduleCandidateRefresh 在 candidateQueue 上重读
+isQuanpin，模式切换落在按键与搜索之间时用另一引擎算当前 buffer。
+落地：双拼 appear 走 releaseIfResident（清五缓存+关句柄，无常驻时 no-op）、
+reload 只在全拼模式、搜索捕获 mode 快照与 buffer 一起传。验收：双拼会话
+qp* 全 0、counters qpModeRelease 只在切模式后出现一次。
+
+阶段归属缺口：compute n=465 而 beam/exact+fuzzy/tail n=6/13，根源是
+QuanpinEngine 零阶段埋点 + compute 不分模式 + candidateCache 命中不进
+车道。落地：compute-sp/compute-qp 分档、qp-span/features/tail/beam/
+prefix/typo/finish/single 阶段、sp/qp candHit/Miss 计数、full-sp/full-qp
+全集计时、strip-expand 只记展开态。每键新增约 6 次时钟读+封顶数组追加，
+与双拼既有阶段同量级。尖峰归属以新日志为准，不预判 lane。
+
+arena 续治：sweep（idle/commit）在 buffer 空时释放 Engine
+releaseTransientScratch（lastBeam dp/arena ≤12000 节点 + pairMemo 桶表），
+句间 scratch 不再钉页；句中暂停不释放，保增量 beam 复用。展开首 chunk
+60->30 格（strip max 27.70 == strip-expand max，同步首 chunk 是尖峰；
+可见约 25 格，其余预算随后 runloop 补，懒物化/全集可达不变）。

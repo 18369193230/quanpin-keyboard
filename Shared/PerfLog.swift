@@ -15,8 +15,23 @@ enum PerfLog {
     static var strip: [Double] = []
     static var flush: [Double] = []
     static var rerank: [Double] = []
-    // compute bucketed by buffer letters: <=8, <=16, <=24, >24
-    static var compute: [[Double]] = [[], [], [], []]
+    // compute bucketed by buffer letters: <=8, <=16, <=24,
+    // >24, split by input mode. The split is the point:
+    // a mixed-mode session's compute<=16 p95 (76ms,
+    // 1.0.5 log) could not be attributed to shuangpin or
+    // quanpin at all, and the stage lines below only
+    // existed for the shuangpin engine, so 465 compute
+    // samples had 6-13 stage samples. Every compute
+    // sample now carries its mode, both engines record
+    // stages, and candidate-cache hit/miss counters say
+    // how much of compute never reached a lane.
+    static var computeSP: [[Double]] = [[], [], [], []]
+    static var computeQP: [[Double]] = [[], [], [], []]
+    static var counters: [String: Int] = [:]
+    static func recordCounter(_ name: String) {
+        lock.lock(); defer { lock.unlock() }
+        counters[name, default: 0] += 1
+    }
     static func record(_ list: inout [Double], _ t0: CFAbsoluteTime) {
         lock.lock(); defer { lock.unlock() }
         list.append((CFAbsoluteTimeGetCurrent() - t0) * 1000)
@@ -199,6 +214,12 @@ enum PerfLog {
     // keys / controllers really released, or accumulating?
     // Main-thread view lifecycle only, except candidate
     // buttons which are also created on the main thread.
+    /// Idle/commit arena sweeps landed this process:
+    /// the log can now tell "sweep never ran" from
+    /// "sweep ran and the arena still sits at peak"
+    /// (frag with reliefs climbing = pages pinned by
+    /// live objects, not a missing sweep).
+    static var arenaReliefCount = 0
     static var liveControllers = 0
     static var liveKeys = 0
     static var liveCandidateButtons = 0
@@ -267,11 +288,25 @@ enum PerfLog {
     // inflates the number permanently or only while open.
     static var panelCloseLine = ""
     static func recordPanelClose(from: String,
-                                 beforeMB: Double) {
+                                 beforeMB: Double,
+                                 afterMB: Double,
+                                 delayedMB: Double) {
         lock.lock(); defer { lock.unlock() }
+        // before = heavy panel open (letters detached, its
+        // glass surfaces released), after = next runloop
+        // (letters re-attached, surfaces re-allocated, the
+        // closed panel's surfaces may not have drained
+        // through CA yet), delayed = +0.6s settled. The
+        // 1.0.5 settings->letters 47.6->49.5 was read as
+        // "close leaks"; with only before/after that is
+        // indistinguishable from surface re-attach. The
+        // delayed sample is the leak test: settled above
+        // the pre-open letters baseline is a leak, after
+        // alone is not.
         panelCloseLine = String(
-            format: "panelClose: %@->letters %.1f->%.1fMB",
-            from, beforeMB, footprintMB())
+            format: "panelClose: %@->letters %.1f->%.1f"
+                + " settled=%.1fMB",
+            from, beforeMB, afterMB, delayedMB)
     }
     /// VM region attribution by user_tag, run only when
     /// the log is copied: dirtied+swapped pages per tag
@@ -424,11 +459,17 @@ enum PerfLog {
         lock.lock(); defer { lock.unlock() }
         return rerankDetails
     }
-    static func recordCompute(_ t0: CFAbsoluteTime, bufferCount: Int) {
+    static func recordCompute(_ t0: CFAbsoluteTime,
+                              bufferCount: Int,
+                              quanpin: Bool) {
         lock.lock(); defer { lock.unlock() }
         let bucket = bufferCount <= 8 ? 0
             : bufferCount <= 16 ? 1 : bufferCount <= 24 ? 2 : 3
-        record(&compute[bucket], t0)
+        if quanpin {
+            record(&computeQP[bucket], t0)
+        } else {
+            record(&computeSP[bucket], t0)
+        }
     }
 
     /// BariStore appends the team identifier to App IDs and
@@ -518,6 +559,7 @@ enum PerfLog {
         lock.lock()
         defer { lock.unlock() }
         let mallocLine = mallocStatsLine()
+            + " reliefs=\(arenaReliefCount)"
         let liveObjectsLine = liveLine()
         let stageLine = stageDeltaLine()
         var lines: [String] = [appGroupLine, memLine,
@@ -573,10 +615,18 @@ enum PerfLog {
                        availMemBeforeLoadMB),
                 line("key", key), line("strip", strip),
                 line("flush", flush), line("rerank", rerank),
-                line("compute<=8", compute[0]),
-                line("compute<=16", compute[1]),
-                line("compute<=24", compute[2]),
-                line("compute>24", compute[3])]
+                line("compute-sp<=8", computeSP[0]),
+                line("compute-sp<=16", computeSP[1]),
+                line("compute-sp<=24", computeSP[2]),
+                line("compute-sp>24", computeSP[3]),
+                line("compute-qp<=8", computeQP[0]),
+                line("compute-qp<=16", computeQP[1]),
+                line("compute-qp<=24", computeQP[2]),
+                line("compute-qp>24", computeQP[3]),
+                "counters: " + (counters.isEmpty ? "none"
+                    : counters.keys.sorted().map {
+                        "\($0)=\(counters[$0] ?? 0)"
+                    }.joined(separator: " "))]
         var text = lines
             .joined(separator: "\n")
             + "\n" + stages.keys.sorted().map { line($0, stages[$0] ?? []) }
