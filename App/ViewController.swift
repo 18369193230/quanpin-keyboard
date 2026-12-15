@@ -50,10 +50,6 @@ private struct HomeView: View {
     @State private var modelMessage = ""
     @State private var gramBusy = false
     @State private var gramMessage = ""
-    @State private var clipboardStatsText = ""
-    @State private var clipboardBusy = false
-    @State private var clipboardMessage = ""
-    @State private var clipboardClearConfirm = false
 
     private var pageBackground: Color {
         colorScheme == .dark
@@ -611,33 +607,6 @@ private struct HomeView: View {
                     ? "词库和模型保存在共享容器里，这里更新完键盘下次打开自动生效。"
                     : "共享容器不可用，词库和模型保存在键盘里，这里点完下次打开键盘自动执行。")
             }
-            if SharedContainer.isAvailable {
-                Section {
-                    if !clipboardStatsText.isEmpty {
-                        Text(clipboardStatsText)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    Button(clipboardBusy
-                        ? "整理中…" : "整理剪贴板历史（去重重写）") {
-                        compactClipboard()
-                    }
-                    .disabled(clipboardBusy)
-                    Button("清空剪贴板历史", role: .destructive) {
-                        clipboardClearConfirm = true
-                    }
-                    .disabled(clipboardBusy)
-                    if !clipboardMessage.isEmpty {
-                        Text(clipboardMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                } header: {
-                    Text("剪贴板历史")
-                } footer: {
-                    Text("历史保存在共享容器里，这里负责整理和清空；复制内容仍由键盘在打开时收进来，整理完键盘下次打开自动生效。")
-                }
-            }
             Section {
                 Toggle("云端词库候选", isOn: $cloudCandidates)
                     .onChange(of: cloudCandidates) { value in
@@ -664,16 +633,6 @@ private struct HomeView: View {
             leavesStyle = Settings.fallingLeavesStyle
             catPaw = Settings.catPaw
             catPawStyle = Settings.catPawStyle
-            refreshClipboardStats()
-        }
-        .alert("清空剪贴板历史？",
-               isPresented: $clipboardClearConfirm) {
-            Button("清空", role: .destructive) {
-                clearClipboard()
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("键盘里的全部剪贴板历史都会删掉，常用语不受影响。")
         }
     }
 
@@ -741,58 +700,6 @@ private struct HomeView: View {
     // addons after, patch chains, overlay re-merge). The
     // keyboard notices the recorded versions on next appear
     // and reopens the dictionary.
-
-    // MARK: - Clipboard history (shared container)
-    //
-    // Capture stays in the keyboard (iOS only lets it read
-    // the pasteboard while on screen with Full Access); the
-    // app owns storage management: stats, dedupe/compaction
-    // and clear, all on the shared file. The keyboard
-    // notices the revision bump and drops its decoded copy.
-
-    private func clipboardStatsLine(
-        _ stats: ClipboardHistory.Stats
-    ) -> String {
-        String(format: "共 %d 条 · 文本 %.1f MB · 文件 %.1f MB",
-               stats.count,
-               Double(stats.textBytes) / 1_048_576,
-               Double(stats.fileBytes) / 1_048_576)
-    }
-
-    private func refreshClipboardStats() {
-        guard SharedContainer.isAvailable else { return }
-        DispatchQueue.global(qos: .utility).async {
-            let stats = ClipboardHistory.stats()
-            DispatchQueue.main.async {
-                clipboardStatsText = clipboardStatsLine(stats)
-            }
-        }
-    }
-
-    private func compactClipboard() {
-        clipboardBusy = true
-        clipboardMessage = "正在整理…"
-        DispatchQueue.global(qos: .utility).async {
-            let stats = ClipboardHistory.compact(maxItems: 5000)
-            DispatchQueue.main.async {
-                clipboardBusy = false
-                clipboardStatsText = clipboardStatsLine(stats)
-                clipboardMessage = "整理完成，键盘下次打开生效"
-            }
-        }
-    }
-
-    private func clearClipboard() {
-        clipboardBusy = true
-        DispatchQueue.global(qos: .utility).async {
-            let stats = ClipboardHistory.clearAll()
-            DispatchQueue.main.async {
-                clipboardBusy = false
-                clipboardStatsText = clipboardStatsLine(stats)
-                clipboardMessage = "已清空，键盘下次打开生效"
-            }
-        }
-    }
 
     private func dictionaryRowSubtitle(
         _ dictionary: CloudDictionary
