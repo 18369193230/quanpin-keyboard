@@ -124,7 +124,10 @@ private struct DictionaryCatalog: Codable {
 /// half of its entries instead of being wiped completely, so a busy
 /// session never falls off a cliff back to all-cold lookups. Purely a
 /// memo: eviction can only cost time, never change a result.
-private struct HalfEvictingCache<Value> {
+/// Internal (not private): QuanpinEngine shares this
+/// mechanism under the unified memory budget instead
+/// of bare dictionaries with cliff eviction.
+struct HalfEvictingCache<Value> {
     // Cost is computed once at insert and stored with the
     // value: eviction used to re-run costOf (a reduce over
     // every row string) for each evicted entry, on whichever
@@ -4796,7 +4799,12 @@ final class Engine {
         accessLock.lock()
         defer { accessLock.unlock() }
         guard let row = bigrams[word] else { return [] }
-        return row.sorted(by: { $0.value > $1.value })
+        // Unified association admission: a single
+        // accidental commit (count 1) used to pin a
+        // bigram to the bar head forever. Habit means
+        // at least two picks.
+        return row.filter { $0.value >= 2 }
+            .sorted(by: { $0.value > $1.value })
             .prefix(8).map(\.key)
     }
 
@@ -4822,7 +4830,9 @@ final class Engine {
             if !t.isEmpty, t != word, !result.contains(t) { result.append(t) }
         }
         if let row = bigrams[word] {
-            for (next, _) in row.sorted(by: { $0.value > $1.value })
+            for (next, count) in row
+                .filter({ $0.value >= 2 })
+                .sorted(by: { $0.value > $1.value })
                 .prefix(8) { add(next) }
         }
         if !word.isEmpty, let db {
@@ -4865,17 +4875,34 @@ final class Engine {
                     }
                 }
                 sqlite3_reset(stmt)
-                for (entry, _) in rows.sorted(by: { $0.1 > $1.1 }) {
+                // Unified admission gate, same floor as
+                // model phrases: dictionary collocations
+                // had no gate at all, so a rare/onomatopoeic
+                // last word filled the bar with its own
+                // compound remainders （嗷 -> 叫/哭/嗷）.
+                // Whole entry and remainder must both be
+                // common enough to tap; filler below only
+                // backfills an empty bar.
+                for (entry, score) in rows
+                    .sorted(by: { $0.1 > $1.1 }) {
                     if result.count >= 14 { break }
-                    if entry.hasPrefix(word) {
-                        add(String(entry.dropFirst(word.count)))
+                    guard score >= 4000,
+                          entry.hasPrefix(word) else { continue }
+                    let rest = String(
+                        entry.dropFirst(word.count))
+                    if rest.count == 1 {
+                        if score >= 4500 { add(rest) }
+                    } else if dictionaryFrequency(rest) >= 3500 {
+                        add(rest)
                     }
                 }
             }
         }
-        for filler in ["的", "了", "是", "在", "和", "就", "也", "都", "不", "有"] {
-            if result.count >= 10 { break }
-            add(filler)
+        if result.isEmpty {
+            for filler in ["的", "了", "是", "在", "和", "就", "也", "都", "不", "有"] {
+                if result.count >= 10 { break }
+                add(filler)
+            }
         }
         return Array(result.prefix(14))
     }

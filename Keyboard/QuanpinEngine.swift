@@ -164,6 +164,30 @@ final class QuanpinEngine {
     /// beam garbage (zssm/sjh). Jianpin buffers beam
     /// from n = 2; full-pinyin buffers keep n >= 4.
     private static let beamJianpinIntercept = 3000
+    /// Composition evidence for guessed lanes
+    /// (initials/mixed): abbreviation typing signals a
+    /// spoken productive phrase （先给/你给）, but the
+    /// lane score was written-corpus word score plus a
+    /// flat prior, so lexicalised formal words （献给）
+    /// systematically buried them (device xgei: 先给
+    /// rank 6). Constituent-char average above the word
+    /// score is compositionality evidence; a fitted
+    /// share of the gap is added back (mixed 80%,
+    /// initials 30% -- sweep in tools/FITTING.md).
+    private static let charBlendMixed = 80
+    private static let charBlendInitials = 30
+    /// Beam word-edge soft cap divisor: the hard cap
+    /// flattened every edge above 5200 to one score
+    /// (kjkj/guandog whole rows tied, order by text).
+    /// Above the cap the spread survives compressed.
+    private static let beamEdgeSoftDiv = 3
+    /// Full-coverage credibility floor for
+    /// non-segmentable buffers: best full score below
+    /// this is beam garbage, not a reading -- prefix
+    /// segment-commit candidates must not be capped
+    /// under it and the typo lane must still run
+    /// (guandog -> 管道工 via one edit).
+    private static let fullCredibleFloor = 1000
 
     // MARK: - State
 
@@ -200,13 +224,32 @@ final class QuanpinEngine {
         let syllables: Int
     }
 
-    private var queryCache: [String: [Row]] = [:]
-    private var edgeCache: [String: [SpanWord]] = [:]
-    private var candidateCache: [String: [Candidate]] = [:]
+    // Unified memory budget (MEMORY-MANAGEMENT.md):
+    // quanpin caches share the shuangpin HalfEvictingCache
+    // mechanism with byte quotas -- bare dictionaries with
+    // key-count-only caps and removeAll() cliff eviction
+    // pinned 3-7MB and churned arena pages (long-session
+    // mem 22.8 -> 53.7MB, frag 75). Quotas: query 1.0MB,
+    // edge 0.25MB, candidate 0.5MB, pairMemo 0.25MB.
+    private var queryCache = HalfEvictingCache<[Row]>(
+        limit: 512, byteLimit: 1_000_000,
+        costOf: { rows in rows.reduce(48) {
+            $0 + 56 + $1.word.utf8.count
+                + $1.pinyin.utf8.count + $1.code.utf8.count } })
+    private var edgeCache = HalfEvictingCache<[SpanWord]>(
+        limit: 512, byteLimit: 250_000,
+        costOf: { words in words.reduce(48) {
+            $0 + 32 + $1.word.utf8.count } })
+    private var candidateCache = HalfEvictingCache<[Candidate]>(
+        limit: 128, byteLimit: 500_000,
+        costOf: { cands in cands.reduce(48) {
+            $0 + 48 + $1.text.utf8.count } })
     /// (last word, word) -> gram pair bonus, across
     /// keystrokes; the fragment cache inside GramModel
     /// is the second level. Capped, cleared whole.
-    private var pairMemo: [String: Int] = [:]
+    private var pairMemo = HalfEvictingCache<Int>(
+        limit: 8192, byteLimit: 250_000,
+        costOf: { _ in 16 })
     /// New fragment probes spent this candidates() call.
     private var gramProbesUsed = 0
     /// Fuzzy options for the candidates() call in
@@ -266,23 +309,27 @@ final class QuanpinEngine {
     func trimCaches() {
         lock.lock()
         defer { lock.unlock() }
-        // Warm half stays: typing usually resumes on the
-        // same buffers after a hide.
-        if candidateCache.count > 64 {
-            candidateCache = Dictionary(
-                uniqueKeysWithValues:
-                    Array(candidateCache.prefix(64)))
-        }
-        if queryCache.count > 1024 {
-            queryCache = Dictionary(
-                uniqueKeysWithValues:
-                    Array(queryCache.prefix(1024)))
-        }
-        if edgeCache.count > 512 {
-            edgeCache = Dictionary(
-                uniqueKeysWithValues:
-                    Array(edgeCache.prefix(512)))
-        }
+        // True half-trim of what is resident (the old
+        // thresholds sat at/above the insert caps, so
+        // hide trimmed nothing and pairMemo was not
+        // trimmed at all).
+        queryCache.trimHalf()
+        edgeCache.trimHalf()
+        candidateCache.trimHalf()
+        pairMemo.trimHalf()
+    }
+
+    /// Quanpin cache occupancy for PerfLog, same format
+    /// as Engine.cacheStats so the unified budget is
+    /// visible in one log line.
+    func cacheStats() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        func kb(_ cost: Int) -> Int { cost / 1024 }
+        return " qpQuery \(queryCache.count)/\(kb(queryCache.totalCost))KB"
+            + " qpEdge \(edgeCache.count)/\(kb(edgeCache.totalCost))KB"
+            + " qpCand \(candidateCache.count)/\(kb(candidateCache.totalCost))KB"
+            + " qpPair \(pairMemo.count)/\(kb(pairMemo.totalCost))KB"
     }
 
     // MARK: - Dictionary file
@@ -356,7 +403,6 @@ final class QuanpinEngine {
         // ~280k rows resident over a long session
         // (1.1.38 mem 21.6 -> 40.3MB). 512 keys still
         // covers a typing session's working set.
-        if queryCache.count > 512 { queryCache.removeAll() }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
                 == SQLITE_OK, let stmt else { return [] }
@@ -424,6 +470,48 @@ final class QuanpinEngine {
         query("SELECT code, pinyin, word, score FROM entries "
               + "WHERE word = ? ORDER BY score DESC LIMIT 4",
               [word], cacheKey: "w\u{1}\(word)")
+    }
+
+    /// Best single-char score, for composition evidence.
+    /// Indexed word lookup through the query cache;
+    /// bounded by the same byte quota.
+    private func charScore(_ ch: Character) -> Int? {
+        byWord(String(ch)).map(\.freq).max()
+    }
+
+    private func compositionBonus(word: String,
+                                  dailyScore: Int,
+                                  percent: Int) -> Int {
+        guard word.count >= 2 else { return 0 }
+        var total = 0
+        for ch in word {
+            guard let score = charScore(ch) else { return 0 }
+            total += score
+        }
+        let avg = total / word.count
+        guard avg > dailyScore else { return 0 }
+        return percent * (avg - dailyScore) / 100
+    }
+
+    /// Boolean segmentation DP with no syllable cap
+    /// (segmentations() caps at 8, so a 9-syllable
+    /// sentence looks non-segmentable to it).
+    private func isSegmentable(_ buf: String) -> Bool {
+        let chars = Array(buf)
+        var reach = [Bool](repeating: false,
+                           count: chars.count + 1)
+        reach[0] = true
+        for pos in 0..<chars.count where reach[pos] {
+            var length = 1
+            while length <= min(6, chars.count - pos) {
+                if Self.syllables.contains(
+                    String(chars[pos..<(pos + length)])) {
+                    reach[pos + length] = true
+                }
+                length += 1
+            }
+        }
+        return reach[chars.count]
     }
 
     // MARK: - Segmentation
@@ -752,7 +840,12 @@ final class QuanpinEngine {
             for row in byInitials(span, limit: 120)
             where row.pinyin.split(separator: " ").count
                     == span.count {
-                offer(row.word, row.freq + Self.offInitials,
+                offer(row.word, row.freq
+                      + compositionBonus(
+                          word: row.word,
+                          dailyScore: row.freq,
+                          percent: Self.charBlendInitials)
+                      + Self.offInitials,
                       span.count)
             }
         }
@@ -768,7 +861,12 @@ final class QuanpinEngine {
                     .joined(separator: "\u{1}")
                 guard seen.insert(key).inserted else { continue }
                 for word in mixedWords(tokens, limit: limit) {
-                    offer(word.word, word.score + Self.offMixed,
+                    offer(word.word, word.score
+                          + compositionBonus(
+                              word: word.word,
+                              dailyScore: word.score,
+                              percent: Self.charBlendMixed)
+                          + Self.offMixed,
                           word.syllables)
                 }
             }
@@ -798,7 +896,6 @@ final class QuanpinEngine {
         var result = best.values.sorted { $0.score > $1.score }
         result = Array(result.prefix(forBeam ? 24 : 120))
         if forBeam {
-            if edgeCache.count > 512 { edgeCache.removeAll() }
             edgeCache[cacheKey] = result
         }
         return result
@@ -846,7 +943,6 @@ final class QuanpinEngine {
         // not loaded): do not memoize the 0, or pairs
         // probed before install stay 0 after it lands.
         guard let best else { return 0 }
-        if pairMemo.count > 8192 { pairMemo.removeAll() }
         pairMemo[key] = best
         return best
     }
@@ -916,7 +1012,14 @@ final class QuanpinEngine {
                     for edge in edges.prefix(12) {
                         let eff: Int
                         if edge.syllables >= 2 {
-                            eff = min(edge.score, Self.beamEdgeCap)
+                            let capped = edge.score
+                                <= Self.beamEdgeCap
+                                ? edge.score
+                                : Self.beamEdgeCap
+                                    + (edge.score
+                                        - Self.beamEdgeCap)
+                                        / Self.beamEdgeSoftDiv
+                            eff = capped
                                 + 1800 * (edge.syllables - 1)
                         } else {
                             // Compress, don't cap: common
@@ -1246,10 +1349,18 @@ final class QuanpinEngine {
         // word exists; .fuzzy lane-isolated in rerank.
         // Bounded: dead-end path only, ~5 variants per
         // letter, indexed lookups, beam calls capped at 8.
-        if n >= 5,
-           !best.keys.contains(where: {
-               $0.hasSuffix("\u{1}\(n)")
-           }) {
+        let fullNow = best.compactMap { key, value -> Int? in
+            key.hasSuffix("\u{1}\(n)") ? value.0 : nil
+        }
+        // Dead end = no full coverage, or (non-segmentable
+        // buffer only) best full coverage is beam garbage
+        // below the credibility floor. A segmentable long
+        // sentence legitimately scores low normalised and
+        // must not trigger correction variants.
+        let deadEnd = fullNow.isEmpty
+            || (!isSegmentable(buf)
+                && (fullNow.max() ?? 0) < Self.fullCredibleFloor)
+        if n >= 5, deadEnd {
             let neighbours: [Character: String] = [
                 "q": "wa", "w": "qeas", "e": "wrds",
                 "r": "etdf", "t": "ryfg", "y": "tugh",
@@ -1346,7 +1457,9 @@ final class QuanpinEngine {
         let fullScores = best.compactMap { key, value -> Int? in
             key.hasSuffix("\u{1}\(n)") ? value.0 : nil
         }
-        if let bestFull = fullScores.max() {
+        if let bestFull = fullScores.max(),
+           isSegmentable(buf)
+               || bestFull >= Self.fullCredibleFloor {
             let cap = bestFull - 150
             for (key, value) in best where value.0 > cap {
                 let parts = key.split(separator: "\u{1}")
@@ -1404,9 +1517,6 @@ final class QuanpinEngine {
             return $0.text < $1.text
         }
         ranked = Array(ranked.prefix(fullSet ? 400 : 80))
-        if candidateCache.count > 128 {
-            candidateCache.removeAll()
-        }
         candidateCache[cacheKey] = ranked
         return ranked
     }
@@ -1448,6 +1558,21 @@ final class QuanpinEngine {
         }
         for key in keys {
             learning[key, default: [:]][word, default: 0] += 1
+        }
+        // Leaf cap as well as key cap: inner rows were
+        // unbounded, so 4000 keys could pin far more
+        // than the budget intends.
+        let leaves = learning.values.reduce(0) {
+            $0 + $1.count
+        }
+        if leaves > 12000 {
+            for key in Array(learning.keys) {
+                learning[key] = learning[key]?
+                    .filter { $0.value >= 2 }
+                if learning[key]?.isEmpty == true {
+                    learning[key] = nil
+                }
+            }
         }
         if learning.count > 4000 {
             // Prune weakest keys; learning is a boost, not

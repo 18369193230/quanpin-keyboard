@@ -889,7 +889,10 @@ final class VimeMLReranker {
                     && !badStart.contains(first)
                     && !badEnd.contains(last)
             }
-            let pool = usable.isEmpty ? finished : usable
+            // No fallback to the unfiltered pool: when
+            // every finished phrase is fragment debris,
+            // an empty bar beats guaranteed garbage.
+            let pool = usable
             var ranked = pool.sorted {
                 rankScore($0) > rankScore($1)
             }
@@ -924,24 +927,33 @@ final class VimeMLReranker {
                     }
                 }
                 if !gain.isEmpty {
+                    // Gain capped and down-weighted: PMI
+                    // gain is largest exactly when the
+                    // context is rare (onomatopoeia), where
+                    // it reverse-rewarded context-specific
+                    // debris to the head of the bar.
+                    func cappedGain(_ text: String) -> Double {
+                        min(gain[text] ?? 0, 1.5)
+                    }
                     ranked = ranked.sorted {
                         rankScore($0)
-                            + 0.5 * (gain[$0.text] ?? 0)
+                            + 0.3 * cappedGain($0.text)
                             > rankScore($1)
-                            + 0.5 * (gain[$1.text] ?? 0)
+                            + 0.3 * cappedGain($1.text)
                     }
                 }
             }
             var phrases: [String] = []
-            // Relative-confidence gate: phrases whose
-            // per-char logp trails the best by >2 nats
-            // are filler; returning 2-3 plausible ones
-            // beats padding the bar to 5 with debris.
-            // Always keep the best two so the feature
-            // still shows whenever it ran.
+            // Relative-confidence gate plus an absolute
+            // floor: the old "always keep the best two"
+            // guaranteed the two least-bad garbage
+            // phrases a bar slot when the whole pool was
+            // debris. Association still always runs;
+            // below the floor it simply shows nothing.
             let bestAvg = ranked.first.map {
                 $0.score / Double($0.text.count)
             } ?? 0
+            guard bestAvg >= -7.0 else { return nil }
             for hyp in ranked {
                 if phrases.count >= 2,
                    hyp.score / Double(hyp.text.count)

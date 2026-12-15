@@ -1498,10 +1498,17 @@ private struct ColorWheelView: View {
                     .overlay(Circle().stroke(
                         Color.white, lineWidth: 3))
                     .shadow(radius: 2)
+                    // One angle convention everywhere:
+                    // the angular gradient starts red at
+                    // 90 degrees (bottom) and sweeps
+                    // clockwise, so hue h sits at screen
+                    // angle 90 + h*360. Marker and touch
+                    // used h*360, a 90-degree offset --
+                    // marker on green-cyan picked blue.
                     .offset(
-                        x: cos(hue * 2 * .pi)
+                        x: cos((hue + 0.25) * 2 * .pi)
                             * saturation * radius,
-                        y: sin(hue * 2 * .pi)
+                        y: sin((hue + 0.25) * 2 * .pi)
                             * saturation * radius)
             }
             .frame(width: size, height: size)
@@ -1513,7 +1520,8 @@ private struct ColorWheelView: View {
                     let dist = sqrt(dx * dx + dy * dy)
                     saturation = min(1, dist / radius)
                     var angle = atan2(dy, dx) / (2 * .pi)
-                    if angle < 0 { angle += 1 }
+                        - 0.25
+                    angle -= floor(angle)
                     hue = angle
                     onChange()
                 })

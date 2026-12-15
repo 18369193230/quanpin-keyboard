@@ -773,6 +773,12 @@ private var rerankWork: DispatchWorkItem?
         // Candidate strip buttons and expand grid.
         stripButtons.forEach { $0.removeFromSuperview() }
         stripButtons = []
+        // The strong letter-key array was the one
+        // reference teardown missed: every retained
+        // idle controller kept 26 glass keys (labels,
+        // popup, constraints) alive off-screen, pinning
+        // arena pages (keys 111-137 at vc 4-5).
+        letterKeyButtons = []
         expandStack.arrangedSubviews.forEach {
             $0.removeFromSuperview()
         }
@@ -6368,6 +6374,12 @@ private var rerankWork: DispatchWorkItem?
         // Models love echoing the last committed word back; the
         // prompt forbids it, this enforces it.
         guard word != lastCommittedWord else { return }
+        // Unified association admission: cloud words
+        // pass the same dictionary floor as model
+        // phrases (or a learned-bigram hit), instead of
+        // being the one ungated lane.
+        guard Engine.shared.dictionaryWordScore(word) >= 4000
+            || assocSuggestions.contains(word) else { return }
         let alreadyShown = assocSuggestions.contains(word)
         let cloudShown = assocSuggestions.filter {
             llmMarkedWords.contains($0)

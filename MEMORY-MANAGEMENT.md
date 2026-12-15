@@ -236,3 +236,21 @@ key p95 ≤1.5ms、strip p95 ≤4ms。超线先查档位（tier 行）与池（c
     分层包缩 192px 宽（三图常驻约 330KB 解码）。不砍
     功能。验证：长用 mem/frag 对照 57.0/75.1 降、peak
     不再 61 量级，联想照出、打字 p95 不变。
+
+## 2026-12-15 全拼子系统进统一预算（长用 22.8→53.7MB 审计）
+
+根源：全拼引擎四缓存是裸字典（只有 key 数上限、无字节上限、不在日志里），
+trim 阈值在插入上限之上等于没裁，满了 removeAll 清仓回填 churn 钉页；
+letterKeyButtons 强引用数组 teardown 没清，闲置 VC 各钉 26 个玻璃键；
+phrase 池约 7MB 常驻未计入预算。
+
+- 全拼缓存换 HalfEvictingCache（与双拼同一机制）：qpQuery 1.0MB /
+  qpEdge 0.25MB / qpCand 0.5MB / qpPair 0.25MB，半淘汰、hide 真 trimHalf
+  （含 pairMemo），日志 cacheLine 增加全拼四项。引擎缓存总账：
+  双拼 4.5MB 配额实占约 0.4MB，全拼 2.0MB 以内，合计仍按 ≤4.5MB
+  量级管理，新增常驻先对账。
+- tearDownViewTree 清 letterKeyButtons，keys 与 vc 脱钩。
+- phrase 池（box 17×221KB + step scratch 约 3.4MB ≈ 7MB）计入预算：
+  hide 释放已落地，在屏常驻按模型子系统计，长用稳态目标据此重校，
+  不再用池化前的 ≤40MB 口径判读。
+- 全拼 learning 补叶上限 12000（只裁 key 数时内层行无界）。

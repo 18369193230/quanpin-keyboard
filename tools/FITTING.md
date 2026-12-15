@@ -130,3 +130,42 @@ Log evidence mapped to mechanisms, one model:
 Merged-dict eval mirror gaps unchanged (czg/yhl
 addon daily-band rows; device shadow mapping ranks
 as base). Guards added to eval main for all four.
+
+## 2026-12-15 device batch 3 (xgei/flattening/dead-end)
+
+Mechanism, not case rules. Three saturation/gate
+points in one model:
+- Guessed lanes (initials/mixed) scored written-corpus
+  word score + flat prior only; abbreviation typing
+  signals a spoken productive phrase, and no
+  composition evidence entered the lane, so formal
+  lexicalised words buried them (xgei 先给 rank 5
+  behind 献给/写给; same class xshuo/xchi/ngei/jgei
+  ranks 5-13). Beam composition could not compete:
+  single-initial edges keep top-6 chars （先 not among
+  them) and the beam intercept is jianpin-only.
+  Feature: constituent-char average above word score
+  added back at a fitted share (mixed 80%, initials
+  30%; sweep mixed 30/50/80/100 x initials 0/20/30:
+  80/30 is the knee -- initials top1/top3 18/25 ->
+  20/26, mixed set 4/6 -> 7/12, xgei 先给 rank 1,
+  献给/写给 off the top; 100 breaks lane cases).
+- Hard caps flattened whole rows to one score (beam
+  edge cap 5200: kjkj/guandog top4 all tied, order by
+  text). Edge cap is now soft: above-cap spread
+  survives compressed /3 (sweep 2/3/4/8/16: /3 keeps
+  yhl/czg guards; sentences top1 26 -> 25, top3 28
+  kept, overall objective up via initials/mixed).
+- Dead-end gate only fired with zero full coverage;
+  long garbage buffers got full-coverage beam debris
+  (score < 0) that capped prefix segment-commit
+  candidates underneath and never ran correction.
+  Credibility floor 1000 on non-segmentable buffers
+  only (segmentable sentences legitimately score low
+  normalised; segmentation check is a boolean DP --
+  segmentations() caps at 8 syllables and misclassifies
+  9-syllable sentences): below floor, prefix cap does
+  not apply and the typo lane runs (guandog -> 管道工
+  rank 0, guabdibgzhu/guandogzhu segment-commit
+  first). kckjvvvkkjcxxk stays prefix segment-commit
+  （看出/开车/课程， spread by soft cap).

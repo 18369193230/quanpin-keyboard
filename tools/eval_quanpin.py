@@ -71,6 +71,8 @@ def _param(name, default):
 # the fitted feature weights, not per-case patches.
 OFF_INITIALS = _param("QP_OFF_INITIALS", -450)
 OFF_MIXED = _param("QP_OFF_MIXED", -250)
+CHAR_BLEND = _param("QP_CHAR_BLEND", 80)  # percent, mixed lane
+CHAR_BLEND_INIT = _param("QP_CHAR_BLEND_INIT", 30)
 OFF_TAIL = _param("QP_OFF_TAIL", -800)
 OFF_TAIL_JIANPIN = _param("QP_OFF_TAIL_JIANPIN", -2600)
 OFF_SINGLE_INITIAL = _param("QP_OFF_SINGLE_INITIAL", -2200)
@@ -83,6 +85,7 @@ BEAM_WORD_PENALTY = _param("QP_BEAM_WORD_PENALTY", 4800)
 # real words win; zero-initial syllables (a/o/e) mid-buffer
 # are almost always a mis-split, penalised further.
 BEAM_EDGE_CAP = 5200
+BEAM_EDGE_SOFT = _param("QP_BEAM_EDGE_SOFT", 3)  # divisor above cap, 0=hard
 BEAM_SINGLE_PENALTY = 0
 BEAM_ZERO_INITIAL_PENALTY = -1000
 # A multi-syllable exact reading (xi an = 西安) must stay
@@ -129,6 +132,7 @@ BEAM_MIXED_EXTRA = _param("QP_BEAM_MIXED_EXTRA", 0)
 # 3013, order decided by text sort). Soft cap keeps the
 # spread, compressed.
 PREFIX_SOFT_CAP_DIV = _param("QP_PREFIX_SOFT_CAP_DIV", 4)
+FULL_CREDIBLE_FLOOR = _param("QP_FULL_FLOOR", 1000)
 BEAM_MIN_JIANPIN = _param("QP_BEAM_MIN_JIANPIN", 2)
 # Gram collocation (wanxiang RIME-LMDG distilled table, same
 # file GramModel.swift mmaps): adjacent-word fragment
@@ -257,6 +261,32 @@ class QuanpinEngine:
                     "GROUP BY word"):
                 self.shadow[word] = score
 
+    def char_avg(self, word):
+        if not hasattr(self, "_char_scores"):
+            self._char_scores = {}
+            for w, s in self.db.execute(
+                    "SELECT word, max(score) FROM entries "
+                    "WHERE length(word) = 1 GROUP BY word"):
+                self._char_scores[w] = s
+        vals = [self._char_scores.get(ch) for ch in word]
+        if any(v is None for v in vals) or not vals:
+            return None
+        return sum(vals) / len(vals)
+
+    def composition_bonus(self, word, daily_score, pct=None):
+        if pct is None:
+            pct = CHAR_BLEND
+        # Guessed lanes (initials/mixed): abbreviation typing
+        # signals a spoken productive phrase; written-corpus
+        # word score alone buries those under lexicalised
+        # formal words. Constituent-char evidence adds back.
+        if not pct or len(word) < 2:
+            return 0
+        avg = self.char_avg(word)
+        if avg is None or avg <= daily_score:
+            return 0
+        return int(pct * (avg - daily_score) / 100)
+
     def freq(self, score, word):
         if score > 7000 and len(word) > 1:
             shadow = self.shadow.get(word, 3500)
@@ -345,6 +375,20 @@ class QuanpinEngine:
         walk(0, [])
         out.sort(key=lambda s: (len(s), [-len(x) for x in s]))
         return out[:cap]
+
+    def is_segmentable(self, buf):
+        # Boolean DP, no syllable cap: segmentations()
+        # caps at 8 syllables, so a 9-syllable sentence
+        # looks non-segmentable to it.
+        reach = [False] * (len(buf) + 1)
+        reach[0] = True
+        for pos in range(len(buf)):
+            if not reach[pos]:
+                continue
+            for length in range(1, min(6, len(buf) - pos) + 1):
+                if buf[pos:pos + length] in SYLLABLES:
+                    reach[pos + length] = True
+        return reach[len(buf)]
 
     def tokenizations(self, buf, max_tokens=6, cap=96):
         """Splits into tokens, each a full syllable or a bare
@@ -559,7 +603,9 @@ class QuanpinEngine:
         if allow_initials and 2 <= len(span) <= (4 if for_beam else 10):
             for pinyin, word, score in self.by_initials(span, 120):
                 if len(pinyin.split()) == len(span):
-                    offer(word, daily(score, word) + OFF_INITIALS
+                    offer(word, daily(score, word)
+                          + self.composition_bonus(word, daily(score, word), CHAR_BLEND_INIT)
+                          + OFF_INITIALS
                           + (BEAM_INITIALS_EXTRA if for_beam else 0), len(span))
         if allow_initials and len(span) <= (16 if for_beam else 20):
             seen = set()
@@ -575,7 +621,9 @@ class QuanpinEngine:
                     continue
                 seen.add(key)
                 for word, score, syl in self.mixed_words(tokens, limit):
-                    offer(word, daily(score, word) + OFF_MIXED
+                    offer(word, daily(score, word)
+                          + self.composition_bonus(word, daily(score, word))
+                          + OFF_MIXED
                           + (BEAM_MIXED_EXTRA if for_beam else 0), syl)
         if (for_beam and allow_initials and len(span) == 1
                 and span in INITIAL_LETTERS):
@@ -643,8 +691,10 @@ class QuanpinEngine:
                 for total, text, words, syl, last, taken in current:
                     for word, score, wsyl in edges[:12]:
                         if wsyl >= 2:
-                            eff = (min(score, BEAM_EDGE_CAP)
-                                   + 1800 * (wsyl - 1))
+                            capped = min(score, BEAM_EDGE_CAP)
+                            if BEAM_EDGE_SOFT and score > BEAM_EDGE_CAP:
+                                capped += (score - BEAM_EDGE_CAP) // BEAM_EDGE_SOFT
+                            eff = capped + 1800 * (wsyl - 1)
                         else:
                             # Compress, don't cap: common
                             # chars must still outrank rare
@@ -837,7 +887,15 @@ class QuanpinEngine:
         # as .fuzzy on device. Bounded: dead-end path
         # only, ~5 variants per letter, indexed lookups,
         # beam calls capped.
-        if n >= 5 and not any(c == n for _, c in best):
+        _full_now = [s for (_, c), s in best.items() if c == n]
+        # Credibility floor only for buffers that do not
+        # segment into syllables: a segmentable long
+        # sentence legitimately scores low normalised,
+        # a non-segmentable buffer whose best full
+        # coverage is beam garbage is a dead end.
+        _dead_end = not self.is_segmentable(buf) and (
+            not _full_now or max(_full_now) < FULL_CREDIBLE_FLOOR)
+        if n >= 5 and (not _full_now or _dead_end):
             neighbours = {
                 "q": "wa", "w": "qeas", "e": "wrds", "r": "etdf",
                 "t": "ryfg", "y": "tugh", "u": "yijh",
@@ -886,7 +944,8 @@ class QuanpinEngine:
             offer(buf, 0, n)  # dictionary missing entirely
 
         full_scores = [s for (_, c), s in best.items() if c == n]
-        if full_scores:
+        if full_scores and (self.is_segmentable(buf)
+                            or max(full_scores) >= FULL_CREDIBLE_FLOOR):
             cap = max(full_scores) - 150
             for (text, consumed), score in list(best.items()):
                 if consumed < n and score > cap:
@@ -1012,6 +1071,19 @@ INITIALS_CASES = [
 # (device bu'shi case: addon overlay had nulled 不是's
 # pinyin; with dual-key addons the exact row is back and
 # this set guards the ranking discipline).
+# Mixed input (bare initial + full syllable): spoken
+# productive phrases must not be buried by lexicalised
+# formal words (device xgei: wanted 先给, got 献给).
+MIXED_CASES = [
+    ("xgei", "先给"), ("xshuo", "先说"), ("xkan", "先看"),
+    ("xchi", "先吃"), ("xqu", "先去"), ("xmai", "先买"),
+    ("xdao", "先到"), ("xzuo", "先做"), ("wgei", "我给"),
+    ("ngei", "你给"), ("tgei", "他给"), ("bgei", "不给"),
+    ("hgei", "还给"), ("zgei", "再给"), ("dgei", "都给"),
+    ("ygei", "也给"), ("jgei", "就给"), ("nhma", "你好吗"),
+    ("nihaom", "你好吗"),
+]
+
 EXACT_CASES = [
     ("bushi", "不是"), ("meiyou", "没有"), ("women", "我们"),
     ("tamen", "他们"), ("keyi", "可以"), ("zhidao", "知道"),
@@ -1053,6 +1125,7 @@ def main():
         print(f"{mark} {buf:<38} want {want} rank {rank} "
               f"top1 {cands[0][0] if cands else '-'}")
     for label, cases in (("initials", INITIALS_CASES),
+                         ("mixed", MIXED_CASES),
                          ("exact", EXACT_CASES)):
         t1 = t3 = 0
         for buf, want in cases:
@@ -1104,6 +1177,33 @@ def main():
     failures += 0 if ok else 1
     print(f"{'PASS' if ok else 'FAIL'} anjm prefix spread "
           f"{sorted(prefix_scores, reverse=True)}")
+    # Device batch 2026-12-15 (xgei/flattening/long
+    # dead-end): composition evidence in guessed lanes,
+    # soft beam edge cap, credibility floor.
+    xgei = engine.candidates("xgei", full_set=True)
+    ok = _rank(xgei, "先给", 4) < 3 and xgei[0][0] not in (
+        "献给", "写给")
+    failures += 0 if ok else 1
+    print(f"{'PASS' if ok else 'FAIL'} xgei 先给 "
+          f"rank {_rank(xgei, '先给', 4)} top1 {xgei[0][0]}")
+    for buf in ("kjkj", "guandog"):
+        c = engine.candidates(buf, full_set=True)
+        spread = len({sc for _, sc, _ in c[:4]})
+        ok = spread >= 3
+        failures += 0 if ok else 1
+        print(f"{'PASS' if ok else 'FAIL'} {buf} "
+              f"top4 score spread {spread} {c[:4]}")
+    gd = engine.candidates("guandog", full_set=True)
+    ok = _rank(gd, "管道工", 7) < 3
+    failures += 0 if ok else 1
+    print(f"{'PASS' if ok else 'FAIL'} guandog 管道工 "
+          f"rank {_rank(gd, '管道工', 7)}")
+    for buf in ("guabdibgzhu", "guandogzhu"):
+        c = engine.candidates(buf, full_set=True)
+        ok = bool(c) and c[0][2] < len(buf)
+        failures += 0 if ok else 1
+        print(f"{'PASS' if ok else 'FAIL'} {buf} "
+              f"segment-commit first {c[:3]}")
     # Fuzzy pinyin: enabled options reach the fuzzy
     # reading; disabled, it must not surface in top 10.
     fuzzy_cases = [

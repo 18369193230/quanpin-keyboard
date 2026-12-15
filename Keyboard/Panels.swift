@@ -1241,6 +1241,7 @@ final class SettingsPanelView: UIView {
         perfButton.addAction(UIAction { [weak self] _ in
             self?.onCopyPerfLog?()
             PerfLog.cacheLine = Engine.shared.cacheStats()
+                + QuanpinEngine.shared.cacheStats()
             UIPasteboard.general.string = PerfLog.summary()
         }, for: .touchUpInside)
 
