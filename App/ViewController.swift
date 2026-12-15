@@ -583,6 +583,14 @@ private struct HomeView: View {
                         requestStatus = "已记录，下次打开键盘时自动检查并导入"
                     }
                 }
+            } header: {
+                Text("词库")
+            } footer: {
+                Text(SharedContainer.isAvailable
+                    ? "词库保存在共享容器里，这里更新完键盘下次打开自动生效。"
+                    : "共享容器不可用，词库保存在键盘里，这里点完下次打开键盘自动执行。")
+            }
+            Section {
                 Button("从剪贴板批量导入到剪贴板历史（每行一条）") {
                     let text = UIPasteboard.general.string ?? ""
                     let separator = text.contains("\n---\n")
@@ -603,12 +611,6 @@ private struct HomeView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-            } header: {
-                Text("词库")
-            } footer: {
-                Text(SharedContainer.isAvailable
-                    ? "词库保存在共享容器里，这里更新完键盘下次打开自动生效。"
-                    : "共享容器不可用，词库保存在键盘里，这里点完下次打开键盘自动执行。")
             }
         }
         .navigationTitle("词库设置")
