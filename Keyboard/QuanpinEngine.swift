@@ -1262,8 +1262,8 @@ final class QuanpinEngine {
             }.joined(separator: " ")
             var out: [SpanWord] = []
             for (kind, band, window) in [
-                (6, "score <= 7000", 300),
-                (7, "score > 7000", 20),
+                (UInt8(6), "score <= 7000", 300),
+                (UInt8(7), "score > 7000", 20),
             ] {
                 for row in query(
                     "SELECT code, pinyin, word, score "
