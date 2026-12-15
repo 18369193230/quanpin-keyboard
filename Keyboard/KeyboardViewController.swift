@@ -4491,7 +4491,7 @@ private var rerankWork: DispatchWorkItem?
     /// controller appearing/disappearing can steal or
     /// clear it while this one stays on screen -- then
     /// no press ever woke the cat and it sat ducked on
-    /// the T/Y keys with faded arms (user 2026-12-15).
+    /// the O/P keys with faded arms (user 2026-12-15).
     /// Re-asserted from refreshTopBar (typing path)
     /// whenever the slot is not ours.
     private func registerCatPatHook() {

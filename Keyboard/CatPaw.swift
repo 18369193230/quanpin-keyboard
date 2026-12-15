@@ -59,14 +59,14 @@ enum CatPawStyle: String, CaseIterable {
 ///
 /// Idle: 1.2s after the last press (or after
 /// appearing) the cat sinks down behind the top key
-/// row (user: hide behind the T/Y keys, not at the
+/// row (user: hide behind the O/P keys, not at the
 /// very top edge) -- the whole cat sinks 28pt at a
 /// constant speed behind a FIXED clip line at y=57
 /// (just above the top-row key faces, under the 54pt
 /// top bar), so bell, chin, mouth, nose and eyes
 /// submerge behind the keys one after another and
 /// only the ear tips and forehead peek out above
-/// T/Y. The clip height must NOT animate: shrinking
+/// O/P. The clip height must NOT animate: shrinking
 /// it compressed every part's crossing into the last
 /// frames and the body vanished in one jump (user
 /// video). Arms fade with the sink. The next press
@@ -152,7 +152,7 @@ final class CatPawView: UIView {
 
     // Geometry, fractions of the supplied artwork:
     // cat layer 712x739 displayed 48pt wide, shifted
-    // down so the body sits flush on the T/Y keys
+    // down so the body sits flush on the O/P keys
     // instead of floating at the top edge (user
     // 2026-12-15); shoulders at (253, 642) / (459, 642);
     // neck pivot (356, 640) just under the collar; arm
@@ -161,7 +161,16 @@ final class CatPawView: UIView {
     // crops the top segment), so at wide swing angles
     // nothing pokes out the far side of the head; the
     // flat root stays buried under the head/collar.
-    private var centerX: CGFloat { bounds.width / 2 }
+    /// Perch anchor: the O/P key boundary (user
+    /// 2026-12-15, moved from T/Y). Top row is ten
+    /// equal keys with 6pt side margins and 5pt
+    /// spacing, so the O/P boundary sits at
+    /// 0.9 * width - 2.8; the plain 0.9 fraction is
+    /// within a hair of it at any keyboard width and
+    /// keeps the 48pt cat inside the right edge.
+    /// Everything else (shoulders, neck, rest paws,
+    /// duck clip) is anchor-relative and unchanged.
+    private var centerX: CGFloat { bounds.width * 0.9 }
     private let catWidth: CGFloat = 48
     private let catYOffset: CGFloat = 12
     private var catHeight: CGFloat { catWidth * 739 / 712 }
@@ -183,7 +192,7 @@ final class CatPawView: UIView {
     }
     /// Rest pose: shaft nearly fully retracted and the
     /// paw slightly squashed, total leg ~14pt below the
-    /// shoulder, paws resting on the T/Y key tops --
+    /// shoulder, paws resting on the O/P key tops --
     /// not the 41pt stilts of the full-length arm.
     private let restShaftScale: CGFloat = 0.12
     private let restPawScale: CGFloat = 0.8
@@ -205,11 +214,11 @@ final class CatPawView: UIView {
     /// Ducked: clip keeps only above this y visible --
     /// just above the top-row key faces (54pt top bar
     /// plus a hair), so the sunk head hides behind the
-    /// T/Y keys with ears peeking over them.
+    /// O/P keys with ears peeking over them.
     private let duckMaskHeight: CGFloat = 57
     /// How far the cat sinks when ducked: with the
     /// 12pt downward shift, ear tips land ~40pt, eyes
-    /// below the clip line, ears peeking over T/Y.
+    /// below the clip line, ears peeking over O/P.
     private let duckSink: CGFloat = 28
     private let idleDelay: TimeInterval = 1.2
 
@@ -377,7 +386,7 @@ final class CatPawView: UIView {
             // The clip views NEVER move: transforming a
             // clip view moves its clipping window with
             // the cat, so the sunk cat stayed fully
-            // visible sitting on the T/Y keys instead
+            // visible sitting on the O/P keys instead
             // of submerging behind them (user screenshot
             // 2026-12-15). The sink lives on the inner
             // sink layers; the clip line stays at y=57.
@@ -422,7 +431,7 @@ final class CatPawView: UIView {
         // the paw reaches the pressed key at any
         // distance while rest legs stay short. Rest
         // pose splays slightly outward, paws on the
-        // T/Y key tops beside the bell.
+        // O/P key tops beside the bell.
         for (index, side) in [CGFloat(-1), 1].enumerated() {
             let container = armContainers[index]
             container.bounds = .zero
@@ -499,8 +508,13 @@ final class CatPawView: UIView {
     /// right by horizontal distance, down by row depth,
     /// clamped so they stay inside the iris.
     private func lookAt(keyCenter: CGPoint) {
+        // Normalize by the longer side from the O/P
+        // perch, else gaze pins at full-left for
+        // almost every key.
         let dx = max(-1, min(1,
-            (keyCenter.x - centerX) / max(1, bounds.width / 2)))
+            (keyCenter.x - centerX)
+                / max(1, max(centerX,
+                             bounds.width - centerX))))
             * 1.2
         let dy = max(0, min(1,
             (keyCenter.y - neckY) / 140)) * 1.0
@@ -669,7 +683,9 @@ final class CatPawView: UIView {
         // proportional to horizontal distance. Positive
         // rotation.z tips the top of the head right.
         let tilt = max(-1, min(1,
-            (target.x - centerX) / max(1, bounds.width / 2)))
+            (target.x - centerX)
+                / max(1, max(centerX,
+                             bounds.width - centerX))))
             * maxHeadTilt
         let startTilt = headLayer.presentation()?
             .value(forKeyPath: "transform.rotation.z")
@@ -744,7 +760,7 @@ final class CatPawView: UIView {
         // if state desynced (duck fade applied but
         // isDucked cleared by stop/start), an early
         // return here left the hands faded out for
-        // good -- cat sunk on T/Y, hands never reach.
+        // good -- cat sunk on O/P, hands never reach.
         for arm in armContainers {
             arm.removeAnimation(forKey: "duckFade")
             arm.opacity = 1
@@ -758,7 +774,7 @@ final class CatPawView: UIView {
     /// container by the same amount so the stack never
     /// separates, while the clip views stay fixed at
     /// y=57 -- that fixed clip line is what makes the
-    /// parts submerge behind the T/Y keys one after
+    /// parts submerge behind the O/P keys one after
     /// another. (Transforming the clip views instead
     /// moved the window with the cat and nothing ever
     /// hid.) The head tilt lives on headLayer inside
