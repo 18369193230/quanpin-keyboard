@@ -264,7 +264,13 @@ final class KeyboardViewController: UIInputViewController {
     /// glance while validating.
     private var modelMarkedWords: Set<String> = []
     private var modelAssocGeneration = 0
-    private var modelAssocCache: [String: [String]] = [:]
+    // Same HalfEvictingCache mechanism as the engine
+    // caches: the old dictionary cliff-cleared at 61
+    // entries (alloc/free churn + cold association).
+    private var modelAssocCache = HalfEvictingCache<String, [String]>(
+        limit: 60, byteLimit: 65_536,
+        costOf: { words in words.reduce(48) {
+            $0 + 48 + $1.utf8.count } })
     /// Learned-bigram head of the association bar; model
     /// phrases insert behind these, ahead of dictionary
     /// collocations and fillers.
@@ -2050,9 +2056,11 @@ private var rerankWork: DispatchWorkItem?
         // Header like WeChat: code on the left (ni'hk), 词频/单字 tabs.
         var pairs: [String] = []
         if isQuanpin {
-            pairs = QuanpinEngine.shared
-                .segmentBoundaries(for: buffer).map(\.title)
-            if pairs.isEmpty { pairs = [buffer] }
+            // Same segmentation as the composing preview
+            // (ni'hao, r'sh for jianpin initial units).
+            pairs = [QuanpinEngine.shared
+                .preview(for: buffer)
+                .replacingOccurrences(of: " ", with: "'")]
         } else {
             var rest = buffer
             while rest.count >= 2 {
@@ -2078,21 +2086,22 @@ private var rerankWork: DispatchWorkItem?
         // Left sidebar: 全部 + one entry per syllable; tapping a syllable
         // filters to candidates covering up to that syllable.
         expandSidebar.subviews.forEach { $0.removeFromSuperview() }
-        // Jianpin buffers do not segment, so
-        // segmentBoundaries is empty and the sidebar
-        // showed a bare 全部 with blank space below
-        // (shuangpin always labels its pairs). Label
-        // per typed letter through the same rendering
-        // and filter mechanism: tapping y/yh/yhl filters
-        // to that prefix's candidates, exactly like a
-        // syllable entry filters to its prefix.
+        // Jianpin buffers do not segment into syllables,
+        // so segmentBoundaries is empty. Sidebar entries
+        // are cumulative typed prefixes (r/rs/rsh,
+        // y/yh/yhl): each title is exactly the filter
+        // scope it selects, and every initial-unit parse
+        // boundary (r|sh and r|s|h) has an entry. Bare
+        // per-letter titles (r/s/h) mislabelled the
+        // consumed-2/3 filters.
         let boundaries: [(title: String, consumed: Int)]
         if isQuanpin {
             let segmented = QuanpinEngine.shared
                 .segmentBoundaries(for: buffer)
             boundaries = segmented.isEmpty
                 ? buffer.enumerated().map {
-                    (title: String($0.element),
+                    (title: String(buffer.prefix(
+                        $0.offset + 1)),
                      consumed: $0.offset + 1)
                 }
                 : segmented
@@ -5654,11 +5663,39 @@ private var rerankWork: DispatchWorkItem?
                 let beamBest = slots.filter {
                     head[$0].source == .beamClean
                 }.compactMap { effectiveScores[$0] }.max()
+                // Exact-lane model evidence at the derived
+                // log-prior slope, centred on the group's
+                // exact mean so lane-vs-lane level is
+                // unchanged: dictionary score is
+                // 1000*log10(weight+1) (build_unified_dict),
+                // i.e. 434 points per nat, but the blend
+                // weighed model logp at 200 for every lane.
+                // Single-char exact gaps （诺 5307 vs 挪
+                // 4664, 见 6539 vs 键 5708) then needed
+                // 3.2-4.2 nats of context to overturn --
+                // context the model had （小猫挪） but the
+                // blend could not spend. Centring keeps
+                // exact-vs-beam comparisons at the old
+                // level on average; only exact-vs-exact
+                // spread widens to the derived slope.
+                let exactLogps = slots.filter {
+                    head[$0].source == .exact
+                        || head[$0].source == .cloudDict
+                }.compactMap { effectiveScores[$0] }
+                let exactMeanLogp = exactLogps.isEmpty
+                    ? 0
+                    : exactLogps.reduce(0, +)
+                        / Double(exactLogps.count)
                 func blend(_ slot: Int) -> Double {
                     let model = effectiveScores[slot] ?? 0
                     var key = model
                         * Self.rerankWeight(for: head[slot].source)
                         + Double(head[slot].score)
+                    if head[slot].source == .exact
+                        || head[slot].source == .cloudDict {
+                        key += Self.rerankExactExtraWeight
+                            * (model - exactMeanLogp)
+                    }
                     // Gram term: collocation score in [0, 2],
                     // same for every lane (lane isolation
                     // above still applies, so a correction
@@ -5920,6 +5957,11 @@ private var rerankWork: DispatchWorkItem?
     /// that, which is exactly why the values stay equal
     /// until measured.
     private static let rerankExactWeight = 200.0
+    /// Extra exact-lane weight above the base 200,
+    /// applied to logp centred on the group's exact
+    /// mean (see blend): 200 + 234 = 434 = 1000/ln(10),
+    /// the dictionary score's log-prior slope.
+    private static let rerankExactExtraWeight = 234.0
     private static let rerankBeamWeight = 200.0
     private static let rerankCorrectionWeight = 200.0
 
@@ -6794,9 +6836,6 @@ private var rerankWork: DispatchWorkItem?
                     && Engine.shared.dictionaryWordScore($0) >= 4000
             }
             self.modelAssocCache[context] = phrases
-            if self.modelAssocCache.count > 60 {
-                self.modelAssocCache.removeAll()
-            }
             if !phrases.isEmpty {
                 self.insertModelPhrases(phrases)
                 self.refreshTopBar()

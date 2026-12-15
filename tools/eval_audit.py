@@ -155,6 +155,89 @@ def build(db_path):
         if len(cases) >= 600:
             break
     sets["typo"] = cases[:600]
+
+    # Vowel-substitution typo that stays segmentable
+    # (qunping for quanping class, 2026-12-15 device
+    # log): one vowel letter swapped for another vowel,
+    # typed buffer still splits into legal syllables,
+    # so the illegal-segment gate never fires and beam
+    # garbage reads as the intended word. Separate rng
+    # so the sets above keep their exact composition.
+    import importlib.util as _ilu
+    _spec = _ilu.spec_from_file_location(
+        "eval_quanpin_syl",
+        os.path.join(ROOT, "tools", "eval_quanpin.py"))
+    _mod = _ilu.module_from_spec(_spec)
+    _spec.loader.exec_module(_mod)
+    syllables = _mod.SYLLABLES
+
+    def segmentable(buf):
+        reach = [False] * (len(buf) + 1)
+        reach[0] = True
+        for pos in range(len(buf)):
+            if not reach[pos]:
+                continue
+            for ln in range(1, min(6, len(buf) - pos) + 1):
+                if buf[pos:pos + ln] in syllables:
+                    reach[pos + ln] = True
+        return reach[len(buf)]
+
+    rng2 = random.Random(20261216)
+    pool = []
+    for syl in (2, 3):
+        pool += dict_words(db, syl, 4500, 600, rng2)
+    rng2.shuffle(pool)
+    cases = []
+    for pinyin, _i, word, _s in pool:
+        buf = "".join(pinyin.split())
+        if len(buf) < 5:
+            continue
+        done = False
+        positions = [i for i, ch in enumerate(buf)
+                     if ch in "aeiou"]
+        rng2.shuffle(positions)
+        for pos in positions:
+            for vowel in "aeiou":
+                if vowel == buf[pos]:
+                    continue
+                typed = buf[:pos] + vowel + buf[pos + 1:]
+                if typed != buf and segmentable(typed):
+                    cases.append((typed, word, "vowel-sub"))
+                    done = True
+                    break
+            if done:
+                break
+        if len(cases) >= 240:
+            break
+    sets["typo-vowel"] = cases
+
+    # Jianpin initial-unit class (rsh device,
+    # 2026-12-15): zh/ch/sh typed as a whole initial
+    # unit (ren-shi -> rsh). Dictionary 2/3-syllable
+    # words with a zh/ch/sh initial in a non-first
+    # syllable, typed first-unit-expanded. Separate
+    # rng, sets above unchanged.
+    rng3 = random.Random(20261217)
+    cases = []
+    for syl, cap in ((2, 160), (3, 160)):
+        rows = []
+        for pinyin, _i, word, _s in dict_words(
+                db, syl, 4200, 4000, rng3):
+            parts = pinyin.split()
+            units = []
+            ok = False
+            for idx, part in enumerate(parts):
+                unit = part[:2] if part[:2] in (
+                    "zh", "ch", "sh") else part[0]
+                if idx > 0 and len(unit) == 2:
+                    ok = True
+                units.append(unit if idx > 0 else part[0])
+            if ok:
+                rows.append(("".join(units), word,
+                             f"unit{syl}"))
+        rng3.shuffle(rows)
+        cases += rows[:cap]
+    sets["jianpin-units"] = cases
     return sets
 
 

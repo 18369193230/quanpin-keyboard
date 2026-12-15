@@ -944,6 +944,20 @@ final class VimeMLReranker {
                 }
             }
             var phrases: [String] = []
+            // Admission-aware selection: the caller
+            // dictionary-gates phrases at score >= 4000,
+            // but selection capped at 8 BEFORE the gate,
+            // so a head of clause fragments （色的感觉/
+            // 性的东西/质的恶魔 -- none is a dictionary
+            // entry) filled every slot and real words
+            // deeper in the pool never reached the bar.
+            // Gate the pool here, same floor, then select;
+            // association still always runs and shows
+            // whenever the decode produced a real word.
+            ranked = ranked.filter {
+                Engine.shared.dictionaryWordScore($0.text)
+                    >= 4000
+            }
             // Relative-confidence gate plus an absolute
             // floor: the old "always keep the best two"
             // guaranteed the two least-bad garbage
@@ -1774,17 +1788,25 @@ final class VimeMLReranker {
         let names = ["score_b16_t8_p32", "prefix_t32"]
         do {
             var loaded: [String: MLModel] = [:]
+            var perFunction: [String] = []
             for name in names {
                 let config = MLModelConfiguration()
                 config.computeUnits = .cpuAndNeuralEngine
                 config.functionName = name
+                let fnT0 = CFAbsoluteTimeGetCurrent()
                 loaded[name] = try MLModel(
                     contentsOf: compiled,
                     configuration: config)
+                perFunction.append(String(
+                    format: "%@=%.0f", name,
+                    (CFAbsoluteTimeGetCurrent() - fnT0)
+                        * 1000))
             }
             aneModels = loaded
             aneTierSmall = small
-            recordLoadMs(tier: "small",
+            recordLoadMs(tier: "small["
+                             + perFunction.joined(
+                                 separator: ",") + "]",
                          ms: (CFAbsoluteTimeGetCurrent()
                              - loadT0) * 1000,
                          memBefore: memBefore)

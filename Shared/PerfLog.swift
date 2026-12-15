@@ -562,7 +562,16 @@ enum PerfLog {
             + " reliefs=\(arenaReliefCount)"
         let liveObjectsLine = liveLine()
         let stageLine = stageDeltaLine()
-        var lines: [String] = [appGroupLine, memLine,
+        // Mode marker at the head of the log: which
+        // input mode produced these numbers was guesswork
+        // from stage names. Read once here, at log
+        // generation only -- never on the per-key path.
+        // Settings lives in Shared/ beside PerfLog, so
+        // no dependency cycle.
+        let modeLine = Settings.inputMode == "quanpin"
+            ? "mode=quanpin"
+            : "mode=shuangpin/\(Settings.shuangpinScheme)"
+        var lines: [String] = [appGroupLine, modeLine, memLine,
                 mallocLine, liveObjectsLine, stageLine,
                 String(format: "clipboard: items=%d textKB=%.0f "
                     + "fileKB=%.0f loaded=%d",
@@ -631,7 +640,7 @@ enum PerfLog {
             .joined(separator: "\n")
             + "\n" + stages.keys.sorted().map { line($0, stages[$0] ?? []) }
                 .joined(separator: "\n")
-            + String(format: "\nquery: n=%d total=%.1f ms", queryCount, queryMs)
+            + String(format: "\nquery(cum sp+qp): n=%d total=%.1f ms", queryCount, queryMs)
             + "\n--- seg ---\n" + segSamples.joined(separator: "\n")
         text += "\n--- rerank detail (last 20; bN>aN = rank before>after, "
         text += "e = engine score, m = model logp sum, bl = m*200+e, "

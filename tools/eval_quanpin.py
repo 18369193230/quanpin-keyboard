@@ -194,7 +194,7 @@ ADMISSION_KEEP = _param("QP_ADMISSION_KEEP", 24)
 TYPO_EXACT_ONLY = os.environ.get("QP_TYPO_EXACT", "1") == "1"
 BEAM_EDGE_KEEP = _param("QP_BEAM_EDGE_KEEP", 12)
 SINGLE_KEEP = _param("QP_SINGLE_KEEP", 6)
-BEAM_MID_KEEP = _param("QP_BEAM_MID_KEEP", 48)
+BEAM_MID_KEEP = _param("QP_BEAM_MID_KEEP", 32)
 BEAM_MID_GROUP = _param("QP_BEAM_MID_GROUP", 12)
 BEAM_MID_PREFIX = _param("QP_BEAM_MID_PREFIX", 3)
 TAIL_EXACT_EXTRA = _param("QP_TAIL_EXACT_EXTRA", 600)
@@ -225,6 +225,32 @@ BEAM_MIN_LOWCOV = _param("QP_BEAM_MIN_LOWCOV", 3)
 # composition blend over the exact word. Non-
 # segmentable mixed buffers (xgei) are unaffected.
 GUESS_SEG_PENALTY = _param("QP_GUESS_SEG_PENALTY", 600)
+# 2026-12-15 evening log batch knobs (swept, FITTING.md):
+# typo typing-in-progress guard, segmentable-buffer typo
+# probe, typo variant budget, intercept coverage scale,
+# non-segmentable guess penalty, tail fetch limit,
+# tokenization cap.
+TYPO_TYPING_GUARD = _param("QP_TYPO_TYPING_GUARD", 1)
+TYPO_GUARD_TAIL_MIN = _param("QP_TYPO_GUARD_TAIL_MIN", 2000)
+TYPO_SEG_BEAM_CAP = _param("QP_TYPO_SEG_BEAM_CAP", 2)
+TYPO_SEG_MARGIN = _param("QP_TYPO_SEG_MARGIN", 500)
+TYPO_SEG_PROBE = _param("QP_TYPO_SEG_PROBE", 1)
+TYPO_SEG_PENALTY = _param("QP_TYPO_SEG_PENALTY", 1200)
+TYPO_SEG_MAXN = _param("QP_TYPO_SEG_MAXN", 12)
+TYPO_VARIANT_CAP = _param("QP_TYPO_VARIANT_CAP", 16)
+TYPO_TAIL_CAP = _param("QP_TYPO_TAIL_CAP", 8)
+INT_COV_SCALE = _param("QP_INT_COV_SCALE", 1)
+GUESS_NONSEG = _param("QP_GUESS_NONSEG", 150)
+TAIL_LIMIT = _param("QP_TAIL_LIMIT", 48)
+TOKEN_CAP = _param("QP_TOKEN_CAP", 48)
+# Short-jianpin (rsh device): 3-letter initials buffer,
+# beam compositions （入世后 4424) buried real prefix words
+# （人数/认识 consumed 2, capped ~4258). Knobs: prefix-lane
+# bonus under jianpin intent, intercept taper at n=3/4.
+PREFIX_JIANPIN = _param("QP_PREFIX_JIANPIN", 0)
+INT_SHORT3 = _param("QP_INT_SHORT3", 100)
+INT_SHORT4 = _param("QP_INT_SHORT4", 100)
+UNIT_PARSE_OFF = _param("QP_UNIT_PARSE_OFF", 0)
 
 
 class Gram:
@@ -395,45 +421,65 @@ class QuanpinEngine:
             ).fetchall()
         return self.query_cache[key]
 
-    def by_initials(self, initials, limit):
+    def by_initials(self, initials, limit, syllables=None,
+                    word_len=None):
         # Two pages: daily band first, addon band
         # (8100-9200 stored scores) capped at 20 rows --
         # a single ORDER BY score page is filled entirely
         # by addon rows and daily words never get fetched
         # (merged-dict initials top1 18 -> 5). Same
         # dailyScoreCeiling discipline as shuangpin.
-        key = ("i", initials, limit)
+        # Syllable-count / word-length filters run in
+        # SQL (spaces in pinyin), so only rows the lane
+        # can use are materialised: the unfiltered fetch
+        # returned 320 rows per mixed tokenization and
+        # Swift filtered them per keystroke.
+        filt = ""
+        if syllables is not None:
+            filt += (" AND length(pinyin)"
+                     " - length(replace(pinyin, ' ', ''))"
+                     f" = {syllables - 1}")
+        if word_len is not None:
+            filt += f" AND length(word) = {word_len}"
+        key = ("i", initials, limit, syllables, word_len)
         if key not in self.query_cache:
             daily = self.db.execute(
                 "SELECT pinyin, word, score FROM entries "
-                "WHERE initials = ? AND score <= 7000 "
-                "ORDER BY score DESC LIMIT ?",
+                "WHERE initials = ? AND score <= 7000"
+                + filt +
+                " ORDER BY score DESC LIMIT ?",
                 (initials, limit),
             ).fetchall()
             addon = self.db.execute(
                 "SELECT pinyin, word, score FROM entries "
-                "WHERE initials = ? AND score > 7000 "
-                "ORDER BY score DESC LIMIT 20",
+                "WHERE initials = ? AND score > 7000"
+                + filt +
+                " ORDER BY score DESC LIMIT 20",
                 (initials,),
             ).fetchall()
             self.query_cache[key] = daily + addon
         return self.query_cache[key]
 
-    def by_pinyin_prefix(self, prefix, limit):
-        key = ("x", prefix, limit)
+    def by_pinyin_prefix(self, prefix, limit, want=None):
+        filt = ""
+        if want is not None:
+            filt = (" AND length(pinyin)"
+                    " - length(replace(pinyin, ' ', ''))"
+                    f" = {want - 1}")
+        key = ("x", prefix, limit, want)
         if key not in self.query_cache:
             daily = self.db.execute(
                 "SELECT pinyin, word, score FROM entries "
                 "WHERE pinyin >= ? AND pinyin < ? "
-                "AND score <= 7000 "
-                "ORDER BY score DESC LIMIT ?",
+                "AND score <= 7000" + filt +
+                " ORDER BY score DESC LIMIT ?",
                 (prefix, prefix + "\ufffd", limit),
             ).fetchall()
             addon = self.db.execute(
                 "SELECT pinyin, word, score FROM entries "
                 "WHERE pinyin >= ? AND pinyin < ? "
-                "AND score > 7000 "
-                "ORDER BY score DESC LIMIT 20",
+                "AND score > 7000" + filt +
+                " ORDER BY score DESC LIMIT 20",
                 (prefix, prefix + "\ufffd"),
             ).fetchall()
             self.query_cache[key] = daily + addon
@@ -496,7 +542,9 @@ class QuanpinEngine:
                         best[pos + length], best[pos] + length)
         return best[n]
 
-    def tokenizations(self, buf, max_tokens=6, cap=96):
+    def tokenizations(self, buf, max_tokens=6, cap=None):
+        if cap is None:
+            cap = TOKEN_CAP
         """Splits into tokens, each a full syllable or a bare
         initial (1 letter, or zh/ch/sh). Returns
         [(token, is_full_syllable), ...] lists, most
@@ -636,7 +684,8 @@ class QuanpinEngine:
         fetch = 150 if len(initials_keys) > 1 else 300
         rows, seen_rows = [], set()
         for key in initials_keys:
-            for row in self.by_initials(key, fetch):
+            for row in self.by_initials(key, fetch,
+                                        syllables=len(tokens)):
                 if (row[1], row[0]) not in seen_rows:
                     seen_rows.add((row[1], row[0]))
                     rows.append(row)
@@ -718,7 +767,8 @@ class QuanpinEngine:
                           + OFF_FUZZY * subs, len(seg),
                           len(span))
         if allow_initials and 2 <= len(span) <= (4 if for_beam else 10):
-            for pinyin, word, score in self.by_initials(span, 120):
+            for pinyin, word, score in self.by_initials(
+                    span, 120, syllables=len(span)):
                 if len(pinyin.split()) == len(span):
                     offer(word, daily(score, word)
                           + self.composition_bonus(word, daily(score, word), CHAR_BLEND_INIT)
@@ -739,9 +789,13 @@ class QuanpinEngine:
                 seen.add(key)
                 full_letters = sum(len(tok) for tok, f
                                    in tokens if f)
-                guess_penalty = GUESS_SEG_PENALTY * sum(
-                    1 for _t, f in tokens if not f) \
-                    if span_segs else 0
+                n_guess = sum(1 for _t, f in tokens if not f)
+                if span_segs:
+                    guess_penalty = GUESS_SEG_PENALTY * n_guess
+                elif GUESS_NONSEG and full_letters >= 2:
+                    guess_penalty = GUESS_NONSEG * n_guess
+                else:
+                    guess_penalty = 0
                 for word, score, syl in self.mixed_words(tokens, limit):
                     offer(word, daily(score, word)
                           + self.composition_bonus(word, daily(score, word))
@@ -758,7 +812,8 @@ class QuanpinEngine:
             # from every jianpin beam composition
             # (wmd could not compose 我们的 at all).
             chars = {}
-            for pinyin, word, score in self.by_initials(span, 200):
+            for pinyin, word, score in self.by_initials(
+                    span, 200, word_len=1):
                 if len(word) == 1:
                     freq = daily(score, word)
                     if freq > chars.get(word, -1):
@@ -924,7 +979,7 @@ class QuanpinEngine:
                         if fuzzy_queries > 32:
                             break
                     for pinyin, word, score in \
-                            self.by_pinyin_prefix(prefix, 200):
+                            self.by_pinyin_prefix(prefix, TAIL_LIMIT, want):
                         if len(pinyin.split()) == want:
                             out.append((word,
                                         self.freq(score, word)
@@ -932,7 +987,67 @@ class QuanpinEngine:
                                         + OFF_FUZZY * subs))
         return out
 
+    def typo_variants(self, buf):
+        # One-edit variants: QWERTY-adjacent substitution,
+        # transpose, delete -- plus the phonetic class:
+        # vowel-for-vowel substitution and vowel
+        # insertion. Vowel typos are not keyboard-adjacent
+        # (quanping typed qunping: missing a; moshixia
+        # typed moshaxia: a for i), so the adjacent-only
+        # generator could never reach the intended
+        # reading (vowel audit recovery 0/240).
+        neighbours = {
+            "q": "wa", "w": "qeas", "e": "wrds", "r": "etdf",
+            "t": "ryfg", "y": "tugh", "u": "yijh",
+            "i": "uokj", "o": "iplk", "p": "ol",
+            "a": "qwsz", "s": "awedxz", "d": "serfcx",
+            "f": "drtgcv", "g": "ftyhvb", "h": "gyujnb",
+            "j": "huiknm", "k": "jiolm", "l": "kop",
+            "z": "asx", "x": "zsdc", "c": "xdfv",
+            "v": "cfgb", "b": "vghn", "n": "bhjm",
+            "m": "njk",
+        }
+        n = len(buf)
+        variants = []
+        for i in range(n):
+            for ch in neighbours.get(buf[i], ""):
+                variants.append(buf[:i] + ch + buf[i + 1:])
+            if buf[i] in "aeiou":
+                for ch in "aeiou":
+                    if ch != buf[i]:
+                        variants.append(
+                            buf[:i] + ch + buf[i + 1:])
+        for i in range(n):
+            if i + 1 < n:
+                variants.append(buf[:i] + buf[i + 1]
+                                + buf[i] + buf[i + 2:])
+            variants.append(buf[:i] + buf[i + 1:])
+        for i in range(n + 1):
+            for ch in "aeiou":
+                variants.append(buf[:i] + ch + buf[i:])
+        return list(dict.fromkeys(variants))
+
     # ---- top level ----
+
+    def unit_parses(self, buf):
+        """Jianpin initial-unit parses: zh/ch/sh are one
+        initial unit (rsh = r|sh ren-shi, also r|s|h).
+        Returns initials keys for parses containing at
+        least one digraph unit, >=2 units."""
+        out = []
+
+        def walk(pos, units, digraph):
+            if pos == len(buf):
+                if digraph and len(units) >= 2:
+                    out.append("".join(u[0] for u in units))
+                return
+            if buf[pos:pos + 2] in ("zh", "ch", "sh"):
+                walk(pos + 2, units + [buf[pos:pos + 2]], True)
+            if buf[pos] in INITIAL_LETTERS or buf[pos] in "aeo":
+                walk(pos + 1, units + [buf[pos]], digraph)
+
+        walk(0, [], False)
+        return out
 
     def candidates(self, buf, full_set=False, previous=""):
         buf = buf.lower().replace("'", "")
@@ -953,12 +1068,16 @@ class QuanpinEngine:
                 for _, word, score in self.by_pinyin(
                         buf, 400 if full_set else 60):
                     offer(word, score, 1)
-            rows = self.by_initials(buf, 2000 if full_set else 300)
+            rows = self.by_initials(
+                buf, 2000 if full_set else 300, word_len=1)
             for _, word, score in rows:
                 if len(word) == 1:
                     offer(word, score, 1)
         else:
+            full_exact_cov = False
             for word, score, _s, _c in self.span_words(buf):
+                if _c >= n:
+                    full_exact_cov = True
                 offer(word, score
                       + self.gram.pair_bonus(previous, word), n)
             # Buffer-type feature: a buffer that does not
@@ -968,9 +1087,8 @@ class QuanpinEngine:
             # bury exact initials words (sh -> 生活).
             segs = self.segmentations(buf)
             coverage = self.syllable_coverage(buf)
-            jianpin = not segs and any(
-                len(p.split()) == n
-                for p, _, _ in self.by_initials(buf, 20))
+            jianpin = not segs and bool(
+                self.by_initials(buf, 20, syllables=n))
             # Tail completions guess a longer final
             # syllable than typed (pin -> ping). When an
             # exact word already covers the buffer as
@@ -981,7 +1099,16 @@ class QuanpinEngine:
             exact_exists = any(
                 self.by_pinyin(" ".join(seg), 1)
                 for seg in segs)
-            for word, score in self.tail_words(buf):
+            if jianpin or (not segs and coverage * 2 <= n):
+                for key in self.unit_parses(buf):
+                    for word, score, syl, _c in \
+                            self.span_words(key)[:20]:
+                        if syl == len(key):
+                            offer(word, score + UNIT_PARSE_OFF, n)
+            tail_rows = self.tail_words(buf)
+            tail_max = max((sc for _w, sc in tail_rows),
+                           default=None)
+            for word, score in tail_rows:
                 offer(word, score
                       + (OFF_TAIL_JIANPIN if jianpin else 0)
                       - (TAIL_EXACT_EXTRA if exact_exists
@@ -1000,6 +1127,12 @@ class QuanpinEngine:
                 if jianpin or (not segs
                                and coverage * 2 <= n):
                     intercept = int(INT_A) + int(INT_B) * n
+                    if INT_COV_SCALE and not jianpin:
+                        intercept = intercept * (n - coverage) // n
+                    if jianpin and n == 3:
+                        intercept = intercept * INT_SHORT3 // 100
+                    if jianpin and n == 4:
+                        intercept = intercept * INT_SHORT4 // 100
                 else:
                     intercept = 0
                 for text, score, consumed in full:
@@ -1018,7 +1151,8 @@ class QuanpinEngine:
                 hits += 1
                 for word, score, _s, _c in words[:6]:
                     offer(word,
-                          score + OFF_PREFIX - (n - length) * 60,
+                          score + OFF_PREFIX - (n - length) * 60
+                          + (PREFIX_JIANPIN if jianpin else 0),
                           length)
                 if hits >= 2:
                     break
@@ -1054,36 +1188,46 @@ class QuanpinEngine:
         # buffer as typed (mixed xgei, jianpin is
         # low-coverage and excluded above). Beam garbage
         # above the credibility floor used to block it.
-        _exact_full = any(
-            src == "exact"
-            for (_t, c), (_s, src) in best.items() if c == n)
+        # Exact-full means a word matched as full
+        # syllables over the whole buffer, not any
+        # exact-source row: mixed guesses (haowjd ->
+        # hao+w+j+d) counted as exact and blocked
+        # correction of the buffer that produced them.
+        _exact_full = full_exact_cov if n > 1 else True
         _typo_run = (not _full_now or _dead_end or (
             TYPO_GATE_NEW and not self.is_segmentable(buf)
             and not _exact_full))
+        if TYPO_TYPING_GUARD and _typo_run and n >= 5:
+            # Typing-in-progress: segmentable head +
+            # unfinished-syllable tail is the normal
+            # mid-word state (haowand, xiaomaon), not an
+            # illegal segment. Suppress correction when
+            # the lanes already produced a credible
+            # full-coverage reading; guandog (no exact,
+            # no tail) still corrects.
+            typing = False
+            for i in range(1, n):
+                tail = buf[i:]
+                if tail not in SYLLABLE_PREFIXES \
+                        or tail in SYLLABLES:
+                    continue
+                head = buf[:i]
+                if not self.is_segmentable(head):
+                    continue
+                # Credible head: the completed part
+                # already reads as an exact word
+                # (zheshiyige+h, xiaomao+n). A head with
+                # no exact reading may itself carry the
+                # typo, so correction still runs.
+                if n >= 9 or _exact_full or any(
+                        self.by_pinyin(" ".join(seg), 1)
+                        for seg in self.segmentations(head)):
+                    typing = True
+                    break
+            if typing:
+                _typo_run = False
         if n >= 5 and _near_segmentable and _typo_run:
-            neighbours = {
-                "q": "wa", "w": "qeas", "e": "wrds", "r": "etdf",
-                "t": "ryfg", "y": "tugh", "u": "yijh",
-                "i": "uokj", "o": "iplk", "p": "ol",
-                "a": "qwsz", "s": "awedxz", "d": "serfcx",
-                "f": "drtgcv", "g": "ftyhvb", "h": "gyujnb",
-                "j": "huiknm", "k": "jiolm", "l": "kop",
-                "z": "asx", "x": "zsdc", "c": "xdfv",
-                "v": "cfgb", "b": "vghn", "n": "bhjm",
-                "m": "njk",
-            }
-            variants = []
-            # Adjacent-key substitutions first: they are
-            # the commonest typo and the beam-call budget
-            # must reach them.
-            for i in range(n):
-                for ch in neighbours.get(buf[i], ""):
-                    variants.append(buf[:i] + ch + buf[i + 1:])
-            for i in range(n):
-                if i + 1 < n:
-                    variants.append(buf[:i] + buf[i + 1]
-                                    + buf[i] + buf[i + 2:])
-                variants.append(buf[:i] + buf[i + 1:])
+            variants = self.typo_variants(buf)
             # Variant priority: fully segmentable variants
             # first (yongfianxin -> yongdianxin), then by
             # syllable coverage. Left-to-right order spent
@@ -1094,7 +1238,10 @@ class QuanpinEngine:
                 key=lambda v: (
                     not self.is_segmentable(v),
                     -self.syllable_coverage(v)))
+            if TYPO_VARIANT_CAP:
+                ordered = ordered[:TYPO_VARIANT_CAP]
             beam_calls = 0
+            tail_calls = 0
             for variant in ordered:
                 words = self.span_words(variant)
                 if TYPO_EXACT_ONLY:
@@ -1108,7 +1255,9 @@ class QuanpinEngine:
                     # rejected every long-syllable word.
                     words = [w for w in words
                              if w[3] * 2 >= len(variant)]
-                if TYPO_TAIL:
+                if TYPO_TAIL and (not TYPO_TAIL_CAP
+                                  or tail_calls < TYPO_TAIL_CAP):
+                    tail_calls += 1
                     for word, score in self.tail_words(variant)[:3]:
                         offer(word, score - 1200, n, "fuzzy")
                 if words:
@@ -1122,11 +1271,55 @@ class QuanpinEngine:
                     for text, score, _ in full[:6]:
                         offer(text, score - 1200
                               - TYPO_BEAM_EXTRA, n, "fuzzy")
+        if (TYPO_SEG_PROBE and 5 <= n <= TYPO_SEG_MAXN
+                and self.is_segmentable(buf)
+                and not full_exact_cov):
+            # Segmentable buffer, no exact word: a vowel
+            # typo that stays segmentable (qunping for
+            # quanping) reads as beam garbage and the
+            # illegal-segment gate never fires. Cheap
+            # probe: one-edit variants that segment
+            # cleanly, exact words only, plus beam top
+            # for the best variants (quanping -> quan
+            # ping composition). Penalty swept against
+            # sentence guards (haowande must stay).
+            variants = self.typo_variants(buf)
+            scored = []
+            for variant in dict.fromkeys(variants):
+                if not self.is_segmentable(variant):
+                    continue
+                rows = []
+                for seg in self.segmentations(variant):
+                    for _p, word, score in self.by_pinyin(
+                            " ".join(seg), 12):
+                        rows.append((word, self.freq(score, word)
+                                     + (EXACT_MULTI_BONUS
+                                        if len(seg) >= 2 else 0)))
+                if rows:
+                    scored.append((max(sc for _w, sc in rows),
+                                   variant, rows))
+            scored.sort(key=lambda r: -r[0])
+            if TYPO_SEG_MARGIN > -99999 and scored:
+                best_full = max(_full_now) if _full_now else 0
+                if scored[0][0] - TYPO_SEG_PENALTY \
+                        < best_full - TYPO_SEG_MARGIN:
+                    scored = []
+            for _best_sc, variant, rows in scored[:6]:
+                for word, score in sorted(
+                        rows, key=lambda r: -r[1])[:3]:
+                    offer(word, score - TYPO_SEG_PENALTY,
+                          n, "fuzzy")
+            for _best_sc, variant, _rows in scored[:TYPO_SEG_BEAM_CAP]:
+                full, _pfx = self.beam(variant, previous)
+                for text, score, _c in full[:6]:
+                    offer(text, score - 200 + 0 * TYPO_BEAM_EXTRA
+                          - 1000, n, "fuzzy")
         if not best:
             # Candidate list is never empty: fall back to the
             # commonest character for the first letter,
             # consuming one letter, so typing can proceed.
-            for _, word, score in self.by_initials(buf[0], 300):
+            for _, word, score in self.by_initials(
+                    buf[0], 300, word_len=1):
                 if len(word) == 1:
                     offer(word, score + OFF_PREFIX, 1)
                     break
@@ -1200,7 +1393,14 @@ class QuanpinEngine:
         # negative-score rows. Exact/fuzzy lanes exempt
         # (yi full set of single chars must stay whole).
         if ranked and ADMISSION_WINDOW > 0:
-            floor = ranked[0][1] - ADMISSION_WINDOW
+            # Correction (fuzzy) rows do not raise the
+            # admission floor: a typo exact word at 4221
+            # (wuanan -> wan an) evicted the legitimate
+            # beam composition from the full set.
+            ref = max((r[1] for r in ranked
+                       if r[3] != "fuzzy" and r[2] == n),
+                      default=ranked[0][1])
+            floor = ref - ADMISSION_WINDOW
             kept = [r for i, r in enumerate(ranked)
                     if r[3] != "beam" or r[1] >= floor
                     or i < ADMISSION_KEEP]

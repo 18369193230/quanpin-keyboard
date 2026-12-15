@@ -346,3 +346,129 @@ mixed19 7/12, exact 10/10, long-jianpin fit
 first, mao/shiwo learned-char whole word first,
 maomao 毛毛 over 猫猫 is dictionary frequency
 (4730 vs 4548), not a scale bug.
+
+## 2026-12-15 1.0.6 device-log batch (compute p95, vowel typo,
+## haowjd, phrase admission, rerank exact slope)
+
+Diagnosis (incremental typing simulation, 6 sentences): the typo
+lane fired on every mid-syllable keystroke (segmentable head +
+unfinished tail: zheshiyigeh/haowand/xiaomaon) -- 9 beam calls,
+600-2200 span_words, 50-150 tail_words per key. That cohort is
+qp-tail/qp-beam/qp-span p95, the qp-typo max, thermal fair, and
+the arena churn pinning frag at 72 despite reliefs. Fixes, all
+swept on eval_audit fit with test reported:
+
+- Typing-in-progress guard: head segmentable + tail a syllable
+  prefix (not a syllable) suppresses typo when n>=9, an exact
+  full-coverage word exists, or the head reads as an exact word.
+  Full suppression cost typo fit top1 189->159; credible-head
+  185 but long-buffer work stayed; n>=9 form 174 with work down
+  ~4x on typing keys (span/key <=8 letters 62->22.5, tail/key
+  15.2->1.0, beam/key 1.98->1.04; >8 letters span 430.7->140.8,
+  tail 67.3->1.5, beam 3.99->1.49; mirror ms/key 21.1->7.8 and
+  83.1->22.3). guandog (no typing split) still corrects.
+- Segmentable-buffer typo probe: vowel typos that stay
+  segmentable (qunping for quanping) never tripped the
+  illegal-segment gate; new typo-vowel audit layer (240 cases,
+  typed still segmentable) recovered 0/240. Probe: one-edit
+  variants that segment cleanly, exact words at penalty 1200
+  (swept 1200/1800/2400), top-6 variants x3 words + beam top for
+  top-2 variants (quanping -> 全拼 composition; 全拼 is not a
+  dictionary word), admission margin 500 vs best full-coverage
+  (sentence compositions untouched), n 5..12, no exact-full word.
+- Variant generator gains the phonetic class: vowel-for-vowel
+  substitution + vowel insertion (a->i is not QWERTY-adjacent;
+  qunping is a missing a). Both typo lanes share it.
+- Typo budgets: variant cap 16 / tail cap 8 (cap RAISED typo
+  fit top1 171->189: tail variants only flood garbage), sort
+  keys precomputed, typo/probe lanes bypass all caches (one-off
+  variant strings were flushing the typing working set:
+  qpCandHit 27/Miss 109).
+- exactFull redefined: full-syllable exact coverage only
+  (spanWords coverage>=n). Mixed guesses carried .exact source
+  and blocked correction of their own buffer (haowjd).
+- Intercept coverage scaling: non-jianpin low-coverage buffers
+  scale intercept by (n-coverage)/n (haowjd 好望角 4406->~2806,
+  sinks; audit-neutral). Non-segmentable mixed guess penalty
+  150/bare initial when fullLetters>=2 (swept 0/150/200/300;
+  150 knee: mixed fit top3 +2, typo top1 +3; 300 cost mixed
+  test top5 -4).
+- Admission floor reference = best non-fuzzy full-coverage
+  score (typo exact 晚安 4221 evicted the legitimate beam
+  composition from the full set, wuanan).
+- Per-key allocation: SQL syllable/word-length filters (tail
+  fetch 200->48, initials/mixed fetch only usable rows; index
+  still drives order, EXPLAIN-checked), tokenizations cap
+  96->48, beam mid keep 48->32 (edge keep 12: 8 cost short
+  top1 -2), beam parent-pointer text (no per-expansion sentence
+  concatenation; dedupe after caps, equivalent), struct cache
+  keys (HalfEvictingCache generalised to Hashable keys; String
+  sites byte-identical cost), best-dict struct keys, mixedWords
+  pinyin space-walk instead of split().
+- Phrase association: selection capped 8 before the caller's
+  dictionary gate, so clause fragments （色的感觉/性的东西/
+  质的恶魔/运快乐 -- none in the dictionary) filled every slot
+  and real words never reached the bar. Gate pool at the same
+  >=4000 floor inside phrasesLocked, then select; association
+  still always runs.
+- Rerank exact slope: dictionary score = 1000*log10(weight+1)
+  = 434 points/nat; blend weighed model logp at 200, so
+  single-char exact gaps （诺 5307/挪 4664, 见 6539/键 5708)
+  needed 3.2-4.2 nats to overturn. Exact/cloudDict slots get
+  +234*(logp - group exact mean): exact-vs-exact at the derived
+  slope, lane-vs-lane level unchanged on average. No device
+  replay data exists to fit against; derivation, not tuning.
+- query ledger: quanpin SQL now counts (was shuangpin-only
+  cumulative since process start -- identical across quanpin
+  logs); label query(cum sp+qp). loadMs small splits per
+  function (score_b16_t8_p32/prefix_t32) for attribution; the
+  9.6s is ANE specialization of two MLModels on the vimeml
+  queue, off the typing path.
+- PerfLog head gains mode=quanpin / mode=shuangpin/<scheme>.
+
+Audit (gram-on, fit/test top1/top3/top5/top16), before -> after:
+short 39/63/75/104, 28/63/81/100 unchanged; mixed
+44/84/114/198 -> 44/86/114/195 fit, 59/113/135/210 ->
+58/113/134/210 test (top1 -1, top5 -1, reported); exact
+90/116/118/120, 105/116/119/120 (test top3 +1); typo
+104/119/126/147 -> 174/190/194/216 fit,
+133/148/157/165 -> 193/207/212/222 test; typo-vowel (new)
+0/0/0/0 -> 79/85/88/95 fit, 80/87/87/88 test. Long-jianpin
+2/2/3/4, 2/2/3/3 unchanged. eval_quanpin no FAIL; sentences
+25/33, 30/33; signals qunping 全屏 first （全拼 composition
+behind), haowjd 好望角 sunk, haowande 好玩的 first,
+zheshiyige 这是一个 first. Shuangpin eval_rank 175/238 top1,
+219/238 top5, named cases unchanged.
+
+## 2026-12-15 rsh short-jianpin / initial-unit segmentation
+
+Device: rsh expand head was beam compositions （入世后/人说话/
+人士或） with real words 人数/认识/人说 buried; sidebar titles
+r/s/h, preview/code label unsegmented "rsh". Root: zh/ch/sh
+typed as a whole initial unit (ren-shi = r+sh) had no parse --
+the buffer read as three initials (r|s|h) only, and the
+dictionary initials column stores one first letter per
+syllable (ren shi -> rs), so the real words were reachable
+only as consumed-2 prefix rows capped under the compositions.
+
+Fix: initial-unit parse lane -- all parses of a jianpin /
+low-coverage buffer into initial units (zh/ch/sh digraph or
+single initial) containing a digraph contribute their
+initials-key words consumed whole (rsh -> rs: 人生/人士/人是/
+人数/认识/人说 head). New audit class jianpin-units (dict
+2/3-syllable words with zh/ch/sh in a non-first syllable,
+typed unit-expanded, 160 fit/160 test): top1/top3/top5/top16
+0/0/0/1 -> 34/60/64/84 fit, 0/0/0/0 -> 21/51/68/88 test
+(unit2 top1 collision-bound like dict2). Short-jianpin
+39/63/75/104, 28/63/81/100 unchanged; mixed/long unchanged;
+yhl 也好了 rank4 / czg 存在感 rank4 unchanged (intercept
+taper at n=3 swept: short +1/+4/+5 fit but yhl rank 27 /
+czg rank 22 -- rejected, composition intent at n=3 is real
+when no digraph parse exists).
+
+Segmentation display: preview splits pure-initials buffers
+into initial units (r sh, zh sh, y h l); expand code label
+reuses preview segmentation (r'sh); sidebar fallback titles
+are cumulative typed prefixes (r/rs/rsh) so each title is
+its filter scope and both parse boundaries (r|sh, r|s|h)
+have entries.

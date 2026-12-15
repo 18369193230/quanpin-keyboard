@@ -127,15 +127,15 @@ private struct DictionaryCatalog: Codable {
 /// Internal (not private): QuanpinEngine shares this
 /// mechanism under the unified memory budget instead
 /// of bare dictionaries with cliff eviction.
-struct HalfEvictingCache<Value> {
+struct HalfEvictingCache<Key: Hashable, Value> {
     // Cost is computed once at insert and stored with the
     // value: eviction used to re-run costOf (a reduce over
     // every row string) for each evicted entry, on whichever
     // keystroke happened to cross the bound.
-    private var storage: [String: (value: Value, cost: Int)] = [:]
+    private var storage: [Key: (value: Value, cost: Int)] = [:]
     /// Insertion order. May hold stale or duplicate keys (after
     /// removals); eviction and compaction tolerate that.
-    private var order: [String] = []
+    private var order: [Key] = []
     private let limit: Int
     /// Byte-cost bound on top of the entry bound: row-list
     /// values vary from empty to hundreds of strings, so a
@@ -144,18 +144,21 @@ struct HalfEvictingCache<Value> {
     /// keys). Cost is estimated per value at insert.
     private let byteLimit: Int
     private let costOf: (Value) -> Int
+    private let keyCost: (Key) -> Int
     private(set) var totalCost = 0
 
     init(limit: Int, byteLimit: Int = 1_000_000,
+         keyCost: @escaping (Key) -> Int,
          costOf: @escaping (Value) -> Int = { _ in 64 }) {
         self.limit = limit
         self.byteLimit = byteLimit
+        self.keyCost = keyCost
         self.costOf = costOf
     }
 
     var count: Int { storage.count }
 
-    subscript(key: String) -> Value? {
+    subscript(key: Key) -> Value? {
         get { storage[key]?.value }
         set {
             guard let newValue else {
@@ -174,7 +177,7 @@ struct HalfEvictingCache<Value> {
                 order.append(key)
                 if order.count > limit * 2 { compactOrder() }
             }
-            let cost = costOf(newValue) + key.utf8.count
+            let cost = costOf(newValue) + keyCost(key)
             storage[key] = (newValue, cost)
             totalCost += cost
         }
@@ -239,13 +242,21 @@ struct HalfEvictingCache<Value> {
     }
 
     private mutating func compactOrder() {
-        var seen = Set<String>()
-        var kept: [String] = []
+        var seen = Set<Key>()
+        var kept: [Key] = []
         for key in order.reversed()
         where storage[key] != nil && seen.insert(key).inserted {
             kept.append(key)
         }
         order = kept.reversed()
+    }
+}
+
+extension HalfEvictingCache where Key == String {
+    init(limit: Int, byteLimit: Int = 1_000_000,
+         costOf: @escaping (Value) -> Int = { _ in 64 }) {
+        self.init(limit: limit, byteLimit: byteLimit,
+                  keyCost: { $0.utf8.count }, costOf: costOf)
     }
 }
 
@@ -2718,7 +2729,7 @@ final class Engine {
     // fuzzy 0.25 + fuzzyV 0.5 + pair 0.25 + assoc 0.25
     // = 4.5MB total estimated cost. Raising one means
     // lowering another; do not grow the sum ad hoc.
-    private var segmentRowsCache = HalfEvictingCache<[(String, Int)]>(limit: 1500, byteLimit: 1_000_000, costOf: { rows in rows.reduce(48) { $0 + 48 + $1.0.utf8.count } })
+    private var segmentRowsCache = HalfEvictingCache<String, [(String, Int)]>(limit: 1500, byteLimit: 1_000_000, costOf: { rows in rows.reduce(48) { $0 + 48 + $1.0.utf8.count } })
     /// Last beam dp for incremental reuse when the buffer grows
     /// by a syllable: positions before the new syllable were
     /// already expanded and pruned last keystroke.
@@ -2743,7 +2754,7 @@ final class Engine {
     private var lastBeam: (buffer: String, correction: Bool,
                            dp: [[BeamState]],
                            arena: [BeamNode])?
-    private var correctedRowsCache = HalfEvictingCache<[(String, Int)]>(limit: 1000, byteLimit: 750_000, costOf: { rows in rows.reduce(48) { $0 + 48 + $1.0.utf8.count } })
+    private var correctedRowsCache = HalfEvictingCache<String, [(String, Int)]>(limit: 1000, byteLimit: 750_000, costOf: { rows in rows.reduce(48) { $0 + 48 + $1.0.utf8.count } })
     /// Best clean sentence per (buffer, context), filled by
     /// computeCandidates whenever the beam runs. The odd-
     /// length tail needs it for predictive completions and
@@ -2754,7 +2765,7 @@ final class Engine {
     /// second full beam (~half of tail avg 5.99ms on
     /// device, 1.1.27 log). 64 entries is plenty: only
     /// the just-typed even prefix is ever asked for.
-    private var bestSentenceCache = HalfEvictingCache<(String, Int)>(limit: 64, byteLimit: 65_536, costOf: { 64 + $0.0.utf8.count })
+    private var bestSentenceCache = HalfEvictingCache<String, (String, Int)>(limit: 64, byteLimit: 65_536, costOf: { 64 + $0.0.utf8.count })
     /// Beam pair-bonus memo scratch, reused across calls
     /// with capacity retained (MEMORY-MANAGEMENT.md temp
     /// reuse item): a fresh nested dictionary per keystroke
@@ -2827,7 +2838,7 @@ final class Engine {
     /// (~0.26ms locally vs 0.02ms exact). Key space is a few
     /// hundred codes; byte-capped like every other cache
     /// (it used to be an unbounded dictionary).
-    private var shortPrefixCache = HalfEvictingCache<[(String, Int)]>(limit: 800, byteLimit: 500_000, costOf: { rows in rows.reduce(48) { $0 + 48 + $1.0.utf8.count } })
+    private var shortPrefixCache = HalfEvictingCache<String, [(String, Int)]>(limit: 800, byteLimit: 500_000, costOf: { rows in rows.reduce(48) { $0 + 48 + $1.0.utf8.count } })
 
     /// Fill the 26 single-initial entries off the typing
     /// path. A cold initial is 26 index seeks plus a
@@ -3021,11 +3032,11 @@ final class Engine {
 
     // MARK: - Candidates
 
-    private var candidateCache = HalfEvictingCache<CachedCandidates>(limit: 250, byteLimit: 1_000_000, costOf: { c in c.result.reduce(
+    private var candidateCache = HalfEvictingCache<String, CachedCandidates>(limit: 250, byteLimit: 1_000_000, costOf: { c in c.result.reduce(
             256 + (c.words.count + c.prevs.count
                    + c.codes.count) * 16
         ) { $0 + 96 + $1.text.utf8.count } })
-    private var fuzzyCache = HalfEvictingCache<[(String, Int)]>(limit: 250, byteLimit: 250_000, costOf: { rows in rows.reduce(48) { $0 + 48 + $1.0.utf8.count } })
+    private var fuzzyCache = HalfEvictingCache<String, [(String, Int)]>(limit: 250, byteLimit: 250_000, costOf: { rows in rows.reduce(48) { $0 + 48 + $1.0.utf8.count } })
 
     // What the computation in flight has read from the learning state
     // (see CachedCandidates). Nested candidates(for:) calls (odd
@@ -3976,7 +3987,7 @@ final class Engine {
     /// half-evicting bound caps the cost either way. Limit
     /// raised 1500 -> 3000 for the empty entries.
     private var fuzzyVariantCache =
-        HalfEvictingCache<[(String, Int)]>(limit: 3000, byteLimit: 500_000, costOf: { rows in rows.reduce(48) { $0 + 48 + $1.0.utf8.count } })
+        HalfEvictingCache<String, [(String, Int)]>(limit: 3000, byteLimit: 500_000, costOf: { rows in rows.reduce(48) { $0 + 48 + $1.0.utf8.count } })
 
     private func fuzzyVariantRows(_ code: String) -> [(String, Int)] {
         if let hit = fuzzyVariantCache[code] { return hit }
@@ -4288,7 +4299,7 @@ final class Engine {
         pairFreqCache[word] = score
         return score
     }
-    private var pairFreqCache = HalfEvictingCache<Int>(limit: 4000, byteLimit: 250_000, costOf: { _ in 16 })
+    private var pairFreqCache = HalfEvictingCache<String, Int>(limit: 4000, byteLimit: 250_000, costOf: { _ in 16 })
 
 
     private func bestSentences(
@@ -4841,7 +4852,7 @@ final class Engine {
     /// dictionary and bigrams[word], so it is dropped when the
     /// dictionary changes, when learnBigram touches that word's row,
     /// or on a memory warning.
-    private var assocCache = HalfEvictingCache<[String]>(limit: 300, byteLimit: 250_000, costOf: { words in words.reduce(48) { $0 + 48 + $1.utf8.count } })
+    private var assocCache = HalfEvictingCache<String, [String]>(limit: 300, byteLimit: 250_000, costOf: { words in words.reduce(48) { $0 + 48 + $1.utf8.count } })
 
     private func computeAssociations(after word: String) -> [String] {
         var result: [String] = []

@@ -119,3 +119,12 @@
 - 组字宿主绑定（2026-12-15）：组字中收起键盘切到另一输入框/App 再弹出，旧组字不得残留到新框（宿主已有文字时尤其）；同框同光标收起再弹出组字恢复；组字中点宿主移动光标，旧组字丢弃不提交到新位置；部分上屏后继续组字不误丢
 - commitBuffer 部分上屏（2026-12-15）：首选只消费部分 buffer 时切面板/切中英/标点提交，余段须按新候选提交，不得把同一词上屏两次
 - 全拼地基（2026-12-15 晚）：学习加分必须在前缀封顶之前（mao 学过吗仍毛第一、shiwo 学过是仍是我第一）；非法音节段（fianxin/yongfianxin）纠错必触发且点心/用点心进前五，typo 准入按全音节覆盖字母数不按音节数；可切分串混输裸首字母读法不得压 exact 整词（shuozhe 说着第一、生活着不得居首）；改候选必跑 tools/eval_audit.py（短简拼/混输/整词/typo 四类 fit+test）+ eval_quanpin + eval_long_jianpin + 双拼 eval_rank，数字进汇报
+
+- 全拼 typo 守卫/探针（2026-12-15 1.0.6 日志）：打字中间态（可切分头+未完成音节尾，n>=9 或头有 exact 词）不得跑 typo 车道，compute-qp<=8 p95 对照 30.28/36.46 降、qp-typo 不得再尖到 84 量级；可切分元音错（qunping 类）探针须召回（全屏/全拼进候选、群平不居首），句子组词（haowande 好玩的/zheshiyige 这是一个）不被探针污染；typo 变体含元音替换/插入，预算 variant16/tail8，typo/探针绕过全部缓存不得冲工作集（qpCandHit 命中率回升）；改候选必跑 eval_audit（含 typo-vowel 层）
+- 全拼 haowjd 类（2026-12-15）：半覆盖 buffer intercept 按 (n-coverage)/n 缩放、非可切分 mixed 猜测罚 150/裸首字母、exactFull 只认全音节整覆盖（mixed 猜测不得挡纠错），好望角类 beam 垃圾不得压已打音节；admission floor 参考非 fuzzy 整覆盖最佳分，纠错词不得把合法组词挤出全集
+- 全拼每键分配（2026-12-15 长用 frag72/reliefs11 不降）：SQL 音节/词长过滤只取可用行（tail limit48）、tokenizations cap48、beam 父指针文本+mid keep32、缓存 struct 键（HalfEvictingCache 泛型 Key，String 站点成本不变）、best 字典 struct 键；长用 mem/frag 对照 49.4/72.3 降、thermal 不长期 fair；双拼时 qp 缓存全 0 路径不破坏
+- phrase 联想准入选择（2026-12-15）：phrasesLocked 内先过词典门 >=4000 再选 8 条，色的感觉/性的东西/质的恶魔/运快乐类碎片不得占满槽位把真词挡在门外；联想必须跑、不关，栏里须出真词
+- rerank exact 斜率（2026-12-15）：exact/cloudDict 槽加 234*(logp-组内 exact 均值)（200+234=434=1000/ln10 词典分斜率），车道间水平不变；nuo 挪/jian 键在上下文里名次须上移，上面/小猫/其他/模式居首不破坏，双拼 eval_rank top1/top5 不退化
+- 日志 mode 标记（2026-12-15 用户要求）：PerfLog 头部 appgroup 后一行 mode=quanpin 或 mode=shuangpin/<方案名>，只在生成日志时读 Settings 一次，不进每键路径；query 行口径 query(cum sp+qp) 累计含全拼 SQL
+
+- 简拼声母单位切分（2026-12-15 rsh 真机）：zh/ch/sh 整体声母 parse 必须进候选（rsh=r|sh 认识/人数/人说进头部，入世后类组句不得居首；zsh 这是/csh 城市/zhsh 同理），r|s|h 逐字母 parse 保留；组字预览 r sh、展开码标 r'sh、左侧分栏累计前缀 r/rs/rsh（标题即过滤范围）；改候选必跑 eval_audit jianpin-units 类（fit/test top1 对照 34/21）+ short-jianpin 不退化 + yhl/czg 名次不坏
