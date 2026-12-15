@@ -61,6 +61,7 @@ targets:
       - path: Keyboard
         excludes:
           - dict.db
+          - qp_dict.db
       - Shared
     entitlements:
       path: Keyboard/ShuangpinKeyboard.entitlements

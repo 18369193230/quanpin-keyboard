@@ -93,6 +93,7 @@ enum Settings {
     /// user_last_learned are learning-directory files now
     /// and no longer live in the suite at all.
     private static let cachedKeys = [
+        "input_mode",
         "cloud_candidates", "local_rerank",
         "falling_leaves", "falling_leaves_style",
         "cat_paw", "cat_paw_style",
@@ -123,6 +124,21 @@ enum Settings {
         defaults.set(value, forKey: key)
         cache[key] = value
         cacheLoaded = true
+    }
+
+    /// Input method: "shuangpin" （双拼） or "quanpin"
+    /// （拼音， full pinyin). Default shuangpin so an
+    /// over-install never silently switches the user's
+    /// keyboard; quanpin is opt-in from the host app.
+    static var inputMode: String {
+        get {
+            cached("input_mode") as? String == "quanpin"
+                ? "quanpin" : "shuangpin"
+        }
+        set {
+            write(newValue == "quanpin" ? "quanpin" : "shuangpin",
+                  "input_mode")
+        }
     }
 
     // Default on: only an explicit off disables.

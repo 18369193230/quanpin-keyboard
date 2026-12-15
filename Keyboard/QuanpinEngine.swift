@@ -1,0 +1,979 @@
+import Foundation
+import SQLite3
+
+/// Full-pinyin （拼音） candidate engine, written from
+/// scratch for quanpin input. It shares nothing with the
+/// shuangpin Engine's coding scheme: typed letters are
+/// matched against syllables themselves (exact pinyin,
+/// jianpin initials, mixed full+initial tokens, unfinished
+/// tail), never transcoded into double-pinyin codes --
+/// transcoding was the root cause of the old full-pinyin
+/// attempt's candidate garbage.
+///
+/// Dictionary: qp_dict.db (tools/build_quanpin_dict.py,
+/// rime-ice cn_dicts/8105 + base, GPL-3.0), table
+/// entries(pinyin, initials, word, score) with indexes on
+/// (pinyin, score DESC) and (initials, score DESC). It
+/// lives beside the shuangpin dictionaries in the shared
+/// container's dicts/ directory. Delivery of qp_dict.db to
+/// the device is a later step; until it exists this engine
+/// still answers (raw-letter fallback) and never crashes.
+///
+/// 13 Pro Max calibration (the quanpin target device; do
+/// not design to 17 Pro Max headroom):
+/// - every SQL query is indexed and LIMITed (exact 12 in
+///   beam / 60 whole-word, initials 120, mixed fetch 300,
+///   tail 200, single-letter 300 / 2000 expanded);
+/// - beam runs only for buffers of 4...36 letters, spans
+///   at most 14 letters, at most 12 edges per span, at
+///   most 48 states per position (96 at the final one);
+/// - caches are hard-capped: candidates 128 buffers,
+///   queries 2048, beam edges 1024, learning 4000 keys;
+/// - offline mirror (tools/eval_quanpin.py) measured at
+///   most ~44 new SQL queries on the worst incremental
+///   keystroke of an 18-letter sentence, typically < 20,
+///   because span/query caches carry across keystrokes.
+///
+/// tools/eval_quanpin.py mirrors these lanes and constants
+/// against the same dictionary; keep them in sync.
+final class QuanpinEngine {
+    static let shared = QuanpinEngine()
+
+    // MARK: - Syllable table
+
+    /// Complete legal syllable inventory (412), the same
+    /// set the rime-ice 8105 single-char dictionary uses.
+    private static let syllables: Set<String> = Set(
+        ("a ai an ang ao ba bai ban bang bao bei ben beng bi bian biao bie "
+        + "bin bing bo bu ca cai can cang cao ce cen ceng cha chai chan "
+        + "chang chao che chen cheng chi chong chou chu chua chuai chuan "
+        + "chuang chui chun chuo ci cong cou cu cuan cui cun cuo da dai "
+        + "dan dang dao de dei den deng di dia dian diao die ding diu "
+        + "dong dou du duan dui dun duo e ei en eng er fa fan fang fei "
+        + "fen feng fiao fo fou fu ga gai gan gang gao ge gei gen geng "
+        + "gong gou gu gua guai guan guang gui gun guo ha hai han hang "
+        + "hao he hei hen heng hong hou hu hua huai huan huang hui hun "
+        + "huo ji jia jian jiang jiao jie jin jing jiong jiu ju juan jue "
+        + "jun ka kai kan kang kao ke kei ken keng kong kou ku kua kuai "
+        + "kuan kuang kui kun kuo la lai lan lang lao le lei leng li lia "
+        + "lian liang liao lie lin ling liu lo long lou lu luan lun luo "
+        + "lv lve ma mai man mang mao me mei men meng mi mian miao mie "
+        + "min ming miu mo mou mu na nai nan nang nao ne nei nen neng ni "
+        + "nian niang niao nie nin ning niu nong nou nu nuan nuo nv nve "
+        + "o ou pa pai pan pang pao pei pen peng pi pian piao pie pin "
+        + "ping po pou pu qi qia qian qiang qiao qie qin qing qiong qiu "
+        + "qu quan que qun ran rang rao re ren reng ri rong rou ru rua "
+        + "ruan rui run ruo sa sai san sang sao se sen seng sha shai "
+        + "shan shang shao she shei shen sheng shi shou shu shua shuai "
+        + "shuan shuang shui shun shuo si song sou su suan sui sun suo "
+        + "ta tai tan tang tao te tei teng ti tian tiao tie ting tong "
+        + "tou tu tuan tui tun tuo wa wai wan wang wei wen weng wo wu "
+        + "xi xia xian xiang xiao xie xin xing xiong xiu xu xuan xue xun "
+        + "ya yan yang yao ye yi yin ying yo yong you yu yuan yue yun za "
+        + "zai zan zang zao ze zei zen zeng zha zhai zhan zhang zhao zhe "
+        + "zhei zhen zheng zhi zhong zhou zhu zhua zhuai zhuan zhuang "
+        + "zhui zhun zhuo zi zong zou zu zuan zui zun zuo")
+            .split(separator: " ").map(String.init))
+
+    /// Letters that can stand alone as a syllable initial
+    /// in jianpin / mixed input (zh/ch/sh collapse to z/c/s
+    /// in the initials column, so ping/qiao-she mixed
+    /// typing resolves through one key).
+    private static let initialLetters: Set<Character> =
+        Set("bcdfghjklmnpqrstwxyz")
+
+    /// Every proper prefix of a syllable, for the
+    /// unfinished-tail lane (niha -> ni hao).
+    private static let syllablePrefixes: Set<String> = {
+        var out = Set<String>()
+        for syllable in syllables where syllable.count > 1 {
+            for length in 1..<syllable.count {
+                out.insert(String(syllable.prefix(length)))
+            }
+        }
+        return out
+    }()
+
+    // MARK: - Lane score offsets (mirror eval_quanpin.py)
+
+    private static let offInitials = -450
+    private static let offMixed = -250
+    private static let offTail = -800
+    private static let offSingleInitial = -2200
+    private static let offPrefix = -1300
+    private static let beamWordPenalty = 2400
+    private static let beamEdgeCap = 5200
+    private static let beamZeroInitialPenalty = -1000
+    /// A multi-syllable exact reading (xi an = 西安） must
+    /// stay visible next to the single-syllable reading
+    /// (xian = 先）.
+    private static let exactMultiBonus = 1200
+
+    // MARK: - State
+
+    private let lock = NSLock()
+    private var db: OpaquePointer?
+    private var dbPath: String?
+    private var dbStamp: String?
+    /// File stat happens on appear (reload) and first use
+    /// only, never per query / per key.
+    private var dbChecked = false
+    private var generationValue = 0
+
+    private struct Row {
+        let pinyin: String
+        let word: String
+        let score: Int
+    }
+    private struct SpanWord {
+        let word: String
+        let score: Int
+        let syllables: Int
+    }
+
+    private var queryCache: [String: [Row]] = [:]
+    private var edgeCache: [String: [SpanWord]] = [:]
+    private var candidateCache: [String: [Candidate]] = [:]
+
+    /// Learned picks, isolated from shuangpin learning:
+    /// qp_learning.json in the shared learning directory,
+    /// keyed by typed code (and, for mutual jianpin/full
+    /// learning, by the word's initials and concatenated
+    /// pinyin). Never read or written by Engine.
+    private var learning: [String: [String: Int]] = [:]
+    private var learningLoaded = false
+    private var learningDirty = false
+    private var learningSaveWork: DispatchWorkItem?
+    private let learningQueue = DispatchQueue(
+        label: "quanpin.learning", qos: .utility)
+
+    private init() {}
+
+    var generation: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return generationValue
+    }
+
+    var hasDictionary: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        if !dbChecked { openDictionaryIfNeededLocked() }
+        return db != nil
+    }
+
+    /// Pick up a qp_dict.db installed into the shared
+    /// container since last appear. Cheap stat when
+    /// nothing changed; never on the per-key path.
+    @discardableResult
+    func reloadIfDictionaryChanged() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let before = generationValue
+        dbChecked = false
+        openDictionaryIfNeededLocked()
+        return generationValue != before
+    }
+
+    func clearCaches() {
+        lock.lock()
+        defer { lock.unlock() }
+        queryCache.removeAll()
+        edgeCache.removeAll()
+        candidateCache.removeAll()
+    }
+
+    func trimCaches() {
+        lock.lock()
+        defer { lock.unlock() }
+        // Warm half stays: typing usually resumes on the
+        // same buffers after a hide.
+        if candidateCache.count > 64 {
+            candidateCache = Dictionary(
+                uniqueKeysWithValues:
+                    Array(candidateCache.prefix(64)))
+        }
+        if queryCache.count > 1024 {
+            queryCache = Dictionary(
+                uniqueKeysWithValues:
+                    Array(queryCache.prefix(1024)))
+        }
+        if edgeCache.count > 512 {
+            edgeCache = Dictionary(
+                uniqueKeysWithValues:
+                    Array(edgeCache.prefix(512)))
+        }
+    }
+
+    // MARK: - Dictionary file
+
+    private func dictionaryURL() -> URL {
+        SharedContainer.dictsDirectory()
+            .appendingPathComponent("qp_dict.db")
+    }
+
+    private func openDictionaryIfNeededLocked() {
+        dbChecked = true
+        let url = dictionaryURL()
+        let attrs = try? FileManager.default
+            .attributesOfItem(atPath: url.path)
+        let stamp: String?
+        if let attrs,
+           let size = attrs[.size] as? NSNumber,
+           let modified = attrs[.modificationDate] as? Date {
+            stamp = "\(size.intValue)-\(modified.timeIntervalSince1970)"
+        } else {
+            stamp = nil
+        }
+        if stamp == dbStamp, (db != nil) == (stamp != nil) {
+            return
+        }
+        if let db {
+            sqlite3_close(db)
+            self.db = nil
+        }
+        dbPath = nil
+        dbStamp = stamp
+        queryCache.removeAll()
+        edgeCache.removeAll()
+        candidateCache.removeAll()
+        generationValue &+= 1
+        guard stamp != nil else { return }
+        var handle: OpaquePointer?
+        guard sqlite3_open_v2(url.path, &handle,
+                              SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
+              let handle else {
+            if let handle { sqlite3_close(handle) }
+            dbStamp = nil
+            return
+        }
+        // Small page cache: the extension memory budget is
+        // shared with the shuangpin engine and model; the
+        // OS page cache does the heavy lifting.
+        sqlite3_exec(handle, "PRAGMA cache_size = -512",
+                     nil, nil, nil)
+        db = handle
+        dbPath = url.path
+    }
+
+    // MARK: - Queries (indexed, LIMITed, cached)
+
+    private func query(_ sql: String, _ binds: [String],
+                       cacheKey: String) -> [Row] {
+        if let cached = queryCache[cacheKey] { return cached }
+        if !dbChecked { openDictionaryIfNeededLocked() }
+        guard let db else { return [] }
+        if queryCache.count > 2048 { queryCache.removeAll() }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil)
+                == SQLITE_OK, let stmt else { return [] }
+        defer { sqlite3_finalize(stmt) }
+        let transient = unsafeBitCast(
+            -1, to: sqlite3_destructor_type.self)
+        for (index, value) in binds.enumerated() {
+            sqlite3_bind_text(stmt, Int32(index + 1), value,
+                              -1, transient)
+        }
+        var rows: [Row] = []
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            guard let cPinyin = sqlite3_column_text(stmt, 0),
+                  let cWord = sqlite3_column_text(stmt, 1)
+            else { continue }
+            rows.append(Row(
+                pinyin: String(cString: cPinyin),
+                word: String(cString: cWord),
+                score: Int(sqlite3_column_int(stmt, 2))))
+        }
+        queryCache[cacheKey] = rows
+        return rows
+    }
+
+    private func byPinyin(_ pinyin: String, limit: Int) -> [Row] {
+        query("SELECT pinyin, word, score FROM entries "
+              + "WHERE pinyin = ? ORDER BY score DESC LIMIT \(limit)",
+              [pinyin], cacheKey: "p\u{1}\(pinyin)\u{1}\(limit)")
+    }
+
+    private func byInitials(_ initials: String, limit: Int) -> [Row] {
+        query("SELECT pinyin, word, score FROM entries "
+              + "WHERE initials = ? ORDER BY score DESC LIMIT \(limit)",
+              [initials], cacheKey: "i\u{1}\(initials)\u{1}\(limit)")
+    }
+
+    private func byPinyinPrefix(_ prefix: String, limit: Int) -> [Row] {
+        query("SELECT pinyin, word, score FROM entries "
+              + "WHERE pinyin >= ? AND pinyin < ? "
+              + "ORDER BY score DESC LIMIT \(limit)",
+              [prefix, prefix + "\u{FFFD}"],
+              cacheKey: "x\u{1}\(prefix)\u{1}\(limit)")
+    }
+
+    private func byWord(_ word: String) -> [Row] {
+        query("SELECT pinyin, word, score FROM entries "
+              + "WHERE word = ? ORDER BY score DESC LIMIT 4",
+              [word], cacheKey: "w\u{1}\(word)")
+    }
+
+    // MARK: - Segmentation
+
+    /// All ways to split `buf` into legal syllables,
+    /// fewest syllables first (xian -> [xian], [xi, an]).
+    private func segmentations(_ buf: String,
+                               maxSyllables: Int = 8,
+                               cap: Int = 32) -> [[String]] {
+        let chars = Array(buf)
+        var out: [[String]] = []
+        func walk(_ pos: Int, _ acc: [String]) {
+            if out.count >= cap * 4 || acc.count > maxSyllables {
+                return
+            }
+            if pos == chars.count {
+                if !acc.isEmpty { out.append(acc) }
+                return
+            }
+            var length = min(6, chars.count - pos)
+            while length >= 1 {
+                let syllable = String(chars[pos..<(pos + length)])
+                if Self.syllables.contains(syllable) {
+                    walk(pos + length, acc + [syllable])
+                }
+                length -= 1
+            }
+        }
+        walk(0, [])
+        out.sort {
+            if $0.count != $1.count { return $0.count < $1.count }
+            for (a, b) in zip($0, $1) where a.count != b.count {
+                return a.count > b.count
+            }
+            return false
+        }
+        return Array(out.prefix(cap))
+    }
+
+    private struct Token {
+        let text: String
+        let isFullSyllable: Bool
+    }
+
+    /// Splits into tokens, each a full syllable or a bare
+    /// initial (1 letter, or zh/ch/sh). Most
+    /// full-syllable-heavy first.
+    private func tokenizations(_ buf: String,
+                               maxTokens: Int = 6,
+                               cap: Int = 96) -> [[Token]] {
+        let chars = Array(buf)
+        var out: [[Token]] = []
+        func walk(_ pos: Int, _ acc: [Token]) {
+            if out.count >= cap * 4 || acc.count > maxTokens {
+                return
+            }
+            if pos == chars.count {
+                if !acc.isEmpty { out.append(acc) }
+                return
+            }
+            var length = min(6, chars.count - pos)
+            while length >= 1 {
+                let token = String(chars[pos..<(pos + length)])
+                if Self.syllables.contains(token) {
+                    walk(pos + length,
+                         acc + [Token(text: token,
+                                      isFullSyllable: true)])
+                }
+                length -= 1
+            }
+            if pos + 2 <= chars.count {
+                let pair = String(chars[pos..<(pos + 2)])
+                if pair == "zh" || pair == "ch" || pair == "sh" {
+                    walk(pos + 2,
+                         acc + [Token(text: pair,
+                                      isFullSyllable: false)])
+                }
+            }
+            if Self.initialLetters.contains(chars[pos]) {
+                walk(pos + 1,
+                     acc + [Token(text: String(chars[pos]),
+                                  isFullSyllable: false)])
+            }
+        }
+        walk(0, [])
+        out.sort {
+            let aFull = $0.filter(\.isFullSyllable).count
+            let bFull = $1.filter(\.isFullSyllable).count
+            if aFull != bFull { return aFull > bFull }
+            return $0.count < $1.count
+        }
+        return Array(out.prefix(cap))
+    }
+
+    /// Composing preview segmentation: syllables separated
+    /// by spaces (ni hao), falling back to the raw buffer
+    /// when it does not split (jianpin stays as typed).
+    func preview(for buffer: String) -> String {
+        let buf = buffer.lowercased()
+            .replacingOccurrences(of: "'", with: "")
+        if let seg = segmentations(buf, cap: 1).first {
+            return seg.joined(separator: " ")
+        }
+        return buffer
+    }
+
+    /// Expand-panel sidebar entries: one per syllable of
+    /// the best segmentation, with cumulative consumed
+    /// letter counts. Empty when the buffer does not split
+    /// (jianpin: only 全部 makes sense).
+    func segmentBoundaries(
+        for buffer: String
+    ) -> [(title: String, consumed: Int)] {
+        let buf = buffer.lowercased()
+            .replacingOccurrences(of: "'", with: "")
+        guard let seg = segmentations(buf, cap: 1).first,
+              seg.count > 1 else { return [] }
+        var out: [(title: String, consumed: Int)] = []
+        var consumed = 0
+        for syllable in seg {
+            consumed += syllable.count
+            out.append((syllable, consumed))
+        }
+        return out
+    }
+
+    // MARK: - Word matching for one typed span
+
+    /// Words whose syllables match a mixed token list:
+    /// full tokens equal the syllable, initial tokens match
+    /// its first letter(s). Fetched by the initials key,
+    /// filtered per syllable -- no transcoding anywhere.
+    private func mixedWords(_ tokens: [Token],
+                            limit: Int) -> [SpanWord] {
+        let initials = String(tokens.map { $0.text.first! })
+        var out: [SpanWord] = []
+        for row in byInitials(initials, limit: 300) {
+            let syllables = row.pinyin.split(separator: " ")
+                .map(String.init)
+            guard syllables.count == tokens.count else { continue }
+            var ok = true
+            for (token, syllable) in zip(tokens, syllables) {
+                if token.isFullSyllable {
+                    if syllable != token.text { ok = false; break }
+                } else if !syllable.hasPrefix(token.text) {
+                    ok = false; break
+                }
+            }
+            if ok {
+                out.append(SpanWord(word: row.word,
+                                    score: row.score,
+                                    syllables: syllables.count))
+                if out.count >= limit { break }
+            }
+        }
+        return out
+    }
+
+    /// Dictionary words matching exactly this typed span.
+    /// Lanes: exact syllables, jianpin initials, mixed
+    /// tokens, single bare initial (beam only, heavily
+    /// penalised).
+    private func spanWords(_ span: String, forBeam: Bool,
+                           allowInitials: Bool) -> [SpanWord] {
+        let cacheKey = span + (allowInitials ? "\u{1}I" : "\u{1}F")
+        if forBeam, let cached = edgeCache[cacheKey] {
+            return cached
+        }
+        var best: [String: SpanWord] = [:]
+        func offer(_ word: String, _ score: Int, _ syllables: Int) {
+            if let existing = best[word], existing.score >= score {
+                return
+            }
+            best[word] = SpanWord(word: word, score: score,
+                                  syllables: syllables)
+        }
+        let limit = forBeam ? 12 : 60
+        for seg in segmentations(
+            span, maxSyllables: forBeam ? 3 : 8,
+            cap: forBeam ? 8 : 32) {
+            for row in byPinyin(seg.joined(separator: " "),
+                                limit: limit) {
+                let bonus = (seg.count >= 2 && !forBeam)
+                    ? Self.exactMultiBonus : 0
+                offer(row.word, row.score + bonus, seg.count)
+            }
+        }
+        if allowInitials,
+           span.count >= 2, span.count <= (forBeam ? 4 : 10) {
+            for row in byInitials(span, limit: 120)
+            where row.pinyin.split(separator: " ").count
+                    == span.count {
+                offer(row.word, row.score + Self.offInitials,
+                      span.count)
+            }
+        }
+        if allowInitials, span.count <= (forBeam ? 16 : 20) {
+            var seen = Set<String>()
+            for tokens in tokenizations(
+                span, maxTokens: forBeam ? 4 : 6) {
+                guard tokens.count >= 2 else { continue }
+                let full = tokens.filter(\.isFullSyllable).count
+                // Pure lanes handled above.
+                guard full > 0, full < tokens.count else { continue }
+                let key = tokens.map(\.text)
+                    .joined(separator: "\u{1}")
+                guard seen.insert(key).inserted else { continue }
+                for word in mixedWords(tokens, limit: limit) {
+                    offer(word.word, word.score + Self.offMixed,
+                          word.syllables)
+                }
+            }
+        }
+        if forBeam, allowInitials, span.count == 1,
+           let letter = span.first,
+           Self.initialLetters.contains(letter) {
+            var taken = 0
+            for row in byInitials(span, limit: 200)
+            where row.word.count == 1 {
+                offer(row.word, row.score + Self.offSingleInitial, 1)
+                taken += 1
+                if taken >= 6 { break }
+            }
+        }
+        var result = best.values.sorted { $0.score > $1.score }
+        result = Array(result.prefix(forBeam ? 24 : 120))
+        if forBeam {
+            if edgeCache.count > 1024 { edgeCache.removeAll() }
+            edgeCache[cacheKey] = result
+        }
+        return result
+    }
+
+    // MARK: - Beam sentence composition
+
+    private struct BeamState {
+        let total: Int
+        let text: String
+        let words: Int
+        let syllables: Int
+    }
+
+    private func beamNormalised(_ state: BeamState) -> Int {
+        // Syllable-count prior: for the same typed string,
+        // jin-tian beats jin-ti-an; without it
+        // high-frequency single chars win every split.
+        (state.total - Self.beamWordPenalty * (state.words - 1))
+            / max(1, state.syllables) - 350 * state.syllables
+    }
+
+    /// DP over buffer positions; edges are spanWords.
+    /// Returns full-coverage and prefix candidates as
+    /// (text, score, consumed). Score is per-syllable
+    /// average minus boundary/syllable penalties, so it
+    /// ranks on the same scale as whole-word scores.
+    private func beam(
+        _ buf: String
+    ) -> (full: [(String, Int, Int)],
+          prefix: [(String, Int, Int)]) {
+        let chars = Array(buf)
+        let n = chars.count
+        // A buffer that splits cleanly into syllables is
+        // full pinyin: bare-initial edges inside it only
+        // manufacture garbage splits (wo -> w + o). Jianpin
+        // edges are for buffers that do not split (nssmn,
+        // nizs), where they are the only way through.
+        let allowInitials = segmentations(buf).isEmpty
+        var states: [Int: [BeamState]] = [
+            0: [BeamState(total: 0, text: "", words: 0,
+                          syllables: 0)]
+        ]
+        for pos in 0..<n {
+            guard let current = states[pos] else { continue }
+            let maxEnd = min(n, pos + 14)
+            guard maxEnd > pos else { continue }
+            for end in (pos + 1)...maxEnd {
+                let span = String(chars[pos..<end])
+                let edges = spanWords(span, forBeam: true,
+                                      allowInitials: allowInitials)
+                if edges.isEmpty { continue }
+                var bucket = states[end] ?? []
+                for state in current {
+                    for edge in edges.prefix(12) {
+                        let eff: Int
+                        if edge.syllables >= 2 {
+                            eff = min(edge.score, Self.beamEdgeCap)
+                                + 1800 * (edge.syllables - 1)
+                        } else {
+                            // Compress, don't cap: common
+                            // chars must still outrank rare
+                            // ones or tie-variants flood beam.
+                            var value = 4000
+                                + (min(edge.score, 7500) - 4000) / 4
+                            if pos > 0,
+                               let first = span.first,
+                               first == "a" || first == "e"
+                                   || first == "o",
+                               Self.syllables.contains(span) {
+                                // Zero-initial syllable
+                                // mid-buffer is almost always
+                                // a mis-split.
+                                value += Self.beamZeroInitialPenalty
+                            }
+                            eff = value
+                        }
+                        bucket.append(BeamState(
+                            total: state.total + eff,
+                            text: state.text + edge.word,
+                            words: state.words + 1,
+                            syllables: state.syllables
+                                + edge.syllables))
+                    }
+                }
+                // Prune by final normalised score, not raw
+                // total (raw total always favours more
+                // single-char edges). Diversity caps per
+                // (words, syllables) and per 2-char prefix
+                // keep near-identical variants from flooding
+                // out the word-edge path.
+                bucket.sort {
+                    beamNormalised($0) > beamNormalised($1)
+                }
+                var seen = Set<String>()
+                var kept: [BeamState] = []
+                var perGroup: [String: Int] = [:]
+                var perPrefix: [String: Int] = [:]
+                let groupCap = end == n ? 48 : 12
+                let keepCap = end == n ? 96 : 48
+                for state in bucket {
+                    if seen.contains(state.text) { continue }
+                    let group = "\(state.words)-\(state.syllables)"
+                    if (perGroup[group] ?? 0) >= groupCap {
+                        continue
+                    }
+                    let prefix = String(state.text.prefix(2))
+                    if (perPrefix[prefix] ?? 0) >= 3 { continue }
+                    perGroup[group, default: 0] += 1
+                    perPrefix[prefix, default: 0] += 1
+                    seen.insert(state.text)
+                    kept.append(state)
+                    if kept.count >= keepCap { break }
+                }
+                states[end] = kept
+            }
+        }
+        var full: [(String, Int, Int)] = []
+        for state in states[n] ?? [] where state.words >= 2 {
+            // 1-word paths are the exact lane.
+            full.append((state.text, beamNormalised(state), n))
+        }
+        var prefix: [(String, Int, Int)] = []
+        if n > 2 {
+            for pos in 2..<n {
+                for state in (states[pos] ?? []).prefix(3)
+                where !state.text.isEmpty {
+                    prefix.append((state.text,
+                                   beamNormalised(state)
+                                       + Self.offPrefix,
+                                   pos))
+                }
+            }
+        }
+        return (full, prefix)
+    }
+
+    // MARK: - Tail completion (niha -> ni hao)
+
+    private func tailWords(_ buf: String) -> [(String, Int)] {
+        var out: [(String, Int)] = []
+        let chars = Array(buf)
+        let maxTail = min(5, chars.count)
+        guard maxTail >= 1 else { return out }
+        for tailLength in 1...maxTail {
+            let head = String(chars.dropLast(tailLength))
+            let tail = String(chars.suffix(tailLength))
+            guard Self.syllablePrefixes.contains(tail)
+                    || Self.syllables.contains(tail)
+            else { continue }
+            let headSegs = head.isEmpty
+                ? [[]] : segmentations(head)
+            for seg in headSegs.prefix(8) {
+                let prefix = (seg + [tail])
+                    .joined(separator: " ")
+                let want = seg.count + 1
+                for row in byPinyinPrefix(prefix, limit: 200)
+                where row.pinyin.split(separator: " ").count
+                        == want {
+                    out.append((row.word,
+                                row.score + Self.offTail))
+                }
+            }
+        }
+        return out
+    }
+
+    // MARK: - Candidates
+
+    func candidates(for buffer: String,
+                    previousWord: String = "") -> [Candidate] {
+        lock.lock()
+        defer { lock.unlock() }
+        return candidatesLocked(for: buffer, fullSet: false)
+    }
+
+    /// Full candidate set for the expanded panel: same
+    /// order, wider tail (single syllable reaches every
+    /// character, yi -> 乙 included).
+    func fullCandidates(for buffer: String,
+                        previousWord: String = "") -> [Candidate] {
+        lock.lock()
+        defer { lock.unlock() }
+        return candidatesLocked(for: buffer, fullSet: true)
+    }
+
+    private func candidatesLocked(for buffer: String,
+                                  fullSet: Bool) -> [Candidate] {
+        let buf = buffer.lowercased()
+            .replacingOccurrences(of: "'", with: "")
+        guard !buf.isEmpty,
+              buf.allSatisfy({ $0.isASCII && $0.isLetter })
+        else { return [] }
+        let cacheKey = buf + (fullSet ? "\u{2}F" : "")
+        if let cached = candidateCache[cacheKey] {
+            return cached
+        }
+        loadLearningIfNeededLocked()
+        let n = buf.count
+        var best: [String: Int] = [:]  // text\u{1}consumed -> score
+        func offer(_ text: String, _ score: Int, _ consumed: Int) {
+            let key = text + "\u{1}\(consumed)"
+            if let existing = best[key], existing >= score {
+                return
+            }
+            best[key] = score
+        }
+
+        if n == 1 {
+            // Single letter must produce common characters:
+            // exact syllable (a/e/o) plus top chars by
+            // initial. Jianpin starts here.
+            if Self.syllables.contains(buf) {
+                for row in byPinyin(buf,
+                                    limit: fullSet ? 400 : 60) {
+                    offer(row.word, row.score, 1)
+                }
+            }
+            for row in byInitials(buf,
+                                  limit: fullSet ? 2000 : 300)
+            where row.word.count == 1 {
+                offer(row.word, row.score, 1)
+            }
+        } else {
+            for word in spanWords(buf, forBeam: false,
+                                  allowInitials: true) {
+                offer(word.word, word.score, n)
+            }
+            for (word, score) in tailWords(buf) {
+                offer(word, score, n)
+            }
+            if n >= 4, n <= 36 {
+                let (full, prefix) = beam(buf)
+                for (text, score, consumed) in full {
+                    offer(text, score, consumed)
+                }
+                for (text, score, consumed) in prefix {
+                    offer(text, score, consumed)
+                }
+            }
+            // Longest-prefix word lane: segment commit must
+            // always be reachable (nihaoma -> 你好 first,
+            // nssmn -> 你说什么）.
+            var hits = 0
+            var length = n - 1
+            while length > max(1, n - 7), hits < 2 {
+                let words = spanWords(
+                    String(buf.prefix(length)),
+                    forBeam: false, allowInitials: true)
+                if !words.isEmpty {
+                    hits += 1
+                    for word in words.prefix(6) {
+                        offer(word.word,
+                              word.score + Self.offPrefix
+                                  - (n - length) * 60,
+                              length)
+                    }
+                }
+                length -= 1
+            }
+        }
+
+        if best.isEmpty {
+            // Candidate list is never empty: fall back to
+            // the commonest character for the first letter,
+            // consuming one letter, so typing can proceed.
+            if let first = buf.first {
+                for row in byInitials(String(first), limit: 300)
+                where row.word.count == 1 {
+                    offer(row.word, row.score + Self.offPrefix, 1)
+                    break
+                }
+            }
+        }
+        if best.isEmpty {
+            // Dictionary not installed yet (delivery is a
+            // later step): raw letters, so the keyboard
+            // still functions and nothing crashes.
+            offer(buf, 0, n)
+        }
+
+        // Learned phrases for the exact typed code merge in
+        // even when the dictionary has no such word (a
+        // hand-assembled name stays selectable).
+        if let learned = learning[buf] {
+            for (word, count) in learned
+            where best[word + "\u{1}\(n)"] == nil {
+                offer(word, 3000 + min(900, count * 300), n)
+            }
+        }
+
+        // Prefix candidates never outrank the best
+        // full-coverage candidate.
+        let fullScores = best.compactMap { key, score -> Int? in
+            key.hasSuffix("\u{1}\(n)") ? score : nil
+        }
+        if let bestFull = fullScores.max() {
+            let cap = bestFull - 150
+            for (key, score) in best where score > cap {
+                let parts = key.split(separator: "\u{1}")
+                guard parts.count == 2,
+                      let consumed = Int(parts[1]),
+                      consumed < n else { continue }
+                best[key] = cap - (n - consumed) * 10
+            }
+        }
+
+        var ranked: [Candidate] = best.map { key, score in
+            let parts = key.split(separator: "\u{1}",
+                                  maxSplits: 1)
+            let text = String(parts[0])
+            let consumed = parts.count > 1
+                ? (Int(parts[1]) ?? n) : n
+            // Learning boost, capped so a learned word can
+            // climb within its lane but cannot bury exact
+            // readings it was never picked under.
+            let code = String(buf.prefix(consumed))
+            let count = learning[code]?[text] ?? 0
+            let boost = count == 0 ? 0
+                : min(900, 250 + count * 250)
+            return Candidate(text: text, consumed: consumed,
+                             score: score + boost)
+        }
+        ranked.sort {
+            if $0.score != $1.score { return $0.score > $1.score }
+            if $0.consumed != $1.consumed {
+                return $0.consumed > $1.consumed
+            }
+            return $0.text < $1.text
+        }
+        ranked = Array(ranked.prefix(fullSet ? 400 : 80))
+        if candidateCache.count > 128 {
+            candidateCache.removeAll()
+        }
+        candidateCache[cacheKey] = ranked
+        return ranked
+    }
+
+    // MARK: - Learning (isolated from shuangpin)
+
+    private func learningURL() -> URL {
+        SharedContainer.learningDirectory()
+            .appendingPathComponent("qp_learning.json")
+    }
+
+    private func loadLearningIfNeededLocked() {
+        guard !learningLoaded else { return }
+        learningLoaded = true
+        guard let data = try? Data(contentsOf: learningURL()),
+              let decoded = try? JSONDecoder().decode(
+                [String: [String: Int]].self, from: data)
+        else { return }
+        learning = decoded
+    }
+
+    /// Record a pick. Stored under the typed code and,
+    /// when the word is in the dictionary, under its
+    /// initials and concatenated pinyin too, so jianpin
+    /// and full pinyin teach each other. The boost cap in
+    /// candidatesLocked keeps this from polluting exact
+    /// readings (nabian stays 那边）.
+    func learn(code: String, word: String) {
+        guard !code.isEmpty, !word.isEmpty else { return }
+        lock.lock()
+        loadLearningIfNeededLocked()
+        var keys: Set<String> = [code]
+        for row in byWord(word) {
+            let syllables = row.pinyin.split(separator: " ")
+            if syllables.count == word.count {
+                keys.insert(syllables.joined())
+                keys.insert(String(syllables.map { $0.first! }))
+            }
+        }
+        for key in keys {
+            learning[key, default: [:]][word, default: 0] += 1
+        }
+        if learning.count > 4000 {
+            // Prune weakest keys; learning is a boost, not
+            // a database.
+            let sorted = learning.sorted {
+                ($0.value.values.max() ?? 0)
+                    > ($1.value.values.max() ?? 0)
+            }
+            learning = Dictionary(
+                uniqueKeysWithValues: Array(sorted.prefix(3000)))
+        }
+        learningDirty = true
+        candidateCache.removeAll()
+        scheduleLearningSaveLocked()
+        lock.unlock()
+    }
+
+    /// Long-press 重置词频 in quanpin mode: drop the word
+    /// from every learned key.
+    func resetFrequency(_ word: String) {
+        lock.lock()
+        loadLearningIfNeededLocked()
+        for key in Array(learning.keys) {
+            learning[key]?[word] = nil
+            if learning[key]?.isEmpty == true {
+                learning[key] = nil
+            }
+        }
+        learningDirty = true
+        candidateCache.removeAll()
+        scheduleLearningSaveLocked()
+        lock.unlock()
+    }
+
+    private func scheduleLearningSaveLocked() {
+        learningSaveWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            self?.flushLearning()
+        }
+        learningSaveWork = work
+        learningQueue.asyncAfter(deadline: .now() + 2,
+                                 execute: work)
+    }
+
+    func flushLearning() {
+        lock.lock()
+        guard learningDirty else {
+            lock.unlock()
+            return
+        }
+        learningDirty = false
+        let snapshot = learning
+        let url = learningURL()
+        lock.unlock()
+        guard let data = try? JSONEncoder().encode(snapshot)
+        else { return }
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(),
+            withIntermediateDirectories: true)
+        try? data.write(to: url, options: .atomic)
+    }
+}

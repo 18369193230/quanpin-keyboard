@@ -31,6 +31,7 @@ private struct HomeView: View {
     @State private var modelStatus = ""
     @State private var testText = ""
     @State private var promptAlert: String?
+    @State private var inputMode = Settings.inputMode
     @State private var cloudCandidates = Settings.cloudCandidates
     @State private var localRerank = Settings.localRerank
     @State private var fallingLeaves = Settings.fallingLeaves
@@ -478,6 +479,19 @@ private struct HomeView: View {
                 }
             }
             Section {
+                Picker("输入方式", selection: $inputMode) {
+                    Text("拼音").tag("quanpin")
+                    Text("双拼").tag("shuangpin")
+                }
+                .onChange(of: inputMode) { value in
+                    Settings.inputMode = value
+                }
+            } header: {
+                Text("输入方式")
+            } footer: {
+                Text("拼音是全拼输入（nihao、简拼 nh、混输都可以）；双拼是自然码。切换后键盘下次打开生效，两种方式的学习记录互不影响。")
+            }
+            Section {
                 Toggle("云端词库候选", isOn: $cloudCandidates)
                     .onChange(of: cloudCandidates) { value in
                         Settings.cloudCandidates = value
@@ -535,6 +549,7 @@ private struct HomeView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             Settings.refresh()
+            inputMode = Settings.inputMode
             cloudCandidates = Settings.cloudCandidates
             localRerank = Settings.localRerank
             fallingLeaves = Settings.fallingLeaves

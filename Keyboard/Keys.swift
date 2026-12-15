@@ -142,6 +142,14 @@ final class KeyButton: UIControl {
     deinit { PerfLog.liveKeys -= 1 }
 
     func setTitle(_ title: String) { mainLabel.text = title }
+
+    /// Quanpin mode hides the shuangpin final hints; the
+    /// letter recentres as if no hint were set.
+    func setHintHidden(_ hidden: Bool) {
+        guard hintLabel.isHidden != hidden else { return }
+        hintLabel.isHidden = hidden
+        setNeedsLayout()
+    }
     func setTitleColor(_ color: UIColor) { mainLabel.textColor = color }
 
     private var shadowPathSize: CGSize = .zero
@@ -156,7 +164,8 @@ final class KeyButton: UIControl {
         glassView?.frame = bounds
         altLabel.frame = CGRect(x: 0, y: 2, width: bounds.width, height: 14)
         hintLabel.frame = CGRect(x: 1, y: bounds.height - 15, width: bounds.width - 2, height: 13)
-        if altLabel.text != nil, hintLabel.text != nil {
+        if altLabel.text != nil, hintLabel.text != nil,
+           !hintLabel.isHidden {
             // Letter sits midway between the alternate symbol above and
             // the final hint below, so both gaps look equal.
             let centerY = (altLabel.frame.midY + hintLabel.frame.midY) / 2
@@ -164,7 +173,8 @@ final class KeyButton: UIControl {
                                      width: bounds.width, height: 30)
         } else {
             let top: CGFloat = altLabel.text == nil ? 0 : 6
-            let bottom: CGFloat = hintLabel.text == nil ? 0 : 13
+            let bottom: CGFloat = (hintLabel.text == nil
+                || hintLabel.isHidden) ? 0 : 13
             mainLabel.frame = CGRect(x: 0, y: top, width: bounds.width,
                                      height: bounds.height - top - bottom)
         }

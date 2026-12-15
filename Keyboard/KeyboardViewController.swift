@@ -190,6 +190,48 @@ final class KeyboardViewController: UIInputViewController {
     private var composingPickText = ""
     private var composingPickCount = 0
     private var candidates: [Candidate] = []
+
+    /// Quanpin （拼音， full pinyin) vs shuangpin, from the
+    /// host app's 输入方式 setting. Cached Settings read;
+    /// refreshed on keyboard appear. Shuangpin paths below
+    /// are untouched when this is false.
+    private var isQuanpin: Bool {
+        Settings.inputMode == "quanpin"
+    }
+    private var letterKeyButtons: [KeyButton] = []
+
+    /// Candidate generation routed by input mode. Cloud
+    /// candidates, local-model rerank, associations and
+    /// gram are keyed on shuangpin codes and are not wired
+    /// into quanpin yet (later step); their entry points
+    /// early-return in quanpin mode instead of mixing.
+    private func engineCandidates(
+        for buffer: String, previousWord: String
+    ) -> [Candidate] {
+        isQuanpin
+            ? QuanpinEngine.shared.candidates(
+                for: buffer, previousWord: previousWord)
+            : Engine.shared.candidates(
+                for: buffer, previousWord: previousWord)
+    }
+
+    private func engineFullCandidates(
+        for buffer: String, previousWord: String
+    ) -> [Candidate] {
+        isQuanpin
+            ? QuanpinEngine.shared.fullCandidates(
+                for: buffer, previousWord: previousWord)
+            : Engine.shared.fullCandidates(
+                for: buffer, previousWord: previousWord)
+    }
+
+    private var engineGeneration: Int {
+        // Mode offset: a mode switch must invalidate
+        // candidate lists computed by the other engine
+        // even when both generations happen to match.
+        isQuanpin ? 1_000_000 + QuanpinEngine.shared.generation
+                  : Engine.shared.dictionaryGeneration
+    }
     /// Buffer (and dictionary generation) the current candidate
     /// list was computed for. Search is asynchronous, so after a
     /// fast keystroke the strip can briefly show the previous
@@ -853,6 +895,17 @@ private var rerankWork: DispatchWorkItem?
            !buffer.isEmpty {
             scheduleCandidateRefresh()
         }
+        if QuanpinEngine.shared.reloadIfDictionaryChanged(),
+           isQuanpin, !buffer.isEmpty {
+            scheduleCandidateRefresh()
+        }
+        letterKeyButtons = letterKeyButtons.filter {
+            $0.superview != nil
+        }
+        for key in letterKeyButtons {
+            key.setHintHidden(isQuanpin)
+        }
+        updateToggleTitles()
         VimeMLReranker.shared.reloadIfModelChanged()
         GramModel.shared.reloadIfChanged()
         // Readahead the gram table before the first
@@ -947,6 +1000,7 @@ private var rerankWork: DispatchWorkItem?
         if full { FallingLeavesView.clearImageCache() }
         if full {
             Engine.shared.clearCaches()
+            QuanpinEngine.shared.clearCaches()
             // Pressure release: no immediate reload (its
             // load peak would land while memory is short).
             VimeMLReranker.shared.release(cooldown: 60)
@@ -982,6 +1036,7 @@ private var rerankWork: DispatchWorkItem?
             }
         } else {
             Engine.shared.trimCaches()
+            QuanpinEngine.shared.trimCaches()
             VimeMLReranker.shared.trimPrefill()
             trimExpandPoolsToQuota()
         }
@@ -1054,6 +1109,7 @@ private var rerankWork: DispatchWorkItem?
         leavesView.stop()
         catView.stop()
         Engine.shared.flushLearning()
+        QuanpinEngine.shared.flushLearning()
         // Unified reclaim (see trimMemory): llm/sentence/
         // cloud caches + tasks, strip widths, engine warm
         // trim, prefill+zero KV, clipboard unload, arena.
@@ -1579,10 +1635,15 @@ private var rerankWork: DispatchWorkItem?
         guard expandFullInFlightKey != key else { return }
         expandFullInFlightKey = key
         let previousWord = lastCommittedWord
+        let quanpin = isQuanpin
         candidateQueue.async { [weak self] in
-            let full = Engine.shared.fullCandidates(
-                for: filterBuffer,
-                previousWord: previousWord)
+            let full = quanpin
+                ? QuanpinEngine.shared.fullCandidates(
+                    for: filterBuffer,
+                    previousWord: previousWord)
+                : Engine.shared.fullCandidates(
+                    for: filterBuffer,
+                    previousWord: previousWord)
             DispatchQueue.main.async {
                 guard let self else { return }
                 if self.expandFullInFlightKey == key {
@@ -1600,7 +1661,7 @@ private var rerankWork: DispatchWorkItem?
                         self.expandFilterConsumed))
                 let currentKey = currentFilter + "\u{1}"
                     + self.lastCommittedWord + "\u{1}"
-                    + "\(Engine.shared.dictionaryGeneration)"
+                    + "\(self.engineGeneration)"
                 if self.candidateExpanded, currentKey == key {
                     self.refreshTopBar()
                 }
@@ -1822,12 +1883,18 @@ private var rerankWork: DispatchWorkItem?
         view.bringSubviewToFront(expandOverlay)
         // Header like WeChat: code on the left (ni'hk), 词频/单字 tabs.
         var pairs: [String] = []
-        var rest = buffer
-        while rest.count >= 2 {
-            pairs.append(String(rest.prefix(2)))
-            rest = String(rest.dropFirst(2))
+        if isQuanpin {
+            pairs = QuanpinEngine.shared
+                .segmentBoundaries(for: buffer).map(\.title)
+            if pairs.isEmpty { pairs = [buffer] }
+        } else {
+            var rest = buffer
+            while rest.count >= 2 {
+                pairs.append(String(rest.prefix(2)))
+                rest = String(rest.dropFirst(2))
+            }
+            if !rest.isEmpty { pairs.append(rest) }
         }
-        if !rest.isEmpty { pairs.append(rest) }
         expandCodeLabel.text = pairs.joined(separator: "'")
         // Empty old rows before reuse so pooled buttons
         // are never still arranged in a previous row when
@@ -1845,11 +1912,19 @@ private var rerankWork: DispatchWorkItem?
         // Left sidebar: 全部 + one entry per syllable; tapping a syllable
         // filters to candidates covering up to that syllable.
         expandSidebar.subviews.forEach { $0.removeFromSuperview() }
-        let syllables = pairs.map { PinyinDisplay.fullPinyin(for: $0) }
+        let boundaries = isQuanpin
+            ? QuanpinEngine.shared.segmentBoundaries(for: buffer)
+            : []
+        let syllables = isQuanpin
+            ? boundaries.map(\.title)
+            : pairs.map { PinyinDisplay.fullPinyin(for: $0) }
         let sidebarItems = ["全部"] + syllables
         let sidebarItemHeight: CGFloat = 42
         for (itemIndex, title) in sidebarItems.enumerated() {
-            let consumed = itemIndex * 2
+            let consumed = isQuanpin
+                ? (itemIndex == 0 ? 0
+                   : boundaries[itemIndex - 1].consumed)
+                : itemIndex * 2
             let button = nextExpandSidebarButton()
             button.setTitle(title, for: .normal)
             button.tag = consumed
@@ -1884,7 +1959,7 @@ private var rerankWork: DispatchWorkItem?
             ? buffer
             : String(buffer.prefix(expandFilterConsumed))
         let fullKey = filterBuffer + "\u{1}" + lastCommittedWord
-            + "\u{1}\(Engine.shared.dictionaryGeneration)"
+            + "\u{1}\(engineGeneration)"
         let baseCandidates: [Candidate]
         if expandFullCacheKey == fullKey {
             baseCandidates = expandFullCache
@@ -2347,7 +2422,8 @@ private var rerankWork: DispatchWorkItem?
             }
             return
         }
-        if !Engine.shared.hasDictionary {
+        if isQuanpin ? !QuanpinEngine.shared.hasDictionary
+                     : !Engine.shared.hasDictionary {
             setStrip(count: 1) { button, _ in
                 styleStripButton(button, title: "未导入词库，点此去设置导入",
                                  green: true, semibold: false)
@@ -2997,6 +3073,8 @@ private var rerankWork: DispatchWorkItem?
     private func letterKey(_ letter: String, alternate: String?) -> KeyButton {
         let key = KeyButton(title: letter, alternate: alternate,
                             hint: Self.finalHints[letter])
+        key.setHintHidden(isQuanpin)
+        letterKeyButtons.append(key)
         key.keyBackground = keyColor
         key.setTitleColor(.label)
         key.onTap = { [weak self] in
@@ -3713,9 +3791,13 @@ private var rerankWork: DispatchWorkItem?
         }
         attachCursorDrag(to: comma)
 
-        let space = makeSpaceKey(title: chineseMode ? "双拼" : "English")
+        let space = makeSpaceKey(
+            title: chineseMode ? (isQuanpin ? "拼音" : "双拼")
+                               : "English")
 
-        let toggle = functionKey(chineseMode ? "双" : "英", fontSize: 16) { [weak self] in
+        let toggle = functionKey(
+            chineseMode ? (isQuanpin ? "拼" : "双") : "英",
+            fontSize: 16) { [weak self] in
             guard let self else { return }
             self.commitBuffer()
             self.chineseMode.toggle()
@@ -4703,9 +4785,9 @@ private var rerankWork: DispatchWorkItem?
             // result lands would label an old-dictionary result
             // as current if a swap happened in between, and the
             // flush guard would then skip recomputing.
-            let dictGeneration = Engine.shared.dictionaryGeneration
+            let dictGeneration = self.engineGeneration
             let perfT0 = CFAbsoluteTimeGetCurrent()
-            let result = Engine.shared.candidates(
+            let result = self.engineCandidates(
                 for: snapshot, previousWord: previousWord)
             PerfLog.recordCompute(perfT0, bufferCount: snapshot.count)
             // Grid open: prepare the full set here, on the
@@ -4720,8 +4802,8 @@ private var rerankWork: DispatchWorkItem?
                     : String(snapshot.prefix(filterSnapshot))
                 preparedFullKey = filterBuffer + "\u{1}"
                     + previousWord + "\u{1}"
-                    + String(Engine.shared.dictionaryGeneration)
-                preparedFull = Engine.shared.fullCandidates(
+                    + String(self.engineGeneration)
+                preparedFull = self.engineFullCandidates(
                     for: filterBuffer,
                     previousWord: previousWord)
             }
@@ -4773,18 +4855,17 @@ private var rerankWork: DispatchWorkItem?
         // (and waiting on the engine lock) is pure hitch, and
         // select paths flush constantly.
         if candidatesBuffer == buffer,
-           candidatesDictGeneration
-               == Engine.shared.dictionaryGeneration {
+           candidatesDictGeneration == engineGeneration {
             mergeCloudDictCandidates(refresh: false)
             updateComposingPreview()
             refreshTopBar()
             return
         }
-        candidates = Engine.shared.candidates(
+        candidates = engineCandidates(
             for: buffer, previousWord: lastCommittedWord)
         applyRerankCarry()
         candidatesBuffer = buffer
-        candidatesDictGeneration = Engine.shared.dictionaryGeneration
+        candidatesDictGeneration = engineGeneration
         mergeCloudDictCandidates(refresh: false)
         updateComposingPreview()
         refreshTopBar()
@@ -4798,8 +4879,7 @@ private var rerankWork: DispatchWorkItem?
     private func selectCandidateTapped(_ candidate: Candidate,
                                        index: Int) {
         guard candidatesBuffer != buffer
-                || candidatesDictGeneration
-                    != Engine.shared.dictionaryGeneration
+                || candidatesDictGeneration != engineGeneration
         else {
             selectCandidate(candidate)
             return
@@ -4827,7 +4907,9 @@ private var rerankWork: DispatchWorkItem?
     // not cloud LLM association, which is the green star)
 
     private var cloudDictCandidatesEnabled: Bool {
-        Settings.cloudCandidates
+        // Cloud lexicon is keyed on shuangpin codes; not
+        // wired into quanpin yet.
+        Settings.cloudCandidates && !isQuanpin
     }
 
     /// Debounced cloud lookup for the current buffer. Local
@@ -4924,7 +5006,7 @@ private var rerankWork: DispatchWorkItem?
     /// duplicating a word the local list already shows.
     /// Idempotent: safe to call after every local refresh.
     private func mergeCloudDictCandidates(refresh: Bool = true) {
-        guard cloudDictBuffer == buffer,
+        guard !isQuanpin, cloudDictBuffer == buffer,
               candidatesBuffer == buffer,
               !cloudDictCandidates.isEmpty
         else { return }
@@ -4961,7 +5043,9 @@ private var rerankWork: DispatchWorkItem?
     // MARK: - Local model rerank
 
     private var localRerankEnabled: Bool {
-        Settings.localRerank
+        // Model rerank/association not wired into quanpin
+        // yet (later step); never mix into its list.
+        Settings.localRerank && !isQuanpin
     }
 
     /// Rerank the head of the candidate list with the on-device
@@ -5642,7 +5726,7 @@ private var rerankWork: DispatchWorkItem?
     /// length and lane only, head 10). Ranking only; the next
     /// rerank result replaces it as before.
     private func applyRerankCarry() {
-        guard let carry = rerankCarry else { return }
+        guard !isQuanpin, let carry = rerankCarry else { return }
         guard buffer.hasPrefix(carry.buffer),
               Date().timeIntervalSince(carry.at) < 15 else {
             rerankCarry = nil
@@ -5703,6 +5787,7 @@ private var rerankWork: DispatchWorkItem?
     }
 
     private func requestLLMSentence() {
+        guard !isQuanpin else { return }
         sentenceTask?.cancel()
         let snapshot = buffer
         guard snapshot.count >= 8, snapshot.count % 2 == 0 else { return }
@@ -5770,6 +5855,9 @@ private var rerankWork: DispatchWorkItem?
     ///   covers it -> the word as in the list ("hello", "man").
     /// Read-only over candidates; ranking is untouched.
     private func composingPreview() -> String {
+        if isQuanpin {
+            return QuanpinEngine.shared.preview(for: buffer)
+        }
         let chars = Array(buffer)
         let full = chars.count
         for candidate in candidates where candidate.consumed == full
@@ -5827,8 +5915,9 @@ private var rerankWork: DispatchWorkItem?
     }
 
     private func insertRawBuffer() {
-        textDocumentProxy.insertText(
-            autoSpaced(PinyinDisplay.fullPinyin(for: buffer)))
+        textDocumentProxy.insertText(autoSpaced(
+            isQuanpin ? buffer
+                      : PinyinDisplay.fullPinyin(for: buffer)))
         buffer = ""
         resetComposingPicks()
         refreshCandidates()
@@ -5854,9 +5943,16 @@ private var rerankWork: DispatchWorkItem?
         let mixed = Self.isMixedChineseEnglish(candidate.text)
         let pickedCode = String(buffer.prefix(
             min(candidate.consumed, buffer.count)))
-        Engine.shared.learnSelection(
-            code: pickedCode, text: candidate.text,
-            previousWord: lastCommittedWord, mixed: mixed)
+        if isQuanpin {
+            if !mixed {
+                QuanpinEngine.shared.learn(
+                    code: pickedCode, word: candidate.text)
+            }
+        } else {
+            Engine.shared.learnSelection(
+                code: pickedCode, text: candidate.text,
+                previousWord: lastCommittedWord, mixed: mixed)
+        }
         // Learning just changed ranking inputs; the flush guard
         // must not treat the pre-learning list as current.
         candidatesBuffer = nil
@@ -5884,8 +5980,15 @@ private var rerankWork: DispatchWorkItem?
             // hand-made word under the full code that was typed
             // (bibi -> 屄屄), not just each fragment.
             if composingPickCount > 1 {
-                Engine.shared.learnPhrase(
-                    code: composingPickCode, text: composingPickText)
+                if isQuanpin {
+                    QuanpinEngine.shared.learn(
+                        code: composingPickCode,
+                        word: composingPickText)
+                } else {
+                    Engine.shared.learnPhrase(
+                        code: composingPickCode,
+                        text: composingPickText)
+                }
             }
             resetComposingPicks()
             showLocalAssociations()
@@ -6045,7 +6148,9 @@ private var rerankWork: DispatchWorkItem?
         showLocalAssociations()
         scheduleAssociations()
         guard deferLearning else {
-            Engine.shared.learnBigram(previous: previous, next: title)
+            if !isQuanpin {
+                Engine.shared.learnBigram(previous: previous, next: title)
+            }
             return (inserted, nil)
         }
         let commitLearning: () -> Void = { [weak self] in
@@ -6061,7 +6166,9 @@ private var rerankWork: DispatchWorkItem?
             if let before = self.textDocumentProxy
                 .documentContextBeforeInput,
                !before.hasSuffix(inserted) { return }
-            Engine.shared.learnBigram(previous: previous, next: title)
+            if !self.isQuanpin {
+                Engine.shared.learnBigram(previous: previous, next: title)
+            }
         }
         return (inserted, commitLearning)
     }
@@ -6069,7 +6176,8 @@ private var rerankWork: DispatchWorkItem?
     /// Local association is primary and instant; the large model only
     /// appends its predictions behind these when it eventually returns.
     private func showLocalAssociations() {
-        guard panel == .letters, chineseMode, buffer.isEmpty,
+        guard !isQuanpin, panel == .letters, chineseMode,
+              buffer.isEmpty,
               !lastCommittedWord.isEmpty else { return }
         llmMarkedWords = []
         modelMarkedWords = []
@@ -6179,6 +6287,7 @@ private var rerankWork: DispatchWorkItem?
     /// Model-only fallback hid cloud suggestions
     /// entirely whenever the model returned anything.
     private func scheduleAssociations() {
+        guard !isQuanpin else { return }
         // Local model association reads only the last
         // 28 chars: recent context carries the signal,
         // and it keeps the phrase decode on the small
@@ -6446,9 +6555,12 @@ private var rerankWork: DispatchWorkItem?
     }
 
     private func updateToggleTitles() {
-        toggleButton?.setTitle(chineseMode ? "双" : "英")
+        toggleButton?.setTitle(
+            chineseMode ? (isQuanpin ? "拼" : "双") : "英")
         if panel == .letters || panel == .numbers {
-            spaceButton?.setTitle(chineseMode ? "双拼" : "English")
+            spaceButton?.setTitle(
+                chineseMode ? (isQuanpin ? "拼音" : "双拼")
+                            : "English")
         }
     }
 
@@ -6597,7 +6709,11 @@ extension KeyboardViewController {
             return
         }
         dismissResetPopup()
-        Engine.shared.resetFrequency(word)
+        if isQuanpin {
+            QuanpinEngine.shared.resetFrequency(word)
+        } else {
+            Engine.shared.resetFrequency(word)
+        }
         feedback(scale: 1.5)
         flash("已重置「\(word)」词频")
         // Force the expanded grid to rebuild even if its signature
