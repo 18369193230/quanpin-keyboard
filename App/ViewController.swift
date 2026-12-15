@@ -93,14 +93,21 @@ private struct HomeView: View {
                             llmPage
                         } label: {
                             card(icon: "sparkles",
-                                 title: "大模型",
+                                 title: "云端大模型",
                                  subtitle: llmSubtitle)
+                        }
+                        NavigationLink {
+                            localModelPage
+                        } label: {
+                            card(icon: "cpu",
+                                 title: "本地大模型",
+                                 subtitle: localModelSubtitle)
                         }
                         NavigationLink {
                             promptsPage
                         } label: {
                             card(icon: "text.bubble",
-                                 title: "大模型提示词",
+                                 title: "云端大模型提示词",
                                  subtitle: promptsCustomized
                                      ? "已自定义" : "默认")
                         }
@@ -109,7 +116,7 @@ private struct HomeView: View {
                         } label: {
                             card(icon: "books.vertical",
                                  title: "词库设置",
-                                 subtitle: "词库、模型、云端候选")
+                                 subtitle: "词库、云端候选")
                         }
                         NavigationLink {
                             personalizationPage
@@ -139,6 +146,7 @@ private struct HomeView: View {
                 Settings.refresh()
                 inputMode = Settings.inputMode
                 shuangpinScheme = Settings.shuangpinScheme
+                localRerank = Settings.localRerank
                 if config.associationPrompt.isEmpty {
                     config.associationPrompt =
                         LLMClient.defaultAssociationPrompt
@@ -348,6 +356,12 @@ private struct HomeView: View {
         }
     }
 
+    private var localModelSubtitle: String {
+        ModelInstaller.isANEInstalled
+            ? "已安装 · 重排\(localRerank ? "开" : "关")"
+            : "未下载"
+    }
+
     private var llmSubtitle: String {
         guard config.enabled else { return "未开启" }
         return config.model.isEmpty
@@ -373,7 +387,7 @@ private struct HomeView: View {
             Section("启用") {
                 Label("设置 → 通用 → 键盘 → 键盘 → 添加新键盘，选「自然双拼」",
                       systemImage: "keyboard")
-                Label("剪贴板、词库导入和大模型联想需要开启「完全访问」",
+                Label("剪贴板、词库导入和云端大模型联想需要开启「完全访问」",
                       systemImage: "lock.open")
                 Label("安装包不带词库，在「词库设置」里点「更新词库」",
                       systemImage: "books.vertical")
@@ -387,7 +401,7 @@ private struct HomeView: View {
     private var llmPage: some View {
         Form {
             Section {
-                Toggle("大模型联想", isOn: $config.enabled)
+                Toggle("云端大模型联想", isOn: $config.enabled)
                 if config.enabled {
                     TextField("接口地址，如 https://api.deepseek.com/v1",
                               text: $config.baseURL)
@@ -452,12 +466,12 @@ private struct HomeView: View {
                         .foregroundStyle(.secondary)
                 }
             } header: {
-                Text("大模型")
+                Text("云端大模型")
             } footer: {
-                Text("上屏一个词后，键盘会把光标前最近一小段文字发给模型，候选栏出它预测的下个词。只发当前上下文，不发剪贴板。配置保存在本机，键盘通过 App Group 读取。")
+                Text("上屏一个词后，键盘会把光标前最近一小段文字发给云端模型，候选栏出它预测的下个词。只发当前上下文，不发剪贴板。配置保存在本机，键盘通过 App Group 读取。")
             }
         }
-        .navigationTitle("大模型")
+        .navigationTitle("云端大模型")
         .navigationBarTitleDisplayMode(.inline)
         .onDisappear { save() }
     }
@@ -495,12 +509,12 @@ private struct HomeView: View {
                 }
                 .foregroundStyle(.secondary)
             } header: {
-                Text("大模型提示词")
+                Text("云端大模型提示词")
             } footer: {
                 Text("改完保存即可，调优不用更新 App。输出格式的硬性限定内置在键盘里，改提示词不会破坏它。")
             }
         }
-        .navigationTitle("大模型提示词")
+        .navigationTitle("云端大模型提示词")
         .navigationBarTitleDisplayMode(.inline)
         .alert("提示", isPresented: Binding(
                 get: { promptAlert != nil },
@@ -511,8 +525,22 @@ private struct HomeView: View {
             }
     }
 
+    /// 词库设置：候选在第一位（只剩云端词库候选，
+    /// 本地模型重排已挪到本地大模型页）；词库
+    /// Section 只留词库内容，大模型相关全部挪到
+    /// 首页一级的本地大模型页。
     private var dictionarySettingsPage: some View {
         Form {
+            Section {
+                Toggle("云端词库候选", isOn: $cloudCandidates)
+                    .onChange(of: cloudCandidates) { value in
+                        Settings.cloudCandidates = value
+                    }
+            } header: {
+                Text("候选")
+            } footer: {
+                Text("云端候选只发送当前拼音码。")
+            }
             Section {
                 if SharedContainer.isAvailable {
                     Button(dictionaryBusy
@@ -546,27 +574,6 @@ private struct HomeView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
-                    Button(modelButtonTitle) {
-                        installModel()
-                    }
-                    .disabled(modelBusy)
-                    if !modelMessage.isEmpty {
-                        Text(modelMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    Button(gramButtonTitle) {
-                        installGram()
-                    }
-                    .disabled(gramBusy)
-                    if !gramMessage.isEmpty {
-                        Text(gramMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    Text("语法模型来自万象拼音 RIME-LMDG（amzxyz，CC BY 4.0），已蒸馏瘦身；下载后键盘用搭配片段辅助候选排序，不发送任何数据。")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 } else {
                     // No App Group container: files still live
                     // in the keyboard, so fall back to the
@@ -574,10 +581,6 @@ private struct HomeView: View {
                     Button("更新词库") {
                         Settings.pendingDictionaryUpdate = true
                         requestStatus = "已记录，下次打开键盘时自动检查并导入"
-                    }
-                    Button("下载 / 更新本地大模型（约23MB）") {
-                        Settings.pendingModelDownload = true
-                        requestStatus = "已记录，下次打开键盘时自动下载"
                     }
                 }
                 Button("从剪贴板批量导入到剪贴板历史（每行一条）") {
@@ -601,25 +604,11 @@ private struct HomeView: View {
                         .foregroundStyle(.secondary)
                 }
             } header: {
-                Text("词库与模型")
+                Text("词库")
             } footer: {
                 Text(SharedContainer.isAvailable
-                    ? "词库和模型保存在共享容器里，这里更新完键盘下次打开自动生效。"
-                    : "共享容器不可用，词库和模型保存在键盘里，这里点完下次打开键盘自动执行。")
-            }
-            Section {
-                Toggle("云端词库候选", isOn: $cloudCandidates)
-                    .onChange(of: cloudCandidates) { value in
-                        Settings.cloudCandidates = value
-                    }
-                Toggle("本地模型重排", isOn: $localRerank)
-                    .onChange(of: localRerank) { value in
-                        Settings.localRerank = value
-                    }
-            } header: {
-                Text("候选")
-            } footer: {
-                Text("云端候选只发送当前拼音码；本地重排不发送任何数据。")
+                    ? "词库保存在共享容器里，这里更新完键盘下次打开自动生效。"
+                    : "共享容器不可用，词库保存在键盘里，这里点完下次打开键盘自动执行。")
             }
         }
         .navigationTitle("词库设置")
@@ -628,11 +617,65 @@ private struct HomeView: View {
             Settings.refresh()
             inputMode = Settings.inputMode
             cloudCandidates = Settings.cloudCandidates
+        }
+    }
+
+    /// 本地大模型：从词库设置挪来的一级入口——
+    /// 本地模型重排开关、本地大模型下载、语法模型
+    /// 下载。绑定与下载逻辑与挪动前一致。
+    private var localModelPage: some View {
+        Form {
+            Section {
+                Toggle("本地模型重排", isOn: $localRerank)
+                    .onChange(of: localRerank) { value in
+                        Settings.localRerank = value
+                    }
+                if SharedContainer.isAvailable {
+                    Button(modelButtonTitle) {
+                        installModel()
+                    }
+                    .disabled(modelBusy)
+                    if !modelMessage.isEmpty {
+                        Text(modelMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Button(gramButtonTitle) {
+                        installGram()
+                    }
+                    .disabled(gramBusy)
+                    if !gramMessage.isEmpty {
+                        Text(gramMessage)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    Text("语法模型来自万象拼音 RIME-LMDG（amzxyz，CC BY 4.0），已蒸馏瘦身；下载后键盘用搭配片段辅助候选排序，不发送任何数据。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Button("下载 / 更新本地大模型（约23MB）") {
+                        Settings.pendingModelDownload = true
+                        requestStatus = "已记录，下次打开键盘时自动下载"
+                    }
+                    if !requestStatus.isEmpty {
+                        Text(requestStatus)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            } header: {
+                Text("本地大模型")
+            } footer: {
+                Text(SharedContainer.isAvailable
+                    ? "本地重排不发送任何数据。模型保存在共享容器里，这里更新完键盘下次打开自动生效。"
+                    : "本地重排不发送任何数据。共享容器不可用，模型保存在键盘里，这里点完下次打开键盘自动执行。")
+            }
+        }
+        .navigationTitle("本地大模型")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            Settings.refresh()
             localRerank = Settings.localRerank
-            fallingLeaves = Settings.fallingLeaves
-            leavesStyle = Settings.fallingLeavesStyle
-            catPaw = Settings.catPaw
-            catPawStyle = Settings.catPawStyle
         }
     }
 

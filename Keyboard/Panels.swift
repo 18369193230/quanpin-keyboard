@@ -1229,7 +1229,7 @@ final class SettingsPanelView: UIView {
         }, for: [.touchUpInside, .touchUpOutside, .touchCancel])
 
         let hint = UILabel()
-        hint.text = "更新词库、大模型、云端候选、落叶等设置在「自然双拼」App 里"
+        hint.text = "更新词库、云端/本地大模型、云端候选、落叶等设置在「自然双拼」App 里"
         hint.font = .systemFont(ofSize: 13)
         hint.textColor = .secondaryLabel
         hint.numberOfLines = 0
@@ -1243,7 +1243,7 @@ final class SettingsPanelView: UIView {
         importStatus.textColor = .secondaryLabel
         importStatus.numberOfLines = 0
         let importButton = UIButton(type: .system)
-        importButton.setTitle("从剪贴板导入大模型配置", for: .normal)
+        importButton.setTitle("从剪贴板导入云端大模型配置", for: .normal)
         importButton.titleLabel?.font = .systemFont(ofSize: 14)
         importButton.contentHorizontalAlignment = .left
         importButton.addAction(UIAction { _ in
@@ -1288,7 +1288,7 @@ final class SettingsPanelView: UIView {
         let stack = UIStackView(arrangedSubviews: [
             group("外观与手感", [heightTitle, heightSlider,
                                 titleRow, slider]),
-            group("大模型", [importButton, importStatus]),
+            group("云端大模型", [importButton, importStatus]),
             group("性能", [perfButton]),
             hint
         ])
