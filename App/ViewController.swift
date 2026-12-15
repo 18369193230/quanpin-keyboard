@@ -70,23 +70,6 @@ private struct HomeView: View {
                     header
                     groupTitle("输入方式")
                     inputModeBlocks
-                    groupTitle("功能")
-                    LazyVGrid(columns: gridColumns, spacing: 14) {
-                        NavigationLink {
-                            testPage
-                        } label: {
-                            card(icon: "keyboard",
-                                 title: "输入测试",
-                                 subtitle: "点这里试键盘")
-                        }
-                        NavigationLink {
-                            enablePage
-                        } label: {
-                            card(icon: "checkmark.circle",
-                                 title: "启用说明",
-                                 subtitle: "添加键盘与完全访问")
-                        }
-                    }
                     groupTitle("设置")
                     LazyVGrid(columns: gridColumns, spacing: 14) {
                         NavigationLink {
@@ -116,14 +99,14 @@ private struct HomeView: View {
                         } label: {
                             card(icon: "paintpalette",
                                  title: "个性化设置",
-                                 subtitle: "落叶、小猫")
+                                 subtitle: "落叶、小猫、输入测试")
                         }
                         NavigationLink {
                             aboutPage
                         } label: {
                             card(icon: "info.circle",
                                  title: "关于",
-                                 subtitle: "功能清单")
+                                 subtitle: "启用说明、功能清单")
                         }
                     }
                 }
@@ -406,34 +389,6 @@ private struct HomeView: View {
     }
 
     // MARK: - Sub-pages (existing forms, unchanged logic)
-
-    private var testPage: some View {
-        Form {
-            Section("输入测试") {
-                TextField("点这里测试输入", text: $testText)
-                TextEditor(text: $testText)
-                    .frame(minHeight: 90)
-            }
-        }
-        .navigationTitle("输入测试")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private var enablePage: some View {
-        Form {
-            Section("启用") {
-                Label("设置 → 通用 → 键盘 → 键盘 → 添加新键盘，选「自然双拼」",
-                      systemImage: "keyboard")
-                Label("剪贴板、词库导入和云端大模型联想需要开启「完全访问」",
-                      systemImage: "lock.open")
-                Label("安装包不带词库，在「词库设置」里点「更新词库」",
-                      systemImage: "books.vertical")
-            }
-            .font(.subheadline)
-        }
-        .navigationTitle("启用说明")
-        .navigationBarTitleDisplayMode(.inline)
-    }
 
     private var llmPage: some View {
         Form {
@@ -762,6 +717,9 @@ private struct HomeView: View {
             } footer: {
                 Text("键盘高度和震动强度在键盘齿轮里调。小猫趴在键盘顶边，你按哪个键它就伸爪子拍哪个键。")
             }
+            Section("输入测试") {
+                TextField("点这里测试输入", text: $testText)
+            }
         }
         .navigationTitle("个性化设置")
         .navigationBarTitleDisplayMode(.inline)
@@ -988,6 +946,15 @@ private struct HomeView: View {
 
     private var aboutPage: some View {
         Form {
+            Section("启用说明") {
+                Label("设置 → 通用 → 键盘 → 键盘 → 添加新键盘，选「自然双拼」",
+                      systemImage: "keyboard")
+                Label("剪贴板、词库导入和云端大模型联想需要开启「完全访问」",
+                      systemImage: "lock.open")
+                Label("安装包不带词库，在「词库设置」里点「更新词库」",
+                      systemImage: "books.vertical")
+            }
+            .font(.subheadline)
             Section("功能") {
                 feature("自然码双拼连打选词，拼音在输入框以全拼展示", "textformat")
                 feature("整个键盘滑动移光标，删除键左滑删、右滑恢复", "cursorarrow.motionlines")
