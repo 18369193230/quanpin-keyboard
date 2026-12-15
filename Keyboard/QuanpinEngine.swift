@@ -1992,19 +1992,18 @@ final class QuanpinEngine {
                     // Segmentable full-pinyin buffers and
                     // near-segmentable typo buffers
                     // (guandog 5/7 coverage) get none.
-                    intercept = Self.interceptBase
+                    let base = Self.interceptBase
                         + Self.interceptPerLetter * n
-                    if !jianpin {
-                        // Scale by initials evidence: a
-                        // half-syllable buffer (haowjd,
-                        // coverage 3/6) is not jianpin
-                        // intent, and the full intercept
-                        // put beam garbage （好望角 4406)
-                        // over the typed syllables.
-                        // Audit-neutral on fit/test.
-                        intercept = intercept
-                            * (n - coverage) / n
-                    }
+                    // Scale by initials evidence: a
+                    // half-syllable buffer (haowjd,
+                    // coverage 3/6) is not jianpin
+                    // intent, and the full intercept
+                    // put beam garbage （好望角 4406)
+                    // over the typed syllables.
+                    // Audit-neutral on fit/test.
+                    intercept = jianpin
+                        ? base
+                        : base * (n - coverage) / n
                 } else {
                     intercept = 0
                 }
