@@ -17,6 +17,32 @@ func makeGlassView() -> UIVisualEffectView? {
     return nil
 }
 
+/// Shared keycap appearance, set once per appear /
+/// settings change by the controller (never per key):
+/// custom keycap glyph colour (nil = system label)
+/// and whether a background image is showing, which
+/// thins the glass so the image reads through.
+/// Glass parameters: default glass alpha 1.0, border
+/// alpha 0.22, shadow opacity 0.12 (glass) / 0.28
+/// (solid fallback); with background image glass
+/// alpha 0.35, border alpha 0.10, shadow opacity
+/// 0.05, and the solid fallback key colour is
+/// applied at 0.45 alpha. Clearing the image restores
+/// the defaults through the same apply path.
+enum KeyStyle {
+    static var keyColor: UIColor?
+    static var backgroundActive = false
+    static var glassAlpha: CGFloat {
+        backgroundActive ? 0.35 : 1.0
+    }
+    static var borderAlpha: CGFloat {
+        backgroundActive ? 0.10 : 0.22
+    }
+    static var shadowOpacity: Float {
+        backgroundActive ? 0.05 : 0.12
+    }
+}
+
 /// A keyboard key: tap fires `onTap`, swipe up fires `onAlternate`,
 /// long press fires `onLongPress` when set. Shows a popup preview while touched.
 final class KeyButton: UIControl {
@@ -63,7 +89,13 @@ final class KeyButton: UIControl {
         didSet { if !isHighlightedKey { backgroundColor = restingBackground } }
     }
     private var restingBackground: UIColor {
-        (solidBackground || glassView == nil) ? keyBackground : .clear
+        if solidBackground { return keyBackground }
+        if glassView == nil {
+            return KeyStyle.backgroundActive
+                ? keyBackground.withAlphaComponent(0.45)
+                : keyBackground
+        }
+        return .clear
     }
     var highlightedBackground: UIColor = UIColor.systemGray2
 
@@ -136,6 +168,7 @@ final class KeyButton: UIControl {
         hintLabel.minimumScaleFactor = 0.7
         hintLabel.isUserInteractionEnabled = false
         if hint != nil { addSubview(hintLabel) }
+        applyStyle()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
@@ -151,6 +184,27 @@ final class KeyButton: UIControl {
         setNeedsLayout()
     }
     func setTitleColor(_ color: UIColor) { mainLabel.textColor = color }
+
+    /// Apply KeyStyle (glyph colour + glass thinning).
+    /// Called at init and by the controller when
+    /// appearance settings change; cheap layer writes
+    /// only, no allocation.
+    func applyStyle() {
+        mainLabel.textColor = KeyStyle.keyColor ?? .label
+        altLabel.textColor = KeyStyle.keyColor?
+            .withAlphaComponent(0.65) ?? .secondaryLabel
+        hintLabel.textColor = KeyStyle.keyColor?
+            .withAlphaComponent(0.65) ?? .secondaryLabel
+        glassView?.alpha = KeyStyle.glassAlpha
+        layer.borderColor = UIColor(
+            white: 1, alpha: KeyStyle.borderAlpha).cgColor
+        if glassView != nil {
+            layer.shadowOpacity = KeyStyle.shadowOpacity
+        }
+        if !isHighlightedKey {
+            backgroundColor = restingBackground
+        }
+    }
 
     private var shadowPathSize: CGSize = .zero
 
@@ -555,7 +609,7 @@ final class DeleteKey: UIControl {
     var onTapHaptic: (() -> Void)?
 
     var keyBackground: UIColor = UIColor.systemGray4 {
-        didSet { if !isHighlightedKey { backgroundColor = glassView == nil ? keyBackground : .clear } }
+        didSet { if !isHighlightedKey { backgroundColor = restingBackground } }
     }
 
     private let label = UILabel()
@@ -595,10 +649,36 @@ final class DeleteKey: UIControl {
         label.textAlignment = .center
         label.isUserInteractionEnabled = false
         addSubview(label)
+        applyStyle()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     deinit { PerfLog.liveKeys -= 1 }
+
+    /// Same KeyStyle application as KeyButton: the
+    /// delete glyph follows the keycap colour and the
+    /// glass thins over a background image.
+    func applyStyle() {
+        label.textColor = KeyStyle.keyColor ?? .label
+        glassView?.alpha = KeyStyle.glassAlpha
+        layer.borderColor = UIColor(
+            white: 1, alpha: KeyStyle.borderAlpha).cgColor
+        if glassView != nil {
+            layer.shadowOpacity = KeyStyle.shadowOpacity
+        }
+        if !isHighlightedKey {
+            backgroundColor = restingBackground
+        }
+    }
+
+    private var restingBackground: UIColor {
+        if glassView == nil {
+            return KeyStyle.backgroundActive
+                ? keyBackground.withAlphaComponent(0.45)
+                : keyBackground
+        }
+        return .clear
+    }
 
     private var shadowPathSize: CGSize = .zero
 
@@ -615,7 +695,7 @@ final class DeleteKey: UIControl {
 
     private func setHighlighted(_ highlighted: Bool) {
         isHighlightedKey = highlighted
-        backgroundColor = highlighted ? UIColor.systemGray2 : (glassView == nil ? keyBackground : .clear)
+        backgroundColor = highlighted ? UIColor.systemGray2 : restingBackground
         transform = highlighted
             ? CGAffineTransform(scaleX: 0.93, y: 0.90) : .identity
     }

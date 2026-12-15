@@ -1,3 +1,4 @@
+import PhotosUI
 import SwiftUI
 import UIKit
 
@@ -51,6 +52,34 @@ private struct HomeView: View {
     @State private var modelMessage = ""
     @State private var gramBusy = false
     @State private var gramMessage = ""
+    // Background image + custom colours
+    // (personalization). One preview image only,
+    // dropped when the page disappears; one colour
+    // picker sheet shared by all three targets.
+    @State private var bgEnabled =
+        Settings.keyboardBackgroundEnabled
+    @State private var bgDim = Settings.keyboardBackgroundDim
+    @State private var bgPreview: UIImage?
+    @State private var bgMessage = ""
+    @State private var photoItem: PhotosPickerItem?
+    @State private var colorPrimary = Settings.colorPrimaryHex
+    @State private var colorCandidate =
+        Settings.colorCandidateHex
+    @State private var colorKey = Settings.colorKeyHex
+    @State private var colorTarget: ColorTarget = .primary
+    @State private var colorPickerShown = false
+
+    private enum ColorTarget: String, Identifiable {
+        case primary, candidate, key
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .primary: return "拼音与首选词"
+            case .candidate: return "其余候选词"
+            case .key: return "按键字符"
+            }
+        }
+    }
 
     private var pageBackground: Color {
         colorScheme == .dark
@@ -221,36 +250,35 @@ private struct HomeView: View {
             .name ?? "自然码"
     }
 
-    /// 输入方式页：拼音 / 双拼两个大方块。点拼音
-    /// 切换到全拼并进模糊音页；点双拼切换到双拼
-    /// 并进方案选择页（切换在目标页 onAppear 落盘）。
+    /// 输入方式页：拼音 / 双拼两个大方块。点方块
+    /// 本体只切换输入方式不跳转；只有点方块右下
+    /// 带箭头的「模糊音 ›」/「方案 ›」区域才进
+    /// 下一级设置（防冒泡：箭头是独立的
+    /// NavigationLink 热区，盖在方块按钮之上）。
     private var inputModePage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 HStack(spacing: 14) {
-                    NavigationLink {
-                        fuzzyPinyinPage
-                    } label: {
-                        inputModeBlock(
-                            icon: "textformat.abc",
-                            title: "拼音",
-                            subtitle: "全拼 · 简拼 · 混输",
-                            selected: inputMode == "quanpin",
-                            chevron: true)
-                    }
-                    .buttonStyle(.plain)
-                    NavigationLink {
-                        shuangpinSchemePage
-                    } label: {
-                        inputModeBlock(
-                            icon: "keyboard",
-                            title: "双拼",
-                            subtitle: currentSchemeName,
-                            selected: inputMode == "shuangpin",
-                            chevron: true)
-                    }
-                    .buttonStyle(.plain)
+                    inputModeChoice(
+                        mode: "quanpin",
+                        icon: "textformat.abc",
+                        title: "拼音",
+                        subtitle: "全拼 · 简拼 · 混输",
+                        arrowTitle: "模糊音") {
+                            fuzzyPinyinPage
+                        }
+                    inputModeChoice(
+                        mode: "shuangpin",
+                        icon: "keyboard",
+                        title: "双拼",
+                        subtitle: currentSchemeName,
+                        arrowTitle: "方案") {
+                            shuangpinSchemePage
+                        }
                 }
+                Text("点方块切换输入方式；点右下角「模糊音 / 方案」进对应设置。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
             }
             .padding(.horizontal, 20)
             .padding(.top, 12)
@@ -263,6 +291,45 @@ private struct HomeView: View {
             Settings.refresh()
             inputMode = Settings.inputMode
             shuangpinScheme = Settings.shuangpinScheme
+        }
+    }
+
+    private func inputModeChoice<Destination: View>(
+        mode: String, icon: String, title: String,
+        subtitle: String, arrowTitle: String,
+        @ViewBuilder destination: () -> Destination
+    ) -> some View {
+        ZStack(alignment: .bottomTrailing) {
+            Button {
+                inputMode = mode
+                Settings.inputMode = mode
+            } label: {
+                inputModeBlock(
+                    icon: icon, title: title,
+                    subtitle: subtitle,
+                    selected: inputMode == mode,
+                    chevron: false)
+            }
+            .buttonStyle(.plain)
+            NavigationLink {
+                destination()
+            } label: {
+                HStack(spacing: 2) {
+                    Text(arrowTitle)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+                .frame(minWidth: 76, minHeight: 44)
+                .background(
+                    Color.secondary.opacity(0.12),
+                    in: Capsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .padding(10)
         }
     }
 
@@ -756,9 +823,10 @@ private struct HomeView: View {
         }
     }
 
-    /// 个性化设置：外观类开关（落叶/小猫）从原键盘设置
-    /// 挪来，绑定与 Settings 写入不变；主题/背景图
-    /// 后续加在这里。
+    /// 个性化设置：外观（落叶/小猫）、背景图、颜色、
+    /// 输入测试。背景图选图即降采样存共享容器
+    /// （KeyboardBackground），原图不落盘不常驻；
+    /// 三色共用一个色盘 sheet，切换目标只换绑定。
     private var personalizationPage: some View {
         Form {
             Section {
@@ -800,6 +868,68 @@ private struct HomeView: View {
             } footer: {
                 Text("键盘高度和震动强度在键盘齿轮里调。小猫趴在键盘顶边，你按哪个键它就伸爪子拍哪个键。")
             }
+            Section {
+                if let bgPreview {
+                    Image(uiImage: bgPreview)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(height: 120)
+                        .clipped()
+                        .clipShape(RoundedRectangle(
+                            cornerRadius: 12))
+                }
+                PhotosPicker(
+                    selection: $photoItem,
+                    matching: .images) {
+                    Text(bgEnabled ? "更换背景图" : "选择背景图")
+                }
+                if bgEnabled {
+                    HStack {
+                        Text("遮罩强度")
+                        Slider(value: $bgDim, in: 0...0.6)
+                            .onChange(of: bgDim) { value in
+                                Settings
+                                    .keyboardBackgroundDim = value
+                            }
+                    }
+                    Button("清空背景图", role: .destructive) {
+                        KeyboardBackground.clear()
+                        Settings.keyboardBackgroundEnabled = false
+                        bgEnabled = false
+                        bgPreview = nil
+                        bgMessage = "已清空，键盘恢复默认玻璃效果"
+                    }
+                }
+                if !bgMessage.isEmpty {
+                    Text(bgMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("背景图")
+            } footer: {
+                Text("图片会先缩小到键盘显示尺寸再保存，原图不保存。有背景图时按键玻璃变薄、背景更清楚；清空后恢复默认玻璃。")
+            }
+            Section {
+                colorRow(.primary, hex: colorPrimary,
+                         fallback: .green)
+                colorRow(.candidate, hex: colorCandidate,
+                         fallback: .primary)
+                colorRow(.key, hex: colorKey,
+                         fallback: .primary)
+                if colorPrimary != nil || colorCandidate != nil
+                    || colorKey != nil {
+                    Button("全部恢复默认颜色") {
+                        setColor(nil, for: .primary)
+                        setColor(nil, for: .candidate)
+                        setColor(nil, for: .key)
+                    }
+                }
+            } header: {
+                Text("颜色")
+            } footer: {
+                Text("拼音串和候选栏第一个词同色；联想词归其余候选词色，绿/黄/蓝来源小标记不变。默认色随深浅模式，自定义色固定。")
+            }
             Section("输入测试") {
                 TextField("点这里测试输入", text: $testText)
             }
@@ -812,6 +942,129 @@ private struct HomeView: View {
             leavesStyle = Settings.fallingLeavesStyle
             catPaw = Settings.catPaw
             catPawStyle = Settings.catPawStyle
+            bgEnabled = Settings.keyboardBackgroundEnabled
+                && KeyboardBackground.exists
+            bgDim = Settings.keyboardBackgroundDim
+            colorPrimary = Settings.colorPrimaryHex
+            colorCandidate = Settings.colorCandidateHex
+            colorKey = Settings.colorKeyHex
+            if bgEnabled, bgPreview == nil {
+                bgPreview = KeyboardBackground.loadImage()
+            }
+        }
+        .onDisappear {
+            // Preview bitmap does not stay resident in
+            // the host app between visits.
+            bgPreview = nil
+        }
+        .onChange(of: photoItem) { item in
+            guard let item else { return }
+            Task {
+                let data = try? await item.loadTransferable(
+                    type: Data.self)
+                await MainActor.run {
+                    photoItem = nil
+                    guard let data,
+                          KeyboardBackground.install(
+                              imageData: data)
+                    else {
+                        bgMessage = "这张图读不了，换一张试试"
+                        return
+                    }
+                    Settings.keyboardBackgroundEnabled = true
+                    bgEnabled = true
+                    bgPreview = KeyboardBackground.loadImage()
+                    bgMessage = "已保存，打开键盘就能看到"
+                }
+            }
+        }
+        // ONE colour picker for all three targets:
+        // a single sheet presentation whose binding
+        // switches by colorTarget. No per-row picker
+        // views, no observers to accumulate; opening
+        // and closing reuses this one presentation.
+        .sheet(isPresented: $colorPickerShown) {
+            NavigationStack {
+                Form {
+                    ColorPicker(
+                        colorTarget.title,
+                        selection: Binding(
+                            get: {
+                                Color(uiColor:
+                                    KeyboardColorHex.color(
+                                        hex(for: colorTarget))
+                                    ?? .label)
+                            },
+                            set: { picked in
+                                setColor(
+                                    KeyboardColorHex.hex(
+                                        UIColor(picked)),
+                                    for: colorTarget)
+                            }),
+                        supportsOpacity: false)
+                }
+                .navigationTitle(colorTarget.title)
+                .navigationBarTitleDisplayMode(.inline)
+            }
+            .presentationDetents([.medium])
+        }
+    }
+
+    private func hex(for target: ColorTarget) -> String? {
+        switch target {
+        case .primary: return colorPrimary
+        case .candidate: return colorCandidate
+        case .key: return colorKey
+        }
+    }
+
+    private func setColor(_ hex: String?,
+                          for target: ColorTarget) {
+        switch target {
+        case .primary:
+            colorPrimary = hex
+            Settings.colorPrimaryHex = hex
+        case .candidate:
+            colorCandidate = hex
+            Settings.colorCandidateHex = hex
+        case .key:
+            colorKey = hex
+            Settings.colorKeyHex = hex
+        }
+    }
+
+    private func colorRow(_ target: ColorTarget,
+                          hex: String?,
+                          fallback: Color) -> some View {
+        HStack {
+            Button {
+                colorTarget = target
+                colorPickerShown = true
+            } label: {
+                HStack {
+                    Text(target.title)
+                        .foregroundStyle(.primary)
+                    Spacer()
+                    Circle()
+                        .fill(hex.flatMap {
+                            KeyboardColorHex.color($0)
+                        }.map { Color(uiColor: $0) }
+                            ?? fallback)
+                        .frame(width: 24, height: 24)
+                        .overlay(Circle().stroke(
+                            Color.secondary.opacity(0.4)))
+                    Text(hex ?? "默认")
+                        .foregroundStyle(.secondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if hex != nil {
+                Button("恢复") {
+                    setColor(nil, for: target)
+                }
+                .font(.footnote)
+            }
         }
     }
 

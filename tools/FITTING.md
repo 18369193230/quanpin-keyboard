@@ -54,3 +54,37 @@ the LIMIT page and overwrote daily scores).
 Known misses: nh (你好 rank 4), wmd/nssmn/jtdq long
 initials beam, js (就是 over 结束). No case rules added;
 these need better features (context/learning), not ifs.
+
+## 2026-12-15 yhl device case (beam intercept)
+
+Device: yhl wanted 也好了, got 氧化铝 first, 也好了
+nowhere. Two causes, both scale/gate, no case rule:
+1. Beam only ran for n >= 4; 3-letter jianpin never
+   composed. Jianpin buffers (no syllable split, exact
+   initials hits) now beam from n = 2.
+2. beamNormalised (~1248 for 也好了) vs exact initials
+   raw scores （氧化铝 4367-450=3917): different units.
+   Fitted jianpin-only beam intercept 3000 (sweep
+   2600/2800/3000/3050/3100/3200/3400/3600/3800):
+   3000 is the knee -- initials top1/top3 18/26 base,
+   17/23 merged, exact 10/10, sentences unchanged;
+   3100+ buries exact initials words under beam
+   garbage (zssm 这是什么 rank 15, sjh 手机号 rank 51
+   at 3400).
+Also fixed: single-initial beam edges took the first
+6 fetched single chars (daily page only); the
+commonest chars （的 7886, 是 7497, 我 7470, 一 7547)
+live in the >7000 page and were excluded from every
+jianpin composition (wmd could not compose 我们的).
+Edges now take top 6 by frequency across both pages.
+Result base dict: yhl top5 一回来/有合理/用户来/
+也回来/也好了 (4248), 氧化铝 off the top; wmd
+我们的 rank 999 -> 4; nh 你好 still rank 4.
+Merged.db eval shows 也好了 rank 5 behind 渔获量/
+氧化硫/姚翰林 (addon daily-band scores 5371-5444):
+that is an eval-mirror gap -- on device
+Engine.frequencyScore maps overlay rows to shadow/
+neutral 3500 regardless of stored band, so those
+rows score 3050 in the initials lane and 也好了
+ranks as on the base dictionary. Eval daily() has
+no overlay provenance offline.

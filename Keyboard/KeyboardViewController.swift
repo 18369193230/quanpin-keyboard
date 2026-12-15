@@ -201,10 +201,11 @@ final class KeyboardViewController: UIInputViewController {
     private var letterKeyButtons: [KeyButton] = []
 
     /// Candidate generation routed by input mode. Gram
-    /// collocation is wired into both engines (it scores
-    /// hanzi, not codes); cloud candidates, local-model
-    /// rerank and associations are still shuangpin-only
-    /// and early-return in quanpin mode.
+    /// collocation, local-model rerank/association and
+    /// cloud LLM association/sentence are wired into
+    /// both modes (they score hanzi/context, not codes);
+    /// only cloud-dictionary candidates stay
+    /// shuangpin-only (endpoint is shuangpin-keyed).
     private func engineCandidates(
         for buffer: String, previousWord: String
     ) -> [Candidate] {
@@ -440,6 +441,19 @@ private var rerankWork: DispatchWorkItem?
     private let expandSidebar = UIScrollView()
     private let contentView = UIView()
     private let leavesView = FallingLeavesView()
+    /// Background image + dim overlay, bottom of the
+    /// tree under every key. Exactly one decoded image
+    /// (<=900px, KeyboardBackground), released on
+    /// teardown / memory pressure / clear; no cache.
+    private let backgroundImageView = UIImageView()
+    private let backgroundDimView = UIView()
+    private var appearanceSignature = ""
+    /// Cached custom colours (settings change only):
+    /// primary = composing pinyin + first candidate,
+    /// candidate = remaining candidate/assoc text.
+    /// Defaults keep system green / label.
+    private var primaryTextColor: UIColor = .systemGreen
+    private var candidateTextColor: UIColor = .label
     private let catView = CatPawView()
     private let flashLabel = UILabel()
 
@@ -638,6 +652,23 @@ private var rerankWork: DispatchWorkItem?
         view.backgroundColor = UIColor(white: 0, alpha: 0.01)
         view.isMultipleTouchEnabled = true
         installHeightConstraintsIfNeeded()
+        backgroundImageView.contentMode = .scaleAspectFill
+        backgroundImageView.clipsToBounds = true
+        backgroundImageView.isUserInteractionEnabled = false
+        backgroundImageView.isHidden =
+            backgroundImageView.image == nil
+        backgroundDimView.isUserInteractionEnabled = false
+        backgroundDimView.isHidden = backgroundImageView.isHidden
+        for backdrop in [backgroundImageView, backgroundDimView] {
+            backdrop.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(backdrop)
+            NSLayoutConstraint.activate([
+                backdrop.topAnchor.constraint(equalTo: view.topAnchor),
+                backdrop.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                backdrop.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                backdrop.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+            ])
+        }
         leavesView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(leavesView)
         NSLayoutConstraint.activate([
@@ -712,6 +743,7 @@ private var rerankWork: DispatchWorkItem?
         lastVisibleSignature = ""
         dismissResetPopup()
         leavesView.stop()
+        releaseBackgroundImage()
         leavesView.subviews.forEach { $0.removeFromSuperview() }
         catView.stop()
         if KeyButton.onAnyKeyPressOwner == ObjectIdentifier(self) {
@@ -921,6 +953,7 @@ private var rerankWork: DispatchWorkItem?
         runPendingRequests()
         applyLeavesSetting()
         applyCatSetting()
+        applyAppearanceSetting()
         hapticGenerator.prepare()
         // Clipboard history is NOT decoded on appear (it was
         // resident for the process lifetime and every capture
@@ -985,6 +1018,10 @@ private var rerankWork: DispatchWorkItem?
     /// pressure (drop model + all engine caches); hide
     /// keeps the warm half + loaded model for reappear.
     private func trimMemory(full: Bool) {
+        // Background image is pure decoration: first
+        // thing dropped under pressure, reloaded on
+        // next appear via the signature reset.
+        releaseBackgroundImage()
         llmCache.removeAll()
         modelAssocCache.removeAll()
         llmSentenceCache.removeAll()
@@ -1330,7 +1367,7 @@ private var rerankWork: DispatchWorkItem?
         // the 20pt candidate text (which starts ~11pt below the top).
         // Never takes touches; hidden when nothing is composing.
         previewLabel.font = .systemFont(ofSize: 13, weight: .medium)
-        previewLabel.textColor = .systemGreen
+        previewLabel.textColor = primaryTextColor
         previewLabel.lineBreakMode = .byTruncatingHead
         previewLabel.isUserInteractionEnabled = false
         previewLabel.isHidden = true
@@ -1403,7 +1440,7 @@ private var rerankWork: DispatchWorkItem?
             let button = UIButton(type: .system)
             button.setTitle(mark, for: .normal)
             button.titleLabel?.font = .systemFont(ofSize: 20)
-            button.tintColor = .label
+            button.tintColor = KeyStyle.keyColor ?? .label
             button.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
                 self.feedback()
@@ -2104,13 +2141,13 @@ private var rerankWork: DispatchWorkItem?
             button.titleLabel?.adjustsFontSizeToFitWidth =
                 textWidth > gridWidth - 28
             if offset == 0, !expandSingleOnly {
-                button.setTitleColor(UIColor.systemGreen, for: .normal)
+                button.setTitleColor(primaryTextColor, for: .normal)
             }
             if candidate.source == .cloudDict {
                 let attributed = cloudDictAttributedTitle(
                     candidate.text, font: font,
                     color: offset == 0 && !expandSingleOnly
-                        ? .systemGreen : .label)
+                        ? primaryTextColor : candidateTextColor)
                 if button.currentAttributedTitle !== attributed {
                     button.setAttributedTitle(attributed,
                                               for: .normal)
@@ -2238,7 +2275,7 @@ private var rerankWork: DispatchWorkItem?
         let config = UIImage.SymbolConfiguration(pointSize: 11.2, weight: .regular)
         button.setImage(UIImage(systemName: systemImage, withConfiguration: config),
                         for: .normal)
-        button.tintColor = .label
+        button.tintColor = KeyStyle.keyColor ?? .label
         // Circular glass buttons, WeChat toolbar style.
         button.backgroundColor = UIColor { $0.userInterfaceStyle == .dark
             ? UIColor(white: 1, alpha: 0.14)
@@ -2370,7 +2407,7 @@ private var rerankWork: DispatchWorkItem?
                         let text = NSMutableAttributedString(
                             string: title,
                             attributes: [.font: UIFont.systemFont(ofSize: 20),
-                                         .foregroundColor: UIColor.label])
+                                         .foregroundColor: candidateTextColor])
                         text.append(NSAttributedString(
                             string: "◆",
                             attributes: [.font: UIFont.systemFont(ofSize: 9),
@@ -2387,7 +2424,7 @@ private var rerankWork: DispatchWorkItem?
                         let text = NSMutableAttributedString(
                             string: title,
                             attributes: [.font: UIFont.systemFont(ofSize: 20),
-                                         .foregroundColor: UIColor.label])
+                                         .foregroundColor: candidateTextColor])
                         text.append(NSAttributedString(
                             string: "✦",
                             attributes: [.font: UIFont.systemFont(ofSize: 10),
@@ -2459,7 +2496,7 @@ private var rerankWork: DispatchWorkItem?
                         ? Self.stripFontSemibold
                         : Self.stripFont,
                     color: index == 0
-                        ? .systemGreen : .label)
+                        ? primaryTextColor : candidateTextColor)
                 if button.currentAttributedTitle !== attributed {
                     button.setAttributedTitle(attributed,
                                               for: .normal)
@@ -2687,7 +2724,7 @@ private var rerankWork: DispatchWorkItem?
         if button.titleLabel?.font != font {
             button.titleLabel?.font = font
         }
-        let color: UIColor = green ? .systemGreen : .label
+        let color: UIColor = green ? primaryTextColor : candidateTextColor
         if button.titleColor(for: .normal) != color {
             button.setTitleColor(color, for: .normal)
         }
@@ -2738,7 +2775,7 @@ private var rerankWork: DispatchWorkItem?
     ) -> NSAttributedString {
         let key = title + (font == Self.stripFontSemibold
             ? "\u{2}b" : "\u{2}r")
-            + (color == .systemGreen ? "\u{2}g" : "\u{2}n")
+            + "\u{2}" + (KeyboardColorHex.hex(color) ?? "sys")
         if let cached = cloudTitleCache[key] { return cached }
         let text = NSMutableAttributedString(
             string: title,
@@ -3076,7 +3113,7 @@ private var rerankWork: DispatchWorkItem?
         key.setHintHidden(isQuanpin)
         letterKeyButtons.append(key)
         key.keyBackground = keyColor
-        key.setTitleColor(.label)
+        key.setTitleColor(KeyStyle.keyColor ?? .label)
         key.onTap = { [weak self] in
             guard let self else { return }
             // Touch-down counts immediately (WeChat/system style).
@@ -3170,7 +3207,7 @@ private var rerankWork: DispatchWorkItem?
                              action: @escaping () -> Void) -> KeyButton {
         let key = KeyButton(title: title, fontSize: fontSize)
         key.keyBackground = functionKeyColor
-        key.setTitleColor(.label)
+        key.setTitleColor(KeyStyle.keyColor ?? .label)
         key.onTap = { [weak self] in
             self?.feedback()
             action()
@@ -3332,7 +3369,7 @@ private var rerankWork: DispatchWorkItem?
     private func makeSpaceKey(title: String) -> KeyButton {
         let space = KeyButton(title: title, fontSize: 15)
         space.keyBackground = keyColor
-        space.setTitleColor(.secondaryLabel)
+        space.setTitleColor(KeyStyle.keyColor?.withAlphaComponent(0.65) ?? .secondaryLabel)
         configureSpaceKey(space)
         spaceButton = space
         return space
@@ -3752,7 +3789,7 @@ private var rerankWork: DispatchWorkItem?
 
         let comma = KeyButton(title: "，", alternate: "。", fontSize: 20)
         comma.keyBackground = keyColor
-        comma.setTitleColor(.label)
+        comma.setTitleColor(KeyStyle.keyColor ?? .label)
         comma.widthAnchor.constraint(equalToConstant: 46).isActive = true
         // Touch-down like letter keys (rollover order). The
         // commitBuffer pick stands if the press is reclassified
@@ -3931,7 +3968,7 @@ private var rerankWork: DispatchWorkItem?
             let key = KeyButton(title: title, alternate: alternate,
                                 fontSize: fontSize ?? (function ? 17 : 24))
             key.keyBackground = function ? functionKeyColor : keyColor
-            key.setTitleColor(.label)
+            key.setTitleColor(KeyStyle.keyColor ?? .label)
             key.onTap = { [weak self] in
                 self?.feedback()
                 action()
@@ -4041,7 +4078,7 @@ private var rerankWork: DispatchWorkItem?
         backKey.keyBackground = .clear
         backKey.solidBackground = false
         backKey.highlightedBackground = UIColor(white: 0.5, alpha: 0.18)
-        backKey.setTitleColor(.label)
+        backKey.setTitleColor(KeyStyle.keyColor ?? .label)
         backKey.onTap = { [weak self] in
             self?.feedback()
             self?.showPanel(.letters)
@@ -4078,7 +4115,7 @@ private var rerankWork: DispatchWorkItem?
         let deleteKey = makeDeleteKey()
         let spaceKey = KeyButton(title: "空格", fontSize: 17)
         spaceKey.keyBackground = functionKeyColor
-        spaceKey.setTitleColor(.label)
+        spaceKey.setTitleColor(KeyStyle.keyColor ?? .label)
         // Same touch-down + drag-undo contract as the letter
         // space key; spaceTapped does its own haptic and commits
         // a pending calculation candidate first.
@@ -4266,6 +4303,96 @@ private var rerankWork: DispatchWorkItem?
         } else {
             leavesView.stop()
         }
+    }
+
+    /// Drop the decoded background image and restore
+    /// default glass parameters. Idempotent; the next
+    /// applyAppearanceSetting reloads if still enabled.
+    private func releaseBackgroundImage() {
+        backgroundImageView.image = nil
+        backgroundImageView.isHidden = true
+        backgroundDimView.isHidden = true
+        appearanceSignature = ""
+        if KeyStyle.backgroundActive {
+            KeyStyle.backgroundActive = false
+            applyKeyStyleToTree()
+        }
+    }
+
+    private func applyKeyStyleToTree() {
+        // Never force-load the view from a memory
+        // pressure callback on a pre-created controller.
+        guard viewTreeBuilt else { return }
+        func walk(_ view: UIView) {
+            if let key = view as? KeyButton {
+                key.applyStyle()
+            } else if let key = view as? DeleteKey {
+                key.applyStyle()
+            }
+            for subview in view.subviews { walk(subview) }
+        }
+        walk(view)
+    }
+
+    /// Custom colours + background image, applied on
+    /// appear when the settings signature changed.
+    /// Colour objects are parsed once here and cached;
+    /// per-key paths only read the cached UIColors.
+    /// Clearing the image in the host app lands here
+    /// as enabled=false / file gone: image released,
+    /// glass restored to default parameters.
+    private func applyAppearanceSetting() {
+        let stamp: String
+        if let url = KeyboardBackground.fileURL,
+           let attrs = try? FileManager.default
+               .attributesOfItem(atPath: url.path),
+           let size = attrs[.size] as? NSNumber,
+           let modified = attrs[.modificationDate] as? Date {
+            stamp = "\(size.intValue)-\(modified.timeIntervalSince1970)"
+        } else {
+            stamp = "none"
+        }
+        let signature = [
+            Settings.colorPrimaryHex ?? "-",
+            Settings.colorCandidateHex ?? "-",
+            Settings.colorKeyHex ?? "-",
+            Settings.keyboardBackgroundEnabled ? "bg" : "nobg",
+            String(Settings.keyboardBackgroundDim),
+            stamp,
+        ].joined(separator: "|")
+        guard signature != appearanceSignature else { return }
+        appearanceSignature = signature
+        primaryTextColor = KeyboardColorHex.color(
+            Settings.colorPrimaryHex) ?? .systemGreen
+        candidateTextColor = KeyboardColorHex.color(
+            Settings.colorCandidateHex) ?? .label
+        KeyStyle.keyColor = KeyboardColorHex.color(
+            Settings.colorKeyHex)
+        previewLabel.textColor = primaryTextColor
+        cloudTitleCache.removeAll()
+        let showBackground = Settings.keyboardBackgroundEnabled
+            && KeyboardBackground.exists
+        if showBackground {
+            // One decode, replacing any previous image;
+            // the old bitmap is released with the swap.
+            backgroundImageView.image =
+                KeyboardBackground.loadImage()
+        } else {
+            backgroundImageView.image = nil
+        }
+        let active = backgroundImageView.image != nil
+        backgroundImageView.isHidden = !active
+        backgroundDimView.isHidden = !active
+        backgroundDimView.backgroundColor = UIColor(
+            white: 0, alpha: CGFloat(
+                Settings.keyboardBackgroundDim))
+        KeyStyle.backgroundActive = active
+        applyKeyStyleToTree()
+        // Candidate colours may have changed under an
+        // unchanged visible list; force one rebuild.
+        lastVisibleSignature = ""
+        stripSignature = ""
+        refreshTopBar()
     }
 
     /// Requests the host app queued in shared settings:
@@ -4907,8 +5034,14 @@ private var rerankWork: DispatchWorkItem?
     // not cloud LLM association, which is the green star)
 
     private var cloudDictCandidatesEnabled: Bool {
-        // Cloud lexicon is keyed on shuangpin codes; not
-        // wired into quanpin yet.
+        // Cloud lexicon endpoint is shuangpin-keyed
+        // (verified 2026-12-15: q=nihk returns words,
+        // q=nihao/q=bushi return [], q=yhl returns
+        // shuangpin-code words). Quanpin stays off
+        // until the server indexes pinyin/initials;
+        // sending quanpin buffers would merge wrong
+        // words, so this is a server gap, not a gate
+        // to lift blindly.
         Settings.cloudCandidates && !isQuanpin
     }
 
@@ -5043,9 +5176,10 @@ private var rerankWork: DispatchWorkItem?
     // MARK: - Local model rerank
 
     private var localRerankEnabled: Bool {
-        // Model rerank/association not wired into quanpin
-        // yet (later step); never mix into its list.
-        Settings.localRerank && !isQuanpin
+        // Both modes: the model scores hanzi candidates
+        // against context, never the typed code, so the
+        // same rerank/association path serves quanpin.
+        Settings.localRerank
     }
 
     /// Rerank the head of the candidate list with the on-device
@@ -5101,7 +5235,8 @@ private var rerankWork: DispatchWorkItem?
         let thermalSkip = thermal == .serious
             || thermal == .critical
         guard localRerankEnabled, hasFullAccess,
-              snapshot.count >= 4, candidatesBuffer == snapshot,
+              snapshot.count >= (isQuanpin ? 3 : 4),
+              candidatesBuffer == snapshot,
               candidates.count > 1 else { return }
         // 16, not 10: the ANE score function has a fixed
         // batch of 16 rows (extra rows repeat row 0 and are
@@ -5147,8 +5282,11 @@ private var rerankWork: DispatchWorkItem?
         // and must not bury a strongly learned word. One locked
         // batch lookup, not one Engine call per candidate on
         // the main thread.
-        let boosts = Engine.shared.learnedBoosts(
-            code: snapshot, words: head.map(\.text))
+        let boosts = isQuanpin
+            ? QuanpinEngine.shared.learnedBoosts(
+                code: snapshot, words: head.map(\.text))
+            : Engine.shared.learnedBoosts(
+                code: snapshot, words: head.map(\.text))
         let pinned = head.filter {
             (boosts[$0.text] ?? 0) >= 1000
         }.map(\.text)
@@ -5726,7 +5864,7 @@ private var rerankWork: DispatchWorkItem?
     /// length and lane only, head 10). Ranking only; the next
     /// rerank result replaces it as before.
     private func applyRerankCarry() {
-        guard !isQuanpin, let carry = rerankCarry else { return }
+        guard let carry = rerankCarry else { return }
         guard buffer.hasPrefix(carry.buffer),
               Date().timeIntervalSince(carry.at) < 15 else {
             rerankCarry = nil
@@ -5768,7 +5906,8 @@ private var rerankWork: DispatchWorkItem?
     /// refreshing alone would show the unmerged list.
     private func insertPendingLLMSentence() -> Bool {
         let snapshot = buffer
-        guard snapshot.count >= 8, snapshot.count % 2 == 0,
+        guard snapshot.count >= 8,
+              isQuanpin || snapshot.count % 2 == 0,
               let cached = llmSentenceCache[snapshot],
               !candidates.contains(where: { $0.text == cached })
         else { return false }
@@ -5787,10 +5926,13 @@ private var rerankWork: DispatchWorkItem?
     }
 
     private func requestLLMSentence() {
-        guard !isQuanpin else { return }
         sentenceTask?.cancel()
         let snapshot = buffer
-        guard snapshot.count >= 8, snapshot.count % 2 == 0 else { return }
+        // Shuangpin buffers are code pairs (even length);
+        // quanpin buffers are pinyin letters, any length
+        // once long enough to be a sentence.
+        guard snapshot.count >= 8,
+              isQuanpin || snapshot.count % 2 == 0 else { return }
         if let cached = llmSentenceCache[snapshot],
            !candidates.contains(where: { $0.text == cached }) {
             // Window: leave it cached. The shared timer inserts
@@ -5816,7 +5958,9 @@ private var rerankWork: DispatchWorkItem?
             try? await Task.sleep(
                 nanoseconds: debounceMs * 1_000_000)
             guard !Task.isCancelled else { return }
-            let pinyin = PinyinDisplay.fullPinyin(for: snapshot)
+            let pinyin = self?.isQuanpin == true
+                ? QuanpinEngine.shared.preview(for: snapshot)
+                : PinyinDisplay.fullPinyin(for: snapshot)
             guard let sentence = try? await LLMClient.sentence(
                 pinyin: pinyin, config: config),
                   !sentence.isEmpty else { return }
@@ -5947,6 +6091,12 @@ private var rerankWork: DispatchWorkItem?
             if !mixed {
                 QuanpinEngine.shared.learn(
                     code: pickedCode, word: candidate.text)
+                // Association bigrams are hanzi pairs in
+                // the shared Engine store; quanpin commits
+                // teach them exactly like shuangpin ones.
+                Engine.shared.learnBigram(
+                    previous: lastCommittedWord,
+                    next: candidate.text)
             }
         } else {
             Engine.shared.learnSelection(
@@ -6148,9 +6298,7 @@ private var rerankWork: DispatchWorkItem?
         showLocalAssociations()
         scheduleAssociations()
         guard deferLearning else {
-            if !isQuanpin {
-                Engine.shared.learnBigram(previous: previous, next: title)
-            }
+            Engine.shared.learnBigram(previous: previous, next: title)
             return (inserted, nil)
         }
         let commitLearning: () -> Void = { [weak self] in
@@ -6166,9 +6314,7 @@ private var rerankWork: DispatchWorkItem?
             if let before = self.textDocumentProxy
                 .documentContextBeforeInput,
                !before.hasSuffix(inserted) { return }
-            if !self.isQuanpin {
-                Engine.shared.learnBigram(previous: previous, next: title)
-            }
+            Engine.shared.learnBigram(previous: previous, next: title)
         }
         return (inserted, commitLearning)
     }
@@ -6176,7 +6322,7 @@ private var rerankWork: DispatchWorkItem?
     /// Local association is primary and instant; the large model only
     /// appends its predictions behind these when it eventually returns.
     private func showLocalAssociations() {
-        guard !isQuanpin, panel == .letters, chineseMode,
+        guard panel == .letters, chineseMode,
               buffer.isEmpty,
               !lastCommittedWord.isEmpty else { return }
         llmMarkedWords = []
@@ -6287,7 +6433,6 @@ private var rerankWork: DispatchWorkItem?
     /// Model-only fallback hid cloud suggestions
     /// entirely whenever the model returned anything.
     private func scheduleAssociations() {
-        guard !isQuanpin else { return }
         // Local model association reads only the last
         // 28 chars: recent context carries the signal,
         // and it keeps the phrase decode on the small

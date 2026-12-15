@@ -43,6 +43,8 @@ enum Settings {
         "falling_leaves", "falling_leaves_style",
         "cat_paw", "cat_paw_style",
         "kb_height", "haptic_intensity",
+        "color_primary", "color_candidate", "color_key",
+        "kb_bg_enabled", "kb_bg_dim",
         // Dictionary/model/learning state moved to the
         // shared suite with the files (SharedContainer):
         // the app writes dict_versions/active_dict_id and
@@ -98,6 +100,8 @@ enum Settings {
         "falling_leaves", "falling_leaves_style",
         "cat_paw", "cat_paw_style",
         "kb_height", "haptic_intensity",
+        "color_primary", "color_candidate", "color_key",
+        "kb_bg_enabled", "kb_bg_dim",
     ]
 
     /// Reload the cache from the suite. Cheap (six keys);
@@ -211,6 +215,57 @@ enum Settings {
         get { (cached("haptic_intensity") as? NSNumber)?.doubleValue
             ?? 0.75 }
         set { write(newValue, "haptic_intensity") }
+    }
+
+    private static func writeOptional(_ value: String?,
+                                      _ key: String) {
+        if let value {
+            write(value, key)
+        } else {
+            defaults.removeObject(forKey: key)
+            cache[key] = nil
+            cacheLoaded = true
+        }
+    }
+
+    /// Custom keyboard colours as "#RRGGBB" hex, nil =
+    /// system default (adapts to light/dark). Three
+    /// independent colours: primary = composing pinyin
+    /// + first candidate, candidate = the rest of the
+    /// candidate/association text, key = keycap glyphs.
+    static var colorPrimaryHex: String? {
+        get { cached("color_primary") as? String }
+        set { writeOptional(newValue, "color_primary") }
+    }
+
+    static var colorCandidateHex: String? {
+        get { cached("color_candidate") as? String }
+        set { writeOptional(newValue, "color_candidate") }
+    }
+
+    static var colorKeyHex: String? {
+        get { cached("color_key") as? String }
+        set { writeOptional(newValue, "color_key") }
+    }
+
+    /// Keyboard background image (downsampled file in
+    /// the shared container, KeyboardBackground). Off
+    /// by default; clearing deletes the file and the
+    /// keyboard releases the image + restores glass.
+    static var keyboardBackgroundEnabled: Bool {
+        get { cached("kb_bg_enabled") as? Bool ?? false }
+        set { write(newValue, "kb_bg_enabled") }
+    }
+
+    /// Dim overlay strength over the background image
+    /// (0...0.6), readability floor for candidate and
+    /// keycap text.
+    static var keyboardBackgroundDim: Double {
+        get {
+            (cached("kb_bg_dim") as? NSNumber)?.doubleValue
+                ?? 0.25
+        }
+        set { write(min(0.6, max(0, newValue)), "kb_bg_dim") }
     }
 
     // MARK: - Pending requests (app -> keyboard)

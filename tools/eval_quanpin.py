@@ -91,6 +91,18 @@ BEAM_ZERO_INITIAL_PENALTY = -1000
 # spread word scores out (1200 put 西安 over 先).
 EXACT_MULTI_BONUS = _param("QP_EXACT_MULTI_BONUS", 600)
 OFF_FUZZY = _param("QP_OFF_FUZZY", -650)  # per fuzzy substitution
+# Beam lane intercept: beamNormalised is a per-syllable
+# average minus boundary penalties (~1000-1300 for short
+# jianpin compositions) while exact/initials lanes carry
+# raw dictionary scores (~3900-5400); without a fitted
+# intercept a composition like yhl -> 也好了 can never
+# compete with an exact initials word （氧化铝）, and short
+# jianpin buffers never reached the beam at all (n >= 4
+# gate). Intercept + jianpin beam from n=2 fitted below.
+BEAM_INTERCEPT = _param("QP_BEAM_INTERCEPT", 3000)
+BEAM_INTERCEPT_JIANPIN_ONLY = os.environ.get(
+    "QP_BEAM_INTERCEPT_SCOPE", "jianpin") == "jianpin"
+BEAM_MIN_JIANPIN = _param("QP_BEAM_MIN_JIANPIN", 2)
 # Gram collocation (wanxiang RIME-LMDG distilled table, same
 # file GramModel.swift mmaps): adjacent-word fragment
 # evidence enters beam decoding, octagram shape as in the
@@ -538,14 +550,22 @@ class QuanpinEngine:
                     offer(word, daily(score, word) + OFF_MIXED, syl)
         if (for_beam and allow_initials and len(span) == 1
                 and span in INITIAL_LETTERS):
-            rows = self.by_initials(span, 200)
-            taken = 0
-            for pinyin, word, score in rows:
+            # Top chars by frequency across BOTH pages:
+            # fetch order is daily page then addon page,
+            # and the commonest chars （的 7886, 是 7497,
+            # 我 7470, 一 7547) sit in the >7000 page --
+            # taking the first 6 fetched excluded them
+            # from every jianpin beam composition
+            # (wmd could not compose 我们的 at all).
+            chars = {}
+            for pinyin, word, score in self.by_initials(span, 200):
                 if len(word) == 1:
-                    offer(word, daily(score, word) + OFF_SINGLE_INITIAL, 1)
-                    taken += 1
-                    if taken >= 6:
-                        break
+                    freq = daily(score, word)
+                    if freq > chars.get(word, -1):
+                        chars[word] = freq
+            for word, freq in sorted(
+                    chars.items(), key=lambda kv: -kv[1])[:6]:
+                offer(word, freq + OFF_SINGLE_INITIAL, 1)
         result = [(w, s, n) for w, (s, n) in best.items()]
         result.sort(key=lambda r: -r[1])
         result = result[:24 if for_beam else 120]
@@ -748,10 +768,14 @@ class QuanpinEngine:
             for word, score in self.tail_words(buf):
                 offer(word, score
                       + (OFF_TAIL_JIANPIN if jianpin else 0), n)
-            if 4 <= n <= 36:
+            if 4 <= n <= 36 or (jianpin
+                                and BEAM_MIN_JIANPIN <= n <= 36):
                 full, prefix = self.beam(buf, previous)
+                intercept = BEAM_INTERCEPT if (
+                    jianpin or not BEAM_INTERCEPT_JIANPIN_ONLY
+                ) else 0
                 for text, score, consumed in full:
-                    offer(text, score, consumed)
+                    offer(text, score + intercept, consumed)
                 for text, score, consumed in prefix:
                     offer(text, score, consumed)
             # Longest-prefix word lane: segment commit must
@@ -955,6 +979,17 @@ def main():
                 print(f"{label} MISS {buf} want {want} rank {rank} "
                       f"top1 {cands[0][0] if cands else '-'}")
         print(f"{label} top1 {t1}/{len(cases)} top3 {t3}/{len(cases)}")
+    # Device case (2026-12-15): yhl wanted 也好了, got
+    # 氧化铝 first and 也好了 nowhere -- beam never ran
+    # on 3-letter jianpin and its score scale could not
+    # compete with exact initials words. Guard: 也好了
+    # in top 5, 氧化铝 not first.
+    yhl = engine.candidates("yhl", full_set=True)
+    yhl_rank = _rank(yhl, "也好了", 3)
+    ok = yhl_rank < 5 and yhl and yhl[0][0] != "氧化铝"
+    failures += 0 if ok else 1
+    print(f"{'PASS' if ok else 'FAIL'} yhl device case "
+          f"也好了 rank {yhl_rank} top1 {yhl[0][0] if yhl else '-'}")
     # Fuzzy pinyin: enabled options reach the fuzzy
     # reading; disabled, it must not surface in top 10.
     fuzzy_cases = [

@@ -150,6 +150,20 @@ final class QuanpinEngine {
     /// the exact reading of the same word but stays
     /// reachable (zidao -> 知道 with zh/z on).
     private static let offFuzzy = -650
+    /// Beam lane intercept on jianpin buffers:
+    /// beamNormalised is a per-syllable average minus
+    /// boundary penalties (~1250 for a 3-letter
+    /// composition) while exact initials words carry
+    /// raw dictionary scores (~3900+), so a composition
+    /// like yhl -> 也好了 could never compete with
+    /// 氧化铝 -- and short jianpin buffers never reached
+    /// the beam at all (n >= 4 gate). Fitted offline
+    /// (tools/FITTING.md): 3000 is the knee -- initials
+    /// top1/top3 unchanged on base and merged dicts,
+    /// 3100+ starts burying exact initials words under
+    /// beam garbage (zssm/sjh). Jianpin buffers beam
+    /// from n = 2; full-pinyin buffers keep n >= 4.
+    private static let beamJianpinIntercept = 3000
 
     // MARK: - State
 
@@ -762,12 +776,23 @@ final class QuanpinEngine {
         if forBeam, allowInitials, span.count == 1,
            let letter = span.first,
            Self.initialLetters.contains(letter) {
-            var taken = 0
+            // Top chars by frequency across BOTH pages:
+            // fetch order is daily page then addon page,
+            // and the commonest chars （的 7886, 是 7497,
+            // 我 7470, 一 7547) sit in the >7000 page --
+            // taking the first 6 fetched excluded them
+            // from every jianpin beam composition
+            // (wmd could not compose 我们的 at all).
+            var chars: [String: Int] = [:]
             for row in byInitials(span, limit: 200)
             where row.word.count == 1 {
-                offer(row.word, row.freq + Self.offSingleInitial, 1)
-                taken += 1
-                if taken >= 6 { break }
+                if row.freq > (chars[row.word] ?? -1) {
+                    chars[row.word] = row.freq
+                }
+            }
+            for (word, freq) in chars.sorted(
+                by: { $0.value > $1.value }).prefix(6) {
+                offer(word, freq + Self.offSingleInitial, 1)
             }
         }
         var result = best.values.sorted { $0.score > $1.score }
@@ -1108,13 +1133,20 @@ final class QuanpinEngine {
         loadLearningIfNeededLocked()
         gramProbesUsed = 0
         let n = buf.count
-        var best: [String: Int] = [:]  // text\u{1}consumed -> score
-        func offer(_ text: String, _ score: Int, _ consumed: Int) {
+        // text+consumed -> (score, lane). Lane tags feed
+        // the shared model rerank: beam compositions are
+        // .beamClean, tail completions .fuzzy (a guess at
+        // the unfinished syllable, lane-isolated from
+        // exact like shuangpin correction guesses),
+        // everything else .exact.
+        var best: [String: (Int, Candidate.Source)] = [:]
+        func offer(_ text: String, _ score: Int, _ consumed: Int,
+                   _ source: Candidate.Source = .exact) {
             let key = text + "\u{1}\(consumed)"
-            if let existing = best[key], existing >= score {
+            if let existing = best[key], existing.0 >= score {
                 return
             }
-            best[key] = score
+            best[key] = (score, source)
         }
 
         if n == 1 {
@@ -1150,15 +1182,19 @@ final class QuanpinEngine {
                 }
             for (word, score) in tailWords(buf) {
                 offer(word, score
-                      + (jianpin ? Self.offTailJianpin : 0), n)
+                      + (jianpin ? Self.offTailJianpin : 0), n,
+                      .fuzzy)
             }
-            if n >= 4, n <= 36 {
+            if n <= 36, n >= 4 || (jianpin && n >= 2) {
                 let (full, prefix) = beam(buf, previous: previousWord)
+                let intercept = jianpin
+                    ? Self.beamJianpinIntercept : 0
                 for (text, score, consumed) in full {
-                    offer(text, score, consumed)
+                    offer(text, score + intercept, consumed,
+                          .beamClean)
                 }
                 for (text, score, consumed) in prefix {
-                    offer(text, score, consumed)
+                    offer(text, score, consumed, .beamClean)
                 }
             }
             // Longest-prefix word lane: segment commit must
@@ -1214,21 +1250,22 @@ final class QuanpinEngine {
 
         // Prefix candidates never outrank the best
         // full-coverage candidate.
-        let fullScores = best.compactMap { key, score -> Int? in
-            key.hasSuffix("\u{1}\(n)") ? score : nil
+        let fullScores = best.compactMap { key, value -> Int? in
+            key.hasSuffix("\u{1}\(n)") ? value.0 : nil
         }
         if let bestFull = fullScores.max() {
             let cap = bestFull - 150
-            for (key, score) in best where score > cap {
+            for (key, value) in best where value.0 > cap {
                 let parts = key.split(separator: "\u{1}")
                 guard parts.count == 2,
                       let consumed = Int(parts[1]),
                       consumed < n else { continue }
-                best[key] = cap - (n - consumed) * 10
+                best[key] = (cap - (n - consumed) * 10, value.1)
             }
         }
 
-        var ranked: [Candidate] = best.map { key, score in
+        var ranked: [Candidate] = best.map { key, value in
+            let (score, source) = value
             let parts = key.split(separator: "\u{1}",
                                   maxSplits: 1)
             let text = String(parts[0])
@@ -1242,7 +1279,8 @@ final class QuanpinEngine {
             let boost = count == 0 ? 0
                 : min(900, 250 + count * 250)
             return Candidate(text: text, consumed: consumed,
-                             score: score + boost)
+                             score: score + boost,
+                             source: source)
         }
         // One row per text: the same word via exact
         // (full consumed) and prefix lanes is one
@@ -1325,6 +1363,26 @@ final class QuanpinEngine {
         candidateCache.removeAll()
         scheduleLearningSaveLocked()
         lock.unlock()
+    }
+
+    /// Learned boosts for the shared model rerank's
+    /// pinning, same scale contract as
+    /// Engine.learnedBoosts: >= 1000 pins into the top
+    /// 3. Quanpin's own boost caps at 900 in ranking;
+    /// three or more picks under this code is the
+    /// strong-habit signal that earns the pin.
+    func learnedBoosts(code: String,
+                       words: [String]) -> [String: Int] {
+        lock.lock()
+        defer { lock.unlock() }
+        loadLearningIfNeededLocked()
+        var result: [String: Int] = [:]
+        for word in words {
+            let count = learning[code]?[word] ?? 0
+            result[word] = count >= 3 ? 1000
+                : (count == 0 ? 0 : min(900, 250 + count * 250))
+        }
+        return result
     }
 
     /// Long-press 重置词频 in quanpin mode: drop the word

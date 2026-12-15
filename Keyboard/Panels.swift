@@ -531,7 +531,7 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
 
         let backButton = UIButton(type: .system)
         backButton.setImage(UIImage(systemName: "chevron.up"), for: .normal)
-        backButton.tintColor = .label
+        backButton.tintColor = KeyStyle.keyColor ?? .label
         backButton.backgroundColor = .systemGray5
         backButton.layer.cornerRadius = 19
         backButton.addAction(UIAction { [weak self] _ in self?.onBack?() },
@@ -543,7 +543,7 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
 
         let moreButton = UIButton(type: .system)
         moreButton.setImage(UIImage(systemName: "ellipsis"), for: .normal)
-        moreButton.tintColor = .label
+        moreButton.tintColor = KeyStyle.keyColor ?? .label
         moreButton.backgroundColor = .systemGray5
         moreButton.layer.cornerRadius = 19
         moreButton.menu = UIMenu(children: [
@@ -868,7 +868,7 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
 
         let back = UIButton(type: .system)
         back.setImage(UIImage(systemName: "chevron.up"), for: .normal)
-        back.tintColor = .label
+        back.tintColor = KeyStyle.keyColor ?? .label
         back.backgroundColor = .systemGray5
         back.layer.cornerRadius = 19
         back.translatesAutoresizingMaskIntoConstraints = false
@@ -1234,28 +1234,6 @@ final class SettingsPanelView: UIView {
         hint.textColor = .secondaryLabel
         hint.numberOfLines = 0
 
-        // Clipboard import stays as a fallback entry (user
-        // decision): config JSON copied from elsewhere can
-        // still be imported here; the host app no longer
-        // offers the copy action.
-        let importStatus = UILabel()
-        importStatus.font = .systemFont(ofSize: 13)
-        importStatus.textColor = .secondaryLabel
-        importStatus.numberOfLines = 0
-        let importButton = UIButton(type: .system)
-        importButton.setTitle("从剪贴板导入云端大模型配置", for: .normal)
-        importButton.titleLabel?.font = .systemFont(ofSize: 14)
-        importButton.contentHorizontalAlignment = .left
-        importButton.addAction(UIAction { _ in
-            if let text = UIPasteboard.general.string,
-               LLMConfig.importJSON(text) {
-                UIPasteboard.general.string = ""
-                importStatus.text = "导入成功"
-            } else {
-                importStatus.text = "剪贴板里没有可导入的配置"
-            }
-        }, for: .touchUpInside)
-
         let perfButton = UIButton(type: .system)
         perfButton.setTitle("复制性能日志", for: .normal)
         perfButton.titleLabel?.font = .systemFont(ofSize: 14)
@@ -1288,7 +1266,6 @@ final class SettingsPanelView: UIView {
         let stack = UIStackView(arrangedSubviews: [
             group("外观与手感", [heightTitle, heightSlider,
                                 titleRow, slider]),
-            group("云端大模型", [importButton, importStatus]),
             group("性能", [perfButton]),
             hint
         ])
