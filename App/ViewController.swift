@@ -225,7 +225,7 @@ private struct HomeView: View {
                       systemImage: "keyboard")
                 Label("剪贴板、词库导入和大模型联想需要开启「完全访问」",
                       systemImage: "lock.open")
-                Label("安装包不带词库，在「键盘设置」里点检查词库更新",
+                Label("安装包不带词库，在「键盘设置」里点「更新词库」",
                       systemImage: "books.vertical")
             }
             .font(.subheadline)
@@ -366,7 +366,7 @@ private struct HomeView: View {
             Section {
                 if SharedContainer.isAvailable {
                     Button(dictionaryBusy
-                        ? "词库更新中…" : "检查词库更新") {
+                        ? "词库更新中…" : "更新词库") {
                         checkDictionaryUpdates()
                     }
                     .disabled(dictionaryBusy)
@@ -415,7 +415,7 @@ private struct HomeView: View {
                     // No App Group container: files still live
                     // in the keyboard, so fall back to the
                     // pending-request flags.
-                    Button("检查词库更新") {
+                    Button("更新词库") {
                         Settings.pendingDictionaryUpdate = true
                         requestStatus = "已记录，下次打开键盘时自动检查并导入"
                     }

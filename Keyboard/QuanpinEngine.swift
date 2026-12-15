@@ -10,14 +10,18 @@ import SQLite3
 /// transcoding was the root cause of the old full-pinyin
 /// attempt's candidate garbage.
 ///
-/// Dictionary: qp_dict.db (tools/build_quanpin_dict.py,
-/// rime-ice cn_dicts/8105 + base, GPL-3.0), table
-/// entries(pinyin, initials, word, score) with indexes on
-/// (pinyin, score DESC) and (initials, score DESC). It
-/// lives beside the shuangpin dictionaries in the shared
-/// container's dicts/ directory. Delivery of qp_dict.db to
-/// the device is a later step; until it exists this engine
-/// still answers (raw-letter fallback) and never crashes.
+/// Dictionary: the unified base dictionary both engines
+/// share (tools/build_unified_dict.py, rime-ice
+/// cn_dicts/8105 + base, GPL-3.0), table
+/// entries(code, word, score, pinyin, initials). One
+/// download serves both input modes: shuangpin queries
+/// the code column, this engine queries pinyin/initials.
+/// It is the active dictionary file in the shared
+/// container's dicts/ directory (dicts/<active id>.db,
+/// installed by the same 更新词库 flow as before). An
+/// old-format base without pinyin/initials columns (or
+/// no dictionary at all) leaves this engine on its
+/// raw-letter fallback; it never crashes.
 ///
 /// 13 Pro Max calibration (the quanpin target device; do
 /// not design to 17 Pro Max headroom):
@@ -162,7 +166,7 @@ final class QuanpinEngine {
         return db != nil
     }
 
-    /// Pick up a qp_dict.db installed into the shared
+    /// Pick up a unified dictionary installed into the shared
     /// container since last appear. Cheap stat when
     /// nothing changed; never on the per-key path.
     @discardableResult
@@ -207,9 +211,16 @@ final class QuanpinEngine {
 
     // MARK: - Dictionary file
 
+    /// The same active base-dictionary file the shuangpin
+    /// Engine opens (dicts/<active_dict_id>.db); before
+    /// any install records an active id, the catalog base
+    /// id is the only candidate.
     private func dictionaryURL() -> URL {
-        SharedContainer.dictsDirectory()
-            .appendingPathComponent("qp_dict.db")
+        let id = Settings.defaults
+            .string(forKey: "active_dict_id")
+            ?? "natural-standard"
+        return SharedContainer.dictsDirectory()
+            .appendingPathComponent("\(id).db")
     }
 
     private func openDictionaryIfNeededLocked() {
@@ -221,7 +232,8 @@ final class QuanpinEngine {
         if let attrs,
            let size = attrs[.size] as? NSNumber,
            let modified = attrs[.modificationDate] as? Date {
-            stamp = "\(size.intValue)-\(modified.timeIntervalSince1970)"
+            stamp = "\(url.lastPathComponent)-\(size.intValue)"
+                + "-\(modified.timeIntervalSince1970)"
         } else {
             stamp = nil
         }

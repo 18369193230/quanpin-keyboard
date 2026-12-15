@@ -1229,7 +1229,7 @@ final class SettingsPanelView: UIView {
         }, for: [.touchUpInside, .touchUpOutside, .touchCancel])
 
         let hint = UILabel()
-        hint.text = "词库更新、大模型、云端候选、落叶等设置在「自然双拼」App 里"
+        hint.text = "更新词库、大模型、云端候选、落叶等设置在「自然双拼」App 里"
         hint.font = .systemFont(ofSize: 13)
         hint.textColor = .secondaryLabel
         hint.numberOfLines = 0

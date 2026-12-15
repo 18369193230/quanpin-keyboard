@@ -1,6 +1,7 @@
 dict-src/
 Keyboard/dict.db
 Keyboard/qp_dict.db
+Keyboard/unified_dict.db
 artifact.zip
 *.ipa
 build/

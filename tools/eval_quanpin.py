@@ -2,13 +2,14 @@
 """Offline eval for the quanpin (full pinyin) engine.
 
 Mirrors Keyboard/QuanpinEngine.swift lane for lane against
-qp_dict.db (build it first: tools/build_quanpin_dict.py).
+the unified dictionary (build it first:
+tools/build_unified_dict.py).
 The Swift engine additionally merges learned-word boosts;
 everything else -- syllable table, segmentation, lanes,
 score offsets, beam -- is the same logic and constants, so
 a case passing here is the engine's ranking, not a mock.
 
-Usage: eval_quanpin.py [path/to/qp_dict.db]
+Usage: eval_quanpin.py [path/to/unified_dict.db]
 Exit code 0 only when every case passes.
 """
 import os
@@ -17,7 +18,7 @@ import sys
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_DB = os.path.join(ROOT, "Keyboard", "qp_dict.db")
+DEFAULT_DB = os.path.join(ROOT, "Keyboard", "unified_dict.db")
 
 # Complete legal syllable table (412 syllables; the same
 # inventory the rime-ice 8105 single-char set uses).
