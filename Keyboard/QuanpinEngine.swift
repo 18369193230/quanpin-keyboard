@@ -110,8 +110,10 @@ final class QuanpinEngine {
     private static let beamZeroInitialPenalty = -1000
     /// A multi-syllable exact reading (xi an = 西安） must
     /// stay visible next to the single-syllable reading
-    /// (xian = 先）.
-    private static let exactMultiBonus = 1200
+    /// (xian = 先） without burying it: 600 since the
+    /// wordfreq rescore spread word scores out (1200 put
+    /// 西安 over 先）.
+    private static let exactMultiBonus = 600
 
     // MARK: - State
 

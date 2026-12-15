@@ -20,12 +20,15 @@ pinyin (no runtime transcoding either way):
   source spells them (quanpin exact / tail lanes).
 - initials: one letter per syllable, zh/ch/sh collapsed
   to z/c/s (quanpin jianpin / mixed lanes).
-- score: int(log10(weight + 1) * 1000), same scale as
-  both previous dictionaries. NOTE: this is the raw
-  rime-ice weight scale, not the wordfreq-rescored
-  scale of the shipped natural-standard dictionary, so
-  shuangpin ranking on this base can differ from the
-  1.1.37 device build until a rescore pass is applied.
+- score: int(log10(weight + 1) * 1000) from the source
+  weight, then wordfreq-rescored in place by
+  tools/rescore_dict.py (2+ char words blended toward
+  real frequency, polyphone deficits and alias rows kept
+  in sync) -- the same ranking scale the shipped
+  natural-standard 2026.12.14.1 used. Requires
+  wordfreq==3.1.1 in the build environment; the build
+  fails loudly without it rather than shipping raw
+  rime-ice scores.
 
 Multi-code variants (zero-initial alias spellings such
 as ai -> al, jqxy u/v): the main row carries the
@@ -64,6 +67,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from build_dict import convert
 from build_quanpin_dict import initial_of, load
+from rescore_dict import rescore_connection
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "Keyboard", "unified_dict.db")
@@ -125,6 +129,10 @@ def main():
         "pinyin TEXT, initials TEXT)"
     )
     db.executemany("INSERT INTO entries VALUES (?, ?, ?, ?, ?)", rows)
+    db.commit()
+    # Wordfreq rescore before indexing, so the score-ordered
+    # indexes are built once on final scores.
+    _, rescored, changed = rescore_connection(db)
     db.execute(
         "CREATE INDEX idx_code_word "
         "ON entries (code, score DESC, word)"
@@ -143,7 +151,9 @@ def main():
     db.close()
     print(
         f"entries={len(entries)} alias_rows={alias_rows} "
-        f"rows={len(rows)} db_bytes={os.path.getsize(out)} out={out}"
+        f"rows={len(rows)} words_rescored={rescored} "
+        f"rows_changed={changed} "
+        f"db_bytes={os.path.getsize(out)} out={out}"
     )
 
 

@@ -39,6 +39,18 @@ compatible with GPLv3); keep this attribution with the release.
 
 Usage: pip install wordfreq==3.1.1
        rescore_dict.py OLD.db NEW.db
+
+Also importable: build_unified_dict.py calls
+rescore_connection(db) on its freshly built unified DB
+(entries code/word/score/pinyin/initials) before creating
+indexes, so one command produces the rescored unified
+dictionary. Only rowid/word/score are read, so the old
+three-column schema and the unified five-column schema
+both work. Unified alias rows (zero-initial spellings,
+NULL pinyin) carry exactly their main row's score, hence
+exactly its deficit to the word's best reading, so the
+deficit-preserving update below keeps alias and main row
+in sync without treating the alias as its own reading.
 """
 import math
 import shutil
@@ -51,20 +63,32 @@ INTERCEPT = 8560
 CAP = 7000
 
 
-def main():
-    if len(sys.argv) != 3:
-        sys.exit(__doc__)
+def load_freq():
     from importlib.metadata import version
-    import wordfreq
+    try:
+        import wordfreq
+    except ImportError:
+        sys.exit("wordfreq 3.1.1 required: pip install wordfreq==3.1.1")
     if version("wordfreq") != "3.1.1":
         sys.exit(f"wordfreq 3.1.1 required, found {version('wordfreq')}")
-    freq = wordfreq.get_frequency_dict("zh", wordlist="large")
-    src, out = sys.argv[1], sys.argv[2]
-    shutil.copyfile(src, out)
-    db = sqlite3.connect(out)
-    rows = db.execute("SELECT rowid, code, word, score FROM entries").fetchall()
+    return wordfreq.get_frequency_dict("zh", wordlist="large")
+
+
+def rescore_connection(db, freq=None):
+    """Rescore entries in place on an open connection.
+
+    Schema-agnostic beyond (word, score): works on the old
+    three-column base DB and the unified five-column DB.
+    Returns (rows, words_rescored, rows_changed).
+    """
+    if freq is None:
+        freq = load_freq()
+    rows = db.execute("SELECT rowid, word, score FROM entries").fetchall()
+    # Best-reading score per word. Alias rows duplicate their
+    # main row's score, so they never raise the best and keep
+    # the main row's deficit; polyphone readings keep theirs.
     best = {}
-    for _, _, word, score in rows:
+    for _, word, score in rows:
         if score > best.get(word, -1):
             best[word] = score
     new_best = {}
@@ -74,16 +98,26 @@ def main():
         target = SLOPE * math.log10(freq[word]) + INTERCEPT
         new_best[word] = min(CAP, round((1 - ALPHA) * score + ALPHA * target))
     updates = []
-    for rowid, _, word, score in rows:
+    for rowid, word, score in rows:
         if word in new_best:
             new = new_best[word] - (best[word] - score)
             if new != score:
                 updates.append((new, rowid))
     db.executemany("UPDATE entries SET score = ? WHERE rowid = ?", updates)
     db.commit()
+    return len(rows), len(new_best), len(updates)
+
+
+def main():
+    if len(sys.argv) != 3:
+        sys.exit(__doc__)
+    src, out = sys.argv[1], sys.argv[2]
+    shutil.copyfile(src, out)
+    db = sqlite3.connect(out)
+    rows, rescored, changed = rescore_connection(db)
     db.execute("VACUUM")
     db.close()
-    print(f"rows={len(rows)} words_rescored={len(new_best)} rows_changed={len(updates)}")
+    print(f"rows={rows} words_rescored={rescored} rows_changed={changed}")
 
 
 if __name__ == "__main__":

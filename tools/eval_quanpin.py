@@ -76,8 +76,10 @@ BEAM_EDGE_CAP = 5200
 BEAM_SINGLE_PENALTY = 0
 BEAM_ZERO_INITIAL_PENALTY = -1000
 # A multi-syllable exact reading (xi an = 西安) must stay
-# visible next to the single-syllable reading (xian = 先).
-EXACT_MULTI_BONUS = 1200
+# visible next to the single-syllable reading (xian = 先)
+# without burying it: 600 since the wordfreq rescore
+# spread word scores out (1200 put 西安 over 先).
+EXACT_MULTI_BONUS = 600
 
 
 class QuanpinEngine:
