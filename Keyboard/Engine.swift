@@ -120,156 +120,6 @@ private struct DictionaryCatalog: Codable {
     let dictionaries: [CloudDictionary]
 }
 
-/// Bounded memo cache keyed by string. When full it drops the oldest
-/// half of its entries instead of being wiped completely, so a busy
-/// session never falls off a cliff back to all-cold lookups. Purely a
-/// memo: eviction can only cost time, never change a result.
-/// Internal (not private): QuanpinEngine shares this
-/// mechanism under the unified memory budget instead
-/// of bare dictionaries with cliff eviction.
-struct HalfEvictingCache<Key: Hashable, Value> {
-    // Cost is computed once at insert and stored with the
-    // value: eviction used to re-run costOf (a reduce over
-    // every row string) for each evicted entry, on whichever
-    // keystroke happened to cross the bound.
-    private var storage: [Key: (value: Value, cost: Int)] = [:]
-    /// Insertion order. May hold stale or duplicate keys (after
-    /// removals); eviction and compaction tolerate that.
-    private var order: [Key] = []
-    private let limit: Int
-    /// Byte-cost bound on top of the entry bound: row-list
-    /// values vary from empty to hundreds of strings, so a
-    /// count-only limit let the caches fill to tens of MB
-    /// over a long typing session (mem 26 -> 65MB in 550
-    /// keys). Cost is estimated per value at insert.
-    private let byteLimit: Int
-    private let costOf: (Value) -> Int
-    private let keyCost: (Key) -> Int
-    private(set) var totalCost = 0
-
-    init(limit: Int, byteLimit: Int = 1_000_000,
-         keyCost: @escaping (Key) -> Int,
-         costOf: @escaping (Value) -> Int = { _ in 64 }) {
-        self.limit = limit
-        self.byteLimit = byteLimit
-        self.keyCost = keyCost
-        self.costOf = costOf
-    }
-
-    var count: Int { storage.count }
-
-    subscript(key: Key) -> Value? {
-        get { storage[key]?.value }
-        set {
-            guard let newValue else {
-                if let old = storage.removeValue(forKey: key) {
-                    totalCost -= old.cost
-                }
-                return
-            }
-            if let old = storage[key] {
-                totalCost -= old.cost
-            } else {
-                if storage.count >= limit
-                    || totalCost >= byteLimit {
-                    evictOldestHalf()
-                }
-                order.append(key)
-                if order.count > limit * 2 { compactOrder() }
-            }
-            let cost = costOf(newValue) + keyCost(key)
-            storage[key] = (newValue, cost)
-            totalCost += cost
-        }
-    }
-
-    mutating func removeAll() {
-        storage = [:]
-        order = []
-        totalCost = 0
-    }
-
-    /// Key-predicate variant (quanpin learning
-    /// invalidation keys on the cached buffer).
-    mutating func removeAll(whereKey shouldRemove: (Key) -> Bool) {
-        for key in storage.keys.filter(shouldRemove) {
-            if let old = storage.removeValue(forKey: key) {
-                totalCost -= old.cost
-            }
-        }
-    }
-
-    mutating func removeAll(where shouldRemove: (Value) -> Bool) {
-        let doomed = storage.filter {
-            shouldRemove($0.value.value)
-        }.map { $0.key }
-        for key in doomed {
-            if let old = storage.removeValue(forKey: key) {
-                totalCost -= old.cost
-            }
-        }
-    }
-
-    /// Drop the oldest half (keyboard hide / pressure):
-    /// keeps the warm half, returns the rest to the arena
-    /// for malloc_zone_pressure_relief to hand back.
-    mutating func trimHalf() {
-        // Halve what is actually resident, not the limit:
-        // most caches sit below limit/2 in a long session
-        // (seg 360/1500, corr 255/1000 in the 2026-12-15
-        // mem 55.3 log), so evicting down to limit/2 was
-        // a no-op and the sweep returned nothing.
-        evictOldestHalf(target: storage.count / 2,
-                        byteTarget: totalCost / 2)
-        // Rebuild storage/order at the trimmed size:
-        // dictionary buckets and the order array keep
-        // their peak capacity after eviction, so a cache
-        // that once filled stayed allocated at peak for
-        // the process lifetime (long-session arena
-        // retention). Hide/pressure is not the hot path.
-        storage = Dictionary(
-            uniqueKeysWithValues: storage.map { ($0.key, $0.value) })
-        order = Array(order)
-    }
-
-    private mutating func evictOldestHalf(
-        target: Int? = nil, byteTarget: Int? = nil
-    ) {
-        let target = target ?? limit / 2
-        let byteTarget = byteTarget ?? byteLimit / 2
-        var consumed = 0
-        while (storage.count > target || totalCost > byteTarget),
-              consumed < order.count {
-            let key = order[consumed]
-            if let old = storage.removeValue(forKey: key) {
-                totalCost -= old.cost
-            }
-            consumed += 1
-        }
-        if consumed > 0 {
-            order = Array(order.dropFirst(consumed))
-        }
-    }
-
-    private mutating func compactOrder() {
-        var seen = Set<Key>()
-        var kept: [Key] = []
-        for key in order.reversed()
-        where storage[key] != nil && seen.insert(key).inserted {
-            kept.append(key)
-        }
-        order = kept.reversed()
-    }
-}
-
-extension HalfEvictingCache where Key == String {
-    init(limit: Int, byteLimit: Int = 1_000_000,
-         costOf: @escaping (Value) -> Int = { _ in 64 }) {
-        self.init(limit: limit, byteLimit: byteLimit,
-                  keyCost: { $0.utf8.count }, costOf: costOf)
-    }
-}
-
 /// A memoized candidate list plus everything its computation read from
 /// the user's learning state, so learning a word only drops the entries
 /// that could actually have changed (hash values; a collision can only
@@ -291,7 +141,10 @@ private struct CachedCandidates {
 final class Engine {
     static let shared = Engine()
 
-    private var db: OpaquePointer?
+    /// The active dictionary connection is the shared
+    /// DictionaryDB (one handle/mmap/page cache for
+    /// both modes); this engine owns only derived
+    /// state (overlay, wordFreq, caches, learning).
     /// Addon overlay index: hashes of overlay rows plus the
     /// shadow base frequency for rows that displaced a base
     /// row (missing = new addon word, neutral floor below).
@@ -484,9 +337,6 @@ final class Engine {
     /// recovery 88/129, clean top5 215 -> 210,
     /// corrected-in-top5 218/234.
     private static let correctionReserveGap = 2600
-    /// Daily band ceiling. Prefix fetches this band as a second
-    /// page so addon stored scores (8100–9200) cannot fill LIMIT.
-    private static let dailyScoreCeiling = 7000
     /// Learning tables with unsaved changes. persist writes
     /// only dirty tables: rewriting every table on every
     /// debounced persist re-encoded the whole learning
@@ -609,7 +459,7 @@ final class Engine {
     /// Caller must hold accessLock (init excepted).
     private func publishDictionarySnapshot() {
         snapshotLock.lock()
-        snapshotHasDictionary = db != nil
+        snapshotHasDictionary = DictionaryDB.shared.isOpen
         snapshotGeneration = dictionaryGenerationValue
         snapshotLock.unlock()
     }
@@ -757,27 +607,27 @@ final class Engine {
             "user_context_count_times.json")
         dictsURL = SharedContainer.dictsDirectory()
         loadedDictionaryState = Self.dictionaryStateSnapshot()
-        userCounts = LearningStore.load(
+        userCounts = LearningStore.loadGuarded(
             [String: Int].self, url: userCountsURL) ?? [:]
-        codeCounts = LearningStore.load(
+        codeCounts = LearningStore.loadGuarded(
             [String: [String: Int]].self,
             url: codeCountsURL) ?? [:]
-        codeCountTimes = LearningStore.load(
+        codeCountTimes = LearningStore.loadGuarded(
             [String: [String: Double]].self,
             url: codeCountTimesURL) ?? [:]
-        userPhrases = LearningStore.load(
+        userPhrases = LearningStore.loadGuarded(
             [String: [String: Int]].self,
             url: userPhrasesURL) ?? [:]
-        userPhraseTimes = LearningStore.load(
+        userPhraseTimes = LearningStore.loadGuarded(
             [String: [String: Double]].self,
             url: userPhraseTimesURL) ?? [:]
         // Context learning: installs from before this
         // table simply have no files, which decode as
         // empty; the first context pick creates them.
-        contextCounts = LearningStore.load(
+        contextCounts = LearningStore.loadGuarded(
             [String: [String: [String: Int]]].self,
             url: contextCountsURL) ?? [:]
-        contextCountTimes = LearningStore.load(
+        contextCountTimes = LearningStore.loadGuarded(
             [String: [String: [String: Double]]].self,
             url: contextCountTimesURL) ?? [:]
         // Cached in memory: userBoost runs per candidate row per
@@ -816,16 +666,7 @@ final class Engine {
                 // Every overlay-dependent cache: candidates may
                 // already have computed (and memoized) against
                 // the pre-overlay dictionary in the first moments.
-                candidateCache.removeAll()
-                segmentRowsCache.removeAll()
-                bestSentenceCache.removeAll()
-                lastBeam = nil
-                correctedRowsCache.removeAll()
-                shortPrefixCache.removeAll()
-                fuzzyCache.removeAll()
-                fuzzyVariantCache.removeAll()
-                pairFreqCache.removeAll()
-                assocCache.removeAll()
+                cacheRegistry.clearAll()
                 dictionaryGenerationValue &+= 1
         publishDictionarySnapshot()
                 buildWordFreqIndex(
@@ -1162,45 +1003,19 @@ final class Engine {
     @discardableResult
     private func openDictionaryUnlocked(id: String,
                                         reloadOverlay: Bool = true) -> Bool {
-        for stmt in stmtCache.values { sqlite3_finalize(stmt) }
-        stmtCache.removeAll()
-        candidateCache.removeAll()
-        segmentRowsCache.removeAll()
-        bestSentenceCache.removeAll()
-                lastBeam = nil
-        correctedRowsCache.removeAll()
-        fuzzyCache.removeAll()
-        fuzzyVariantCache.removeAll()
-        pairFreqCache.removeAll()
-        shortPrefixCache.removeAll()
-        assocCache.removeAll()
-        segmentRowsCache.removeAll()
-        bestSentenceCache.removeAll()
-                lastBeam = nil
-        correctedRowsCache.removeAll()
-        if let db { sqlite3_close(db) }
-        db = nil
+        // One shared connection (DictionaryDB): closing
+        // and reopening it here is immediately visible
+        // to quanpin too, whose derived caches drop via
+        // its generation check on next use/appear. All
+        // derived caches go through the registry --
+        // the old hand list cleared four of them twice.
+        cacheRegistry.clearAll()
         let path = dictionaryURL(id: id).path
         Self.ensureWordIndex(atPath: path)
-        var handle: OpaquePointer?
-        guard FileManager.default.fileExists(atPath: path),
-              sqlite3_open_v2(path, &handle, SQLITE_OPEN_READONLY, nil) == SQLITE_OK
-        else {
-            if let handle { sqlite3_close(handle) }
+        guard DictionaryDB.shared.open(path: path) else {
             publishDictionarySnapshot()
             return false
         }
-        db = handle
-        // Root-cause memory shape: the dictionary file is
-        // memory-mapped (OS page cache, clean pages are
-        // purgeable and not heap footprint) and SQLite's own
-        // heap page cache is cut to 512 KiB. The old shape
-        // paid three times for the same rows: SQLite page
-        // cache + heap memo caches of row lists + arena.
-        // Covering indexes (idx_code_word / idx_word) make
-        // exact/word lookups index-only, ~0.02ms locally.
-        sqlite3_exec(handle, "PRAGMA mmap_size = 67108864", nil, nil, nil)
-        sqlite3_exec(handle, "PRAGMA cache_size = -512", nil, nil, nil)
         Settings.defaults.set(id, forKey: "active_dict_id")
         if reloadOverlay { reloadAddonKeys() }
         dictionaryGenerationValue &+= 1
@@ -1380,7 +1195,7 @@ final class Engine {
                 if let base = shadow[key], base.count >= 3,
                    let score = Int(base[2]),
                    row[0].count <= 2
-                       || score <= Self.dailyScoreCeiling {
+                       || score <= EngineConstants.dailyScoreCeiling {
                     frequency[hash] = score
                 }
             }
@@ -1437,11 +1252,11 @@ final class Engine {
         let hash = rowHash(code, word)
         guard overlay.contains(hash) else {
             return code.count > 2
-                && stored > Self.dailyScoreCeiling
+                && stored > EngineConstants.dailyScoreCeiling
         }
         if let shadow = overlay.frequency(hash),
            code.count <= 2
-               || shadow <= Self.dailyScoreCeiling {
+               || shadow <= EngineConstants.dailyScoreCeiling {
             return false
         }
         return true
@@ -1460,7 +1275,7 @@ final class Engine {
             // dictionary has exactly two such rows, both
             // 5-syllable proper names, and single characters
             // (code.count == 2, 的 7886) are exempt.
-            if code.count > 2, stored > Self.dailyScoreCeiling {
+            if code.count > 2, stored > EngineConstants.dailyScoreCeiling {
                 return Self.neutralFrequency
             }
             return stored
@@ -1474,7 +1289,7 @@ final class Engine {
         // A multi-syllable shadow above the daily ceiling
         // is not frequency evidence; fall to neutral.
         if let shadow = overlay.frequency(hash),
-           code.count <= 2 || shadow <= Self.dailyScoreCeiling {
+           code.count <= 2 || shadow <= EngineConstants.dailyScoreCeiling {
             return shadow
         }
         return Self.neutralFrequency
@@ -2529,19 +2344,11 @@ final class Engine {
             }
             let destination = dictionaryURL(id: id)
             let backupURL = dictsURL.appendingPathComponent("\(id).backup.db")
-            for stmt in stmtCache.values { sqlite3_finalize(stmt) }
-            stmtCache.removeAll()
-            candidateCache.removeAll()
-            segmentRowsCache.removeAll()
-            bestSentenceCache.removeAll()
-                lastBeam = nil
-            correctedRowsCache.removeAll()
-                fuzzyCache.removeAll()
-            fuzzyVariantCache.removeAll()
-                shortPrefixCache.removeAll()
-            assocCache.removeAll()
-            if let db { sqlite3_close(db) }
-            db = nil
+            // Registry clear-all: the old hand list here
+            //漏清 pairFreqCache, so collocation scores
+            // from the old dictionary survived a swap.
+            cacheRegistry.clearAll()
+            DictionaryDB.shared.close()
             do {
                 try FileManager.default.createDirectory(
                     at: dictsURL, withIntermediateDirectories: true)
@@ -2591,12 +2398,7 @@ final class Engine {
                 // rewrite), so score lanes apply immediately
                 // after import without a restart.
                 reloadAddonKeys()
-                shortPrefixCache.removeAll()
-                candidateCache.removeAll()
-                segmentRowsCache.removeAll()
-                bestSentenceCache.removeAll()
-                lastBeam = nil
-                correctedRowsCache.removeAll()
+                cacheRegistry.clearAll()
                 dictionaryGenerationValue &+= 1
         publishDictionarySnapshot()
                 buildWordFreqIndex(
@@ -2626,6 +2428,122 @@ final class Engine {
         }
     }
 
+
+    // MARK: - Cache registry
+
+    /// Every memo/scratch this engine holds, registered
+    /// once. Clear/trim/stats walk the registry; no
+    /// call site keeps its own list any more (the hand
+    /// lists漏清 pairFreq on dictionary swap and
+    /// cleared four caches twice on open). A new cache
+    /// adds one registration line here and is then
+    /// reclaimed and logged everywhere automatically.
+    /// Called only under accessLock, like the caches.
+    private lazy var cacheRegistry: CacheRegistry = {
+        let registry = CacheRegistry()
+        registry.register("seg",
+            clear: { [weak self] in
+                self?.segmentRowsCache.removeAll() },
+            trim: { [weak self] in
+                self?.segmentRowsCache.trimHalf() },
+            stats: { [weak self] in
+                (self?.segmentRowsCache.count ?? 0,
+                 self?.segmentRowsCache.totalCost ?? 0) })
+        registry.register("corr",
+            clear: { [weak self] in
+                self?.correctedRowsCache.removeAll() },
+            trim: { [weak self] in
+                self?.correctedRowsCache.trimHalf() },
+            stats: { [weak self] in
+                (self?.correctedRowsCache.count ?? 0,
+                 self?.correctedRowsCache.totalCost ?? 0) })
+        registry.register("cand",
+            clear: { [weak self] in
+                self?.candidateCache.removeAll() },
+            trim: { [weak self] in
+                self?.candidateCache.trimHalf() },
+            stats: { [weak self] in
+                (self?.candidateCache.count ?? 0,
+                 self?.candidateCache.totalCost ?? 0) })
+        registry.register("fuzzy",
+            clear: { [weak self] in
+                self?.fuzzyCache.removeAll() },
+            trim: { [weak self] in
+                self?.fuzzyCache.trimHalf() },
+            stats: { [weak self] in
+                (self?.fuzzyCache.count ?? 0,
+                 self?.fuzzyCache.totalCost ?? 0) })
+        registry.register("fuzzyV",
+            clear: { [weak self] in
+                self?.fuzzyVariantCache.removeAll() },
+            trim: { [weak self] in
+                self?.fuzzyVariantCache.trimHalf() },
+            stats: { [weak self] in
+                (self?.fuzzyVariantCache.count ?? 0,
+                 self?.fuzzyVariantCache.totalCost ?? 0) })
+        registry.register("shortPrefix",
+            clear: { [weak self] in
+                self?.shortPrefixCache.removeAll() },
+            trim: { [weak self] in
+                self?.shortPrefixCache.trimHalf() },
+            stats: { [weak self] in
+                (self?.shortPrefixCache.count ?? 0,
+                 self?.shortPrefixCache.totalCost ?? 0) })
+        registry.register("pair",
+            clear: { [weak self] in
+                self?.pairFreqCache.removeAll() },
+            trim: { [weak self] in
+                self?.pairFreqCache.trimHalf() },
+            stats: { [weak self] in
+                (self?.pairFreqCache.count ?? 0,
+                 self?.pairFreqCache.totalCost ?? 0) })
+        registry.register("assoc",
+            clear: { [weak self] in
+                self?.assocCache.removeAll() },
+            trim: { [weak self] in
+                self?.assocCache.trimHalf() },
+            stats: { [weak self] in
+                (self?.assocCache.count ?? 0,
+                 self?.assocCache.totalCost ?? 0) })
+        registry.register("bestSent",
+            clear: { [weak self] in
+                self?.bestSentenceCache.removeAll() },
+            trim: { [weak self] in
+                self?.bestSentenceCache.trimHalf() },
+            stats: { [weak self] in
+                (self?.bestSentenceCache.count ?? 0,
+                 self?.bestSentenceCache.totalCost ?? 0) })
+        // Beam scratch: trim drops it whole (it is
+        // per-sentence reuse, not a warm cache).
+        registry.register("lastBeam",
+            clear: { [weak self] in self?.lastBeam = nil },
+            trim: { [weak self] in self?.lastBeam = nil },
+            stats: { [weak self] in
+                (self?.lastBeam?.arena.count ?? 0,
+                 (self?.lastBeam?.arena.count ?? 0) * 48) })
+        registry.register("pairMemoScratch",
+            clear: { [weak self] in
+                self?.pairMemoScratch.removeAll() },
+            trim: { [weak self] in
+                self?.pairMemoScratch.removeAll() },
+            stats: { [weak self] in
+                (self?.pairMemoScratch.count ?? 0,
+                 (self?.pairMemoScratch.count ?? 0) * 64) })
+        return registry
+    }()
+
+    /// Caches whose contents carry personal learning
+    /// boost: a pick/prune invalidates exactly these,
+    /// dictionary-derived caches (fuzzy, prefix, pair)
+    /// stay warm.
+    private static let learningCacheNames: Set<String> = [
+        "cand", "seg", "bestSent", "corr", "lastBeam",
+    ]
+    private static let learningAssocCacheNames: Set<String> = [
+        "cand", "seg", "bestSent", "corr", "lastBeam",
+        "assoc",
+    ]
+
     // MARK: - Dictionary queries
 
     /// Drop memoization caches (memory warning). They rebuild lazily.
@@ -2634,23 +2552,59 @@ final class Engine {
     func clearCaches() {
         accessLock.lock()
         defer { accessLock.unlock() }
-        candidateCache.removeAll()
-        segmentRowsCache.removeAll()
-        bestSentenceCache.removeAll()
-                lastBeam = nil
-        correctedRowsCache.removeAll()
-        fuzzyCache.removeAll()
-        fuzzyVariantCache.removeAll()
-        pairFreqCache.removeAll()
-        shortPrefixCache.removeAll()
-        assocCache.removeAll()
-        pairMemoScratch.removeAll()
+        cacheRegistry.clearAll()
         // The mapped word-frequency index stays mapped:
         // clean file-backed pages are purgeable and do not
         // count as heap footprint, so dropping the mapping
         // saved almost nothing and left collocation checks
         // on the SQL fallback until the next dictionary
         // open. Same reasoning as the overlay mapping.
+    }
+
+    /// Quanpin-mode residence release, symmetric with
+    /// QuanpinEngine.releaseIfResident: caches only
+    /// shuangpin lanes read (segment/candidate/fuzzy/
+    /// prefix/beam scratch) drop when the keyboard
+    /// appears in quanpin mode, instead of sitting
+    /// resident through the whole quanpin session.
+    /// Shared state stays: pair/assoc (association bar
+    /// and frequency lane serve both modes), overlay
+    /// and wordFreq mappings (quanpin frequency lane
+    /// reads them), learning tables (bigram/context
+    /// association), and the shared DictionaryDB
+    /// connection itself. Rebuilt lazily on switch
+    /// back; no function is removed.
+    func releaseShuangpinOnlyCaches() {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        cacheRegistry.clear([
+            "seg", "corr", "cand", "fuzzy", "fuzzyV",
+            "shortPrefix", "bestSent", "lastBeam",
+            "pairMemoScratch",
+        ])
+        pairMemoScratch = [:]
+    }
+
+    /// The shared dictionary file changed under this
+    /// engine (quanpin detected a new file on appear
+    /// and reopened DictionaryDB): drop every derived
+    /// cache and reload the overlay, the same
+    /// invalidation openDictionaryUnlocked performs,
+    /// so neither mode serves the old dictionary.
+    func noteDictionaryReopenedExternally() {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        cacheRegistry.clearAll()
+        reloadAddonKeys()
+        dictionaryGenerationValue &+= 1
+        publishDictionarySnapshot()
+        if let active = activeDictionaryID {
+            buildWordFreqIndex(
+                path: dictionaryURL(id: active).path,
+                generation: dictionaryGenerationValue)
+        }
+        loadedDictionaryState =
+            Self.dictionaryStateSnapshot()
     }
 
     /// Keyboard hide: drop the oldest half of every memo
@@ -2663,17 +2617,7 @@ final class Engine {
     func trimCaches() {
         accessLock.lock()
         defer { accessLock.unlock() }
-        candidateCache.trimHalf()
-        segmentRowsCache.trimHalf()
-        correctedRowsCache.trimHalf()
-        fuzzyCache.trimHalf()
-        fuzzyVariantCache.trimHalf()
-        pairFreqCache.trimHalf()
-        assocCache.trimHalf()
-        shortPrefixCache.trimHalf()
-        pairMemoScratch.removeAll()
-        bestSentenceCache.trimHalf()
-        lastBeam = nil
+        cacheRegistry.trimAll()
     }
 
     /// Drop per-sentence beam scratch (lastBeam dp+arena,
@@ -2690,7 +2634,7 @@ final class Engine {
     func releaseTransientScratch() {
         accessLock.lock()
         defer { accessLock.unlock() }
-        lastBeam = nil
+        cacheRegistry.clear(["lastBeam", "pairMemoScratch"])
         pairMemoScratch = [:]
     }
 
@@ -2700,14 +2644,7 @@ final class Engine {
     func cacheStats() -> String {
         accessLock.lock()
         defer { accessLock.unlock() }
-        func kb(_ cost: Int) -> Int { cost / 1024 }
-        return "caches: seg \(segmentRowsCache.count)/\(kb(segmentRowsCache.totalCost))KB"
-            + " corr \(correctedRowsCache.count)/\(kb(correctedRowsCache.totalCost))KB"
-            + " cand \(candidateCache.count)/\(kb(candidateCache.totalCost))KB"
-            + " fuzzyV \(fuzzyVariantCache.count)/\(kb(fuzzyVariantCache.totalCost))KB"
-            + " pair \(pairFreqCache.count)/\(kb(pairFreqCache.totalCost))KB"
-            + " assoc \(assocCache.count)/\(kb(assocCache.totalCost))KB"
-            + " shortPrefix \(shortPrefixCache.count)/\(kb(shortPrefixCache.totalCost))KB"
+        return "caches: " + cacheRegistry.statsLine()
             + " wordFreq \(wordFreqCount)"
             + " overlay \(overlay.count)/\(overlay.frequencyCount)"
             + "/\(overlay.mappedBytes / 1024)KBmap"
@@ -2716,8 +2653,6 @@ final class Engine {
             + " learn \(userCounts.count)+\(codeCounts.count)"
             + "+\(userPhrases.count)"
             + " ctx \(contextCounts.values.reduce(0) { $0 + $1.values.reduce(0) { $0 + $1.count } })"
-            + " fuzzy \(fuzzyCache.count)/\(kb(fuzzyCache.totalCost))KB"
-            + " bestSent \(bestSentenceCache.count)"
             + " learnLeaf \(codeCounts.values.reduce(0) { $0 + $1.count })"
             + "+\(userPhrases.values.reduce(0) { $0 + $1.count })"
             + " lastLearned \(lastLearned.count)"
@@ -2725,10 +2660,10 @@ final class Engine {
             + "/arena\(lastBeam?.arena.count ?? 0)"
     }
 
-    private var stmtCache: [String: OpaquePointer] = [:]
     // No heap memo of raw dictionary rows: exact/word lookups
-    // are covering-index-only against the mmap'd DB (~0.02ms
-    // locally, prepared statements reused via stmtCache), so
+    // are covering-index-only against the mmap'd shared DB
+    // (~0.02ms locally, prepared statements reused in
+    // DictionaryDB), so
     // caching [(String, Int)] copies only duplicated SQLite's
     // page cache on the heap -- the 26->68MB typing growth.
     // Remaining caches hold derived/boosted results only
@@ -2790,40 +2725,28 @@ final class Engine {
     /// cleared at the start of every beam.
     private var pairMemoScratch: [String: [String: Int]] = [:]
 
-    private func query(sql: String, bind: String, limit: Int) -> [(String, Int)] {
-        let perfT0 = CFAbsoluteTimeGetCurrent()
-        defer {
-            PerfLog.queryCount += 1
-            PerfLog.queryMs += (CFAbsoluteTimeGetCurrent() - perfT0) * 1000
+    /// Two-column dictionary rows through the shared
+    /// connection and the one SQL template; lanes pass
+    /// columns/condition only.
+    private func query(columns: String, condition: String,
+                       bind: String, limit: Int,
+                       ordered: Bool = true) -> [(String, Int)] {
+        DictionaryDB.shared.query(
+            sql: DictionaryDB.entriesSQL(
+                columns: columns, condition: condition,
+                ordered: ordered),
+            binds: [.text(bind), .int(limit)]) { stmt in
+            guard let cText = sqlite3_column_text(stmt, 0)
+            else { return nil }
+            return (String(cString: cText),
+                    Int(sqlite3_column_int(stmt, 1)))
         }
-        guard let db else { return [] }
-        let stmt: OpaquePointer?
-        if let cached = stmtCache[sql] {
-            stmt = cached
-            sqlite3_reset(stmt)
-            sqlite3_clear_bindings(stmt)
-        } else {
-            var prepared: OpaquePointer?
-            guard sqlite3_prepare_v2(db, sql, -1, &prepared, nil) == SQLITE_OK
-            else { return [] }
-            stmt = prepared
-            stmtCache[sql] = prepared
-        }
-        sqlite3_bind_text(stmt, 1, bind, -1, unsafeBitCast(-1, to: sqlite3_destructor_type.self))
-        sqlite3_bind_int(stmt, 2, Int32(limit))
-        var rows: [(String, Int)] = []
-        while sqlite3_step(stmt) == SQLITE_ROW {
-            if let cText = sqlite3_column_text(stmt, 0) {
-                rows.append((String(cString: cText), Int(sqlite3_column_int(stmt, 1))))
-            }
-        }
-        return rows
     }
 
     private func exact(_ code: String, limit: Int) -> [(String, Int)] {
-        let rows = query(
-            sql: "SELECT word, score FROM entries WHERE code = ? ORDER BY score DESC LIMIT ?",
-            bind: code, limit: limit)
+        let rows = query(columns: "word, score",
+                         condition: "code = ?",
+                         bind: code, limit: limit)
         // Fetch-window guard, same shape as prefix's two
         // pages: ORDER BY stored score lets addon rows
         // (8100-9200) fill the whole LIMIT and push daily
@@ -2837,15 +2760,21 @@ final class Engine {
         // addon-band scores in it; callers re-rank by
         // frequency and cut to their own keep count.
         guard rows.count == limit,
-              rows.contains(where: { $0.1 > Self.dailyScoreCeiling })
+              rows.contains(where: { $0.1 > EngineConstants.dailyScoreCeiling })
         else { return rows }
         let daily = query(
-            sql: "SELECT word, score FROM entries WHERE code = ? "
-                + "AND score <= \(Self.dailyScoreCeiling) "
-                + "ORDER BY score DESC LIMIT ?",
+            columns: "word, score",
+            condition: "code = ? AND score <= "
+                + "\(EngineConstants.dailyScoreCeiling)",
             bind: code, limit: limit)
-        var seen = Set(rows.map { $0.0 })
-        return rows + daily.filter { seen.insert($0.0).inserted }
+        // First-wins merge (shared MergeTable): rows
+        // already fetched keep their place, daily-page
+        // duplicates drop.
+        var merged = MergeTable<String, (String, Int)>(
+            policy: .firstWins)
+        for row in rows { merged.offer(row.0, row) }
+        for row in daily { merged.offer(row.0, row) }
+        return merged.orderedValues
     }
 
     /// Prefix scans for 1-2 letter codes are the one raw-row
@@ -2881,7 +2810,7 @@ final class Engine {
             for initial in "abcdefghijklmnopqrstuvwxyz" {
                 accessLock.lock()
                 guard dictionaryGenerationValue == generation,
-                      db != nil else {
+                      DictionaryDB.shared.isOpen else {
                     accessLock.unlock()
                     return
                 }
@@ -2929,7 +2858,7 @@ final class Engine {
     private func prefixUncached(_ code: String, limit: Int,
                                 singleCharacterOnly: Bool = false) -> [(String, Int)] {
         // Range scan on the code index: [code, code + "{") covers all completions.
-        guard let db else { return [] }
+        guard DictionaryDB.shared.isOpen else { return [] }
         // One-letter single-character completion (the odd-
         // length tail's predictive lane and the lone-initial
         // lane): the range form below scans every code
@@ -2944,24 +2873,20 @@ final class Engine {
         // a code contributing more than `limit` rows to a
         // top-`limit` merge is impossible by construction.
         if singleCharacterOnly, code.count == 1 {
-            var merged: [String: Int] = [:]
+            var merged = MergeTable<String, (String, Int)>(
+                policy: .maxWins) { $0.1 > $1.1 }
             for second in "abcdefghijklmnopqrstuvwxyz" {
                 let full = code + String(second)
                 for (word, score) in query(
-                    sql: "SELECT word, score FROM entries "
-                        + "WHERE code = ? AND length(word) = 1 "
-                        + "ORDER BY score DESC LIMIT ?",
+                    columns: "word, score",
+                    condition: "code = ? AND length(word) = 1",
                     bind: full, limit: limit) {
                     let layered = frequencyScore(
                         full, word, score)
-                    if merged[word] == nil
-                        || layered > merged[word]! {
-                        merged[word] = layered
-                    }
+                    merged.offer(word, (word, layered))
                 }
             }
-            return merged
-                .map { ($0.key, $0.value) }
+            return merged.values
                 .sorted { $0.1 > $1.1 }
                 .prefix(limit)
                 .map { $0 }
@@ -2973,74 +2898,47 @@ final class Engine {
         // a second lookup. Two fetches: the raw top (addon packs
         // score 8100–9200 and would fill a single LIMIT) and the
         // daily band (score <= 7000), merged after capping.
-        let sql = singleCharacterOnly ? """
-            SELECT code, word, score FROM entries
-            WHERE code >= ? AND code < ? AND code != ?
-              AND length(code) = 2 AND length(word) = 1
-            ORDER BY score DESC LIMIT ?
-            """ : """
-            SELECT code, word, score FROM entries
-            WHERE code >= ? AND code < ? AND code != ?
-            ORDER BY score DESC LIMIT ?
-            """
-        let dailySQL = singleCharacterOnly ? """
-            SELECT code, word, score FROM entries
-            WHERE code >= ? AND code < ? AND code != ?
-              AND length(code) = 2 AND length(word) = 1
-              AND score <= \(Self.dailyScoreCeiling)
-            ORDER BY score DESC LIMIT ?
-            """ : """
-            SELECT code, word, score FROM entries
-            WHERE code >= ? AND code < ? AND code != ?
-              AND score <= \(Self.dailyScoreCeiling)
-            ORDER BY score DESC LIMIT ?
-            """
-        // Cached statement: prefix runs every keystroke, re-preparing
-        // the SQL each time was wasted main-thread work.
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        func fetch(_ sql: String) -> [(String, String, Int)] {
-            let stmt: OpaquePointer?
-            if let cached = stmtCache[sql] {
-                stmt = cached
-                sqlite3_reset(stmt)
-                sqlite3_clear_bindings(stmt)
-            } else {
-                var prepared: OpaquePointer?
-                guard sqlite3_prepare_v2(db, sql, -1, &prepared, nil) == SQLITE_OK
-                else { return [] }
-                stmt = prepared
-                stmtCache[sql] = prepared
-            }
-            sqlite3_bind_text(stmt, 1, code, -1, transient)
-            sqlite3_bind_text(stmt, 2, code + "{", -1, transient)
-            sqlite3_bind_text(stmt, 3, code, -1, transient)
-            sqlite3_bind_int(stmt, 4, Int32(limit))
-            var rows: [(String, String, Int)] = []
-            while sqlite3_step(stmt) == SQLITE_ROW {
-                if let codeText = sqlite3_column_text(stmt, 0),
-                   let wordText = sqlite3_column_text(stmt, 1) {
-                    rows.append((
-                        String(cString: codeText),
+        let condition = singleCharacterOnly
+            ? "code >= ? AND code < ? AND code != ?"
+                + " AND length(code) = 2"
+                + " AND length(word) = 1"
+            : "code >= ? AND code < ? AND code != ?"
+        func fetch(dailyOnly: Bool)
+            -> [(String, String, Int)] {
+            DictionaryDB.shared.query(
+                sql: DictionaryDB.entriesSQL(
+                    columns: "code, word, score",
+                    condition: condition
+                        + (dailyOnly
+                            ? " AND score <= "
+                                + "\(EngineConstants.dailyScoreCeiling)"
+                            : "")),
+                binds: [.text(code), .text(code + "{"),
+                        .text(code), .int(limit)]) { stmt in
+                guard let codeText =
+                        sqlite3_column_text(stmt, 0),
+                      let wordText =
+                        sqlite3_column_text(stmt, 1)
+                else { return nil }
+                return (String(cString: codeText),
                         String(cString: wordText),
-                        Int(sqlite3_column_int(stmt, 2))))
-                }
+                        Int(sqlite3_column_int(stmt, 2)))
             }
-            return rows
         }
-        var merged: [String: Int] = [:]
+        var merged = MergeTable<String, (String, Int)>(
+            policy: .maxWins) { $0.1 > $1.1 }
         let sources = overlay.isEmpty
-            ? [fetch(sql)]
-            : [fetch(sql), fetch(dailySQL)]
+            ? [fetch(dailyOnly: false)]
+            : [fetch(dailyOnly: false),
+               fetch(dailyOnly: true)]
         for rows in sources {
             for (rowCode, word, score) in rows {
-                let layered = frequencyScore(rowCode, word, score)
-                if merged[word] == nil || layered > merged[word]! {
-                    merged[word] = layered
-                }
+                let layered = frequencyScore(
+                    rowCode, word, score)
+                merged.offer(word, (word, layered))
             }
         }
-        return merged
-            .map { ($0.key, $0.value) }
+        return merged.values
             .sorted { $0.1 > $1.1 }
             .prefix(limit)
             .map { $0 }
@@ -3249,7 +3147,9 @@ final class Engine {
         trackCodes.insert(code.hashValue)
         let learned = rankedPhrases(for: code).prefix(2)
         guard !learned.isEmpty else { return rows }
-        var merged = rows
+        var merged = MergeTable<String, (String, Int)>(
+            policy: .maxWins) { $0.1 > $1.1 }
+        for row in rows { merged.offer(row.0, row) }
         for phrase in learned {
             // Weak phrase (one pick): resurface target only,
             // codeBoost subtracted so it is counted once.
@@ -3278,13 +3178,9 @@ final class Engine {
             let score = strong
                 ? target
                 : target - codeBoost(code, phrase.text)
-            if let index = merged.firstIndex(where: { $0.0 == phrase.text }) {
-                merged[index].1 = max(merged[index].1, score)
-            } else {
-                merged.append((phrase.text, score))
-            }
+            merged.offer(phrase.text, (phrase.text, score))
         }
-        return merged
+        return merged.orderedValues
     }
 
     /// One-time migration of legacy word-only counts into
@@ -3294,14 +3190,14 @@ final class Engine {
     /// userCounts stays empty and only codeCounts learns.
     private var legacyCountsMigrated = false
     private func migrateLegacyCountsIfNeeded() {
-        guard !legacyCountsMigrated, db != nil else { return }
+        guard !legacyCountsMigrated,
+              DictionaryDB.shared.isOpen else { return }
         legacyCountsMigrated = true
         guard !userCounts.isEmpty else { return }
         for (word, count) in userCounts {
-            let rows = query(
-                sql: "SELECT code, score FROM entries "
-                    + "WHERE word = ? ORDER BY score DESC LIMIT ?",
-                bind: word, limit: 1)
+            let rows = query(columns: "code, score",
+                             condition: "word = ?",
+                             bind: word, limit: 1)
             guard let code = rows.first?.0, code.count >= 2
             else { continue }
             let existing = codeCounts[code]?[word] ?? 0
@@ -3309,11 +3205,7 @@ final class Engine {
                 max(existing, min(count, 8))
         }
         userCounts = [:]
-        candidateCache.removeAll()
-        segmentRowsCache.removeAll()
-        bestSentenceCache.removeAll()
-                lastBeam = nil
-        correctedRowsCache.removeAll()
+        cacheRegistry.clear(Self.learningCacheNames)
         schedulePersist()
     }
 
@@ -3341,13 +3233,13 @@ final class Engine {
             let text: String
             let consumed: Int
         }
-        var seen = Set<RowKey>()
+        // First-wins: lane order is the priority rule.
+        var seen = MergeTable<RowKey, Bool>(policy: .firstWins)
         seen.reserveCapacity(fullSet ? 192 : 64)
         func add(_ text: String, _ consumed: Int, _ score: Int,
                  source: Candidate.Source = .exact) {
             let key = RowKey(text: text, consumed: consumed)
-            guard !seen.contains(key) else { return }
-            seen.insert(key)
+            guard seen.offer(key, true) else { return }
             result.append(Candidate(text: text, consumed: consumed,
                                     score: score, source: source))
         }
@@ -3959,26 +3851,6 @@ final class Engine {
         "project", "system", "design", "market", "health",
     ]
 
-    /// QWERTY neighbours of each letter key, for typo correction.
-    private static let neighbours: [Character: [Character]] = {
-        let rows: [(String, Double)] = [("qwertyuiop", 0), ("asdfghjkl", 0.5), ("zxcvbnm", 1.0)]
-        var positions: [Character: (Double, Double)] = [:]
-        for (rowIndex, row) in rows.enumerated() {
-            for (column, letter) in row.0.enumerated() {
-                positions[letter] = (Double(column) + row.1, Double(rowIndex))
-            }
-        }
-        var map: [Character: [Character]] = [:]
-        for (letter, pos) in positions {
-            map[letter] = positions.compactMap { other, otherPos in
-                guard other != letter else { return nil }
-                let dx = abs(pos.0 - otherPos.0)
-                let dy = abs(pos.1 - otherPos.1)
-                return (dy == 0 && dx <= 1.01) || (dy == 1 && dx <= 0.76) ? other : nil
-            }
-        }
-        return map
-    }()
 
     /// Whole-buffer candidates from replacing one letter with a neighbouring
     /// key (one typo), score penalised so exact matches normally win.
@@ -4035,7 +3907,7 @@ final class Engine {
             ? chars.indices
             : substitutionStart..<chars.count
         for index in substitutionRange {
-            for neighbour in Self.neighbours[chars[index]] ?? [] {
+            for neighbour in QwertyNeighbours.table[chars[index]] ?? "" {
                 var variant = chars
                 variant[index] = neighbour
                 variants.insert(String(variant))
@@ -4058,7 +3930,8 @@ final class Engine {
             }
         }
         variants.remove(buffer)
-        var best: [String: Int] = [:]
+        var best = MergeTable<String, (String, Int)>(
+            policy: .maxWins) { $0.1 > $1.1 }
         // Dictionary codes are two letters per syllable, so
         // every code in the table has even length (audited
         // on the standard dictionary: lengths 2/4/6/8/10/
@@ -4074,12 +3947,10 @@ final class Engine {
                 // correction lane (nihj -> 你好 still surfaces:
                 // frequency 5522 - 2600 beats other variants).
                 let score = frequencyScore(variant, row.0, row.1) - 2600
-                if best[row.0] == nil || score > best[row.0]! {
-                    best[row.0] = score
-                }
+                best.offer(row.0, (row.0, score))
             }
         }
-        return best.map { ($0.key, $0.value) }.sorted { $0.1 > $1.1 }.prefix(20).map { $0 }
+        return best.values.sorted { $0.1 > $1.1 }.prefix(20).map { $0 }
     }
 
     /// Beam-search segmentation: keep several paths per position so
@@ -4306,10 +4177,10 @@ final class Engine {
             pairFreqCache[word] = score
             return score
         }
-        let rows = query(
-            sql: "SELECT code, score FROM entries "
-                + "WHERE word = ? LIMIT ?",
-            bind: word, limit: 20)
+        let rows = query(columns: "code, score",
+                         condition: "word = ?",
+                         bind: word, limit: 20,
+                         ordered: false)
         let score = rows.map { frequencyScore($0.0, word, $0.1) }
             .max() ?? 0
         pairFreqCache[word] = score
@@ -4562,16 +4433,18 @@ final class Engine {
                                     }
                                 }
                                 if bonus == 0,
-                                   let gramBonus = GramPairShaper(
-                                       threshold: 0,
-                                       weight: Self
-                                           .gramCollocationWeight,
-                                       cap: Self.collocationCap,
-                                       penalty: Self
-                                           .gramNonCollocationPenalty,
-                                       suffixHalf: true)
-                                       .bonus(last: current.last,
-                                              word: row.0) {
+                                   let gramBonus = GramModel.shared
+                                       .pairBonus(
+                                           GramPairShaper(
+                                               threshold: 0,
+                                               weight: Self
+                                                   .gramCollocationWeight,
+                                               cap: Self.collocationCap,
+                                               penalty: Self
+                                                   .gramNonCollocationPenalty,
+                                               suffixHalf: true),
+                                           last: current.last,
+                                           word: row.0) {
                                     bonus = gramBonus
                                 }
                                 trackPrevs.insert(current.last.hashValue)
@@ -4711,10 +4584,11 @@ final class Engine {
     ) -> [(String, Int)] {
         if let hit = correctedRowsCache[code] { return hit }
         let chars = Array(code)
-        var best: [String: Int] = [:]
+        var best = MergeTable<String, (String, Int)>(
+            policy: .maxWins) { $0.1 > $1.1 }
         best.reserveCapacity(16)
         for index in chars.indices {
-            for neighbour in Self.neighbours[chars[index]] ?? [] {
+            for neighbour in QwertyNeighbours.table[chars[index]] ?? "" {
                 var variant = chars
                 variant[index] = neighbour
                 let variantCode = String(variant)
@@ -4732,13 +4606,11 @@ final class Engine {
                     let score = frequencyScore(variantCode, row.0, row.1)
                         + codeBoost(variantCode, row.0)
                         - Self.boundaryCost - penalty
-                    if best[row.0] == nil || score > best[row.0]! {
-                        best[row.0] = score
-                    }
+                    best.offer(row.0, (row.0, score))
                 }
             }
         }
-        let rows = best.map { ($0.key, $0.value) }
+        let rows = best.values
             .sorted { $0.1 > $1.1 }.prefix(4).map { $0 }
         correctedRowsCache[code] = rows
         return rows
@@ -4814,24 +4686,14 @@ final class Engine {
                     bigrams.removeValue(forKey: previous)
                 }
             }
-            candidateCache.removeAll()
-            segmentRowsCache.removeAll()
-            bestSentenceCache.removeAll()
-            lastBeam = nil
-            correctedRowsCache.removeAll()
-            assocCache.removeAll()
+            cacheRegistry.clear(Self.learningAssocCacheNames)
         }
         if bigrams.count > 2200 {
             bigrams = Dictionary(uniqueKeysWithValues:
                 bigrams.sorted { ($0.value.values.max() ?? 0) > ($1.value.values.max() ?? 0) }
                     .prefix(1800).map { ($0.key, $0.value) })
             // Many rows dropped at once: forget everything derived.
-            candidateCache.removeAll()
-            segmentRowsCache.removeAll()
-            bestSentenceCache.removeAll()
-                lastBeam = nil
-            correctedRowsCache.removeAll()
-            assocCache.removeAll()
+            cacheRegistry.clear(Self.learningAssocCacheNames)
         }
         schedulePersist()
     }
@@ -4883,66 +4745,55 @@ final class Engine {
                 .sorted(by: { $0.value > $1.value })
                 .prefix(8) { add(next) }
         }
-        if !word.isEmpty, let db {
+        if !word.isEmpty {
             // Fetch wider than the old 60 and re-rank by the
             // frequency lane: stored-score order lets addon rows
             // (8100-9200) fill the page and bury daily
             // associations. Code is selected for frequencyScore.
-            let sql = """
-                SELECT code, word, score FROM entries
-                WHERE word >= ? AND word < ? AND word != ?
-                ORDER BY score DESC LIMIT 300
-                """
-            let stmt: OpaquePointer?
-            if let cached = stmtCache[sql] {
-                stmt = cached
-                sqlite3_reset(stmt)
-                sqlite3_clear_bindings(stmt)
-            } else {
-                var prepared: OpaquePointer?
-                if sqlite3_prepare_v2(db, sql, -1, &prepared, nil)
-                    == SQLITE_OK {
-                    stmtCache[sql] = prepared
+            let rows: [(String, Int)] =
+                DictionaryDB.shared.query(
+                    sql: DictionaryDB.entriesSQL(
+                        columns: "code, word, score",
+                        condition: "word >= ? AND word < ?"
+                            + " AND word != ?"),
+                    binds: [.text(word),
+                            .text(word + "\u{10FFFF}"),
+                            .text(word), .int(300)]) { stmt in
+                    guard let codeText =
+                            sqlite3_column_text(stmt, 0),
+                          let wordText =
+                            sqlite3_column_text(stmt, 1)
+                    else { return nil }
+                    let entry = String(cString: wordText)
+                    return (entry, self.frequencyScore(
+                        String(cString: codeText), entry,
+                        Int(sqlite3_column_int(stmt, 2))))
                 }
-                stmt = prepared
-            }
-            if let stmt {
-                let transient = unsafeBitCast(
-                    -1, to: sqlite3_destructor_type.self)
-                sqlite3_bind_text(stmt, 1, word, -1, transient)
-                sqlite3_bind_text(stmt, 2, word + "\u{10FFFF}", -1, transient)
-                sqlite3_bind_text(stmt, 3, word, -1, transient)
-                var rows: [(String, Int)] = []
-                while sqlite3_step(stmt) == SQLITE_ROW {
-                    if let codeText = sqlite3_column_text(stmt, 0),
-                       let wordText = sqlite3_column_text(stmt, 1) {
-                        let entry = String(cString: wordText)
-                        rows.append((entry, frequencyScore(
-                            String(cString: codeText), entry,
-                            Int(sqlite3_column_int(stmt, 2)))))
-                    }
-                }
-                sqlite3_reset(stmt)
-                // Unified admission gate, same floor as
-                // model phrases: dictionary collocations
-                // had no gate at all, so a rare/onomatopoeic
-                // last word filled the bar with its own
-                // compound remainders （嗷 -> 叫/哭/嗷）.
-                // Whole entry and remainder must both be
-                // common enough to tap; filler below only
-                // backfills an empty bar.
-                for (entry, score) in rows
-                    .sorted(by: { $0.1 > $1.1 }) {
-                    if result.count >= 14 { break }
-                    guard score >= 4000,
-                          entry.hasPrefix(word) else { continue }
-                    let rest = String(
-                        entry.dropFirst(word.count))
-                    if rest.count == 1 {
-                        if score >= 4500 { add(rest) }
-                    } else if dictionaryFrequency(rest) >= 3500 {
+            // Unified admission gate, same floor as
+            // model phrases: dictionary collocations
+            // had no gate at all, so a rare/onomatopoeic
+            // last word filled the bar with its own
+            // compound remainders. Whole entry and
+            // remainder must both be common enough to
+            // tap; filler below only backfills an
+            // empty bar.
+            for (entry, score) in rows
+                .sorted(by: { $0.1 > $1.1 }) {
+                if result.count >= 14 { break }
+                guard score
+                        >= EngineConstants.associationFloor,
+                      entry.hasPrefix(word) else { continue }
+                let rest = String(
+                    entry.dropFirst(word.count))
+                if rest.count == 1 {
+                    if score >= EngineConstants
+                        .associationSingleRestFloor {
                         add(rest)
                     }
+                } else if dictionaryFrequency(rest)
+                            >= EngineConstants
+                                .associationRestFloor {
+                    add(rest)
                 }
             }
         }
@@ -5115,12 +4966,7 @@ final class Engine {
                 contextCountTimes.removeValue(forKey: context)
             }
         }
-        candidateCache.removeAll()
-        segmentRowsCache.removeAll()
-        bestSentenceCache.removeAll()
-                lastBeam = nil
-        correctedRowsCache.removeAll()
-        assocCache.removeAll()
+        cacheRegistry.clear(Self.learningAssocCacheNames)
         persistNowUnlocked()
     }
 
@@ -5350,11 +5196,7 @@ final class Engine {
         if pruned {
             // Pruned words lose their boost: cached results
             // are stale.
-            candidateCache.removeAll()
-            segmentRowsCache.removeAll()
-            bestSentenceCache.removeAll()
-            lastBeam = nil
-            correctedRowsCache.removeAll()
+            cacheRegistry.clear(Self.learningCacheNames)
         }
     }
 
@@ -5375,10 +5217,10 @@ final class Engine {
             var matched: String?
             for length in stride(from: min(4, chars.count - i), through: 2, by: -1) {
                 let word = String(chars[i..<(i + length)])
-                let rows = query(
-                    sql: "SELECT word, score FROM entries "
-                        + "WHERE word = ? LIMIT ?",
-                    bind: word, limit: 1)
+                let rows = query(columns: "word, score",
+                                 condition: "word = ?",
+                                 bind: word, limit: 1,
+                                 ordered: false)
                 if !rows.isEmpty { matched = word; break }
             }
             if let matched {
@@ -5408,10 +5250,9 @@ final class Engine {
         // Code-keyed only: resolve the word's dictionary code
         // instead of feeding the legacy word-only counts,
         // whose boost crossed readings.
-        let rows = query(
-            sql: "SELECT code, score FROM entries "
-                + "WHERE word = ? ORDER BY score DESC LIMIT ?",
-            bind: word, limit: 1)
+        let rows = query(columns: "code, score",
+                         condition: "word = ?",
+                         bind: word, limit: 1)
         if let code = rows.first?.0, code.count >= 2 {
             learnCodeUnlocked(code: code, word: word)
         }
@@ -5531,11 +5372,7 @@ final class Engine {
                         forKey: context)
                 }
             }
-            candidateCache.removeAll()
-            segmentRowsCache.removeAll()
-            bestSentenceCache.removeAll()
-            lastBeam = nil
-            correctedRowsCache.removeAll()
+            cacheRegistry.clear(Self.learningCacheNames)
         } else {
             let contextHash = context.hashValue
             candidateCache.removeAll {
@@ -5634,11 +5471,7 @@ final class Engine {
                     userPhraseTimes.removeValue(forKey: code)
                 }
             }
-            candidateCache.removeAll()
-            segmentRowsCache.removeAll()
-            bestSentenceCache.removeAll()
-            lastBeam = nil
-            correctedRowsCache.removeAll()
+            cacheRegistry.clear(Self.learningCacheNames)
         }
         // Only results that consulted this code's phrases can change.
         let codeHash = code.hashValue

@@ -284,13 +284,81 @@ final class GramModel {
     /// half-evicted when full, ~0.4MB worst case
     /// (MEMORY-MANAGEMENT.md quota). Misses (0) are
     /// cached too; "unavailable" (nil) never is.
-    // HalfEvictingCache (Engine.swift compiles into
-    // both targets): the bare dictionary half-evicted
-    // arbitrary hash-order keys at three sites.
     private var fragmentCache =
         HalfEvictingCache<String, Double>(
             limit: 8192, byteLimit: 500_000,
             costOf: { _ in 16 })
+    /// Shaped pair-bonus memo, one for both modes
+    /// (key carries the per-mode shaper constants).
+    /// Quanpin used to hold its own pairMemo cache and
+    /// shuangpin re-probed through the fragment cache
+    /// per beam; the shaped result depends only on
+    /// the gram table and the constants, so one
+    /// bounded memo serves both and dies with the
+    /// fragment cache on gram reload/trim. Nil gram
+    /// (not installed) is never memoized.
+    private struct PairBonusKey: Hashable {
+        let threshold: Double
+        let weight: Int
+        let cap: Int
+        let penalty: Int
+        let suffixHalf: Bool
+        let last: String
+        let word: String
+    }
+    private var pairBonusCache =
+        HalfEvictingCache<PairBonusKey, Int>(
+            limit: 8192, byteLimit: 250_000,
+            keyCost: { 24 + $0.last.utf8.count
+                + $0.word.utf8.count },
+            costOf: { _ in 16 })
+
+    private func pairBonusKey(
+        _ shaper: GramPairShaper,
+        last: String, word: String) -> PairBonusKey {
+        PairBonusKey(threshold: shaper.threshold,
+                     weight: shaper.weight,
+                     cap: shaper.cap,
+                     penalty: shaper.penalty,
+                     suffixHalf: shaper.suffixHalf,
+                     last: last, word: word)
+    }
+
+    /// Memo-only probe (free; quanpin's per-keystroke
+    /// probe budget is spent only on a miss).
+    func cachedPairBonus(
+        _ shaper: GramPairShaper,
+        last: String, word: String) -> Int? {
+        snapshotLock.lock()
+        defer { snapshotLock.unlock() }
+        return pairBonusCache[
+            pairBonusKey(shaper, last: last, word: word)]
+    }
+
+    /// Shaped pair bonus through the shared memo.
+    /// Nil = gram unavailable, not memoized.
+    func pairBonus(
+        _ shaper: GramPairShaper,
+        last: String, word: String) -> Int? {
+        if let hit = cachedPairBonus(
+            shaper, last: last, word: word) {
+            return hit
+        }
+        guard let bonus = shaper.bonus(
+            last: last, word: word) else { return nil }
+        snapshotLock.lock()
+        pairBonusCache[pairBonusKey(
+            shaper, last: last, word: word)] = bonus
+        snapshotLock.unlock()
+        return bonus
+    }
+
+    var pairBonusStats: (count: Int, cost: Int) {
+        snapshotLock.lock()
+        defer { snapshotLock.unlock() }
+        return (pairBonusCache.count,
+                pairBonusCache.totalCost)
+    }
     private var prewarmedVersion: Int?
     private var lastPrewarmAt = Date.distantPast
 
@@ -322,6 +390,7 @@ final class GramModel {
                 self.snapshot = nil
                 self.loadKicked = false
                 self.fragmentCache.removeAll()
+                self.pairBonusCache.removeAll()
                 self.prewarmedVersion = nil
                 self.snapshotLock.unlock()
             }
@@ -375,10 +444,12 @@ final class GramModel {
         snapshotLock.lock()
         if full {
             fragmentCache.removeAll()
+            pairBonusCache.removeAll()
         } else {
             // trimHalf halves resident entries and
             // rebuilds storage at the trimmed size.
             fragmentCache.trimHalf()
+            pairBonusCache.trimHalf()
         }
         snapshotLock.unlock()
     }
