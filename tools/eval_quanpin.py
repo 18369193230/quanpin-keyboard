@@ -365,9 +365,9 @@ TYPO_SEG_BEAM_INT = _param("QP_TYPO_SEG_BEAM_INT", 200)
 TYPO_REGION = _param("QP_TYPO_REGION", 1)
 # Beam garbage admission on non-segmentable buffers:
 # a shuangpin code typed in quanpin mode still beams
-# a composition out of bare-initial / vowel edges
-# (ybuiuxian -> garbage sentence at 1021, prefix
-# segment-commit capped under it). Uncovered letters
+# a composition out of bare-initial / vowel edges,
+# prefix segment-commit capped under it. Uncovered
+# letters
 # are evidence against the as-typed beam reading;
 # penalise per uncovered letter (jianpin buffers
 # exempt: initials intent, intercept already fitted;
@@ -387,6 +387,16 @@ CORR_CHAR_KEEP = _param("QP_CORR_CHAR_KEEP", 6)
 CORR_EVID_MINUS = _param("QP_CORR_EVID_MINUS", 2)
 CORR_WORD_EDGES = _param("QP_CORR_WORD_EDGES", 1)
 CORR_UNCOV_W = _param("QP_CORR_UNCOV_W", 300)
+# Other-mode code evidence: buffer parses as
+# two-letter code pairs (natural-code syllable
+# codes from the dictionary's own code column)
+# while quanpin coverage is mid-zone and no
+# initials word matches -- measured hit rate
+# 0.90 misinput vs 0.03 typo-long / 0.00 mixed,
+# short-jianpin, composition. Beam/corrected
+# invention pays per pair-parse ratio; honest
+# prefix/single/exact lanes untouched.
+MISINPUT_PEN = _param("QP_MISINPUT_PEN", 900)
 
 
 class Gram:
@@ -525,6 +535,7 @@ class QuanpinEngine:
             "QP_GRAM_FILE", os.path.join(ROOT, ".eval",
                                          "wanxiang-gram-v1.bin")))
         self.pair_memo = {}
+        self._pair_codes = None
         # Learned picks mirror (Swift qp_learning.json):
         # {code: {word: count}}; empty in fitting sets,
         # the audit sets it to measure the boost/cap
@@ -1630,6 +1641,24 @@ class QuanpinEngine:
         walk(0, [], False)
         return out
 
+    def misinput_penalty(self, buf, coverage, jianpin):
+        n = len(buf)
+        if not MISINPUT_PEN or n < 6 or jianpin \
+                or self.is_segmentable(buf) \
+                or coverage * 4 > n * 3:
+            return 0
+        if self._pair_codes is None:
+            self._pair_codes = {r[0] for r in self.db.execute(
+                "SELECT DISTINCT code FROM entries "
+                "WHERE length(code) = 2")}
+        pairs = [buf[i:i + 2]
+                 for i in range(0, n - 1, 2)]
+        ratio = sum(p in self._pair_codes
+                    for p in pairs) / len(pairs)
+        if ratio < 0.75:
+            return 0
+        return int(MISINPUT_PEN * ratio)
+
     def candidates(self, buf, full_set=False, previous=""):
         buf = buf.lower().replace("'", "")
         if not buf:
@@ -1637,6 +1666,7 @@ class QuanpinEngine:
         n = len(buf)
         best = {}
         corr_rows = []
+        mis_pen = 0
 
         def offer(text, score, consumed, source="exact",
                   low_evidence=False):
@@ -1760,9 +1790,12 @@ class QuanpinEngine:
                 uncov_pen = (BEAM_UNCOV_W * (n - coverage)
                              if not segs and not jianpin
                              else 0)
+                mis_pen = self.misinput_penalty(
+                    buf, coverage, jianpin)
                 for text, score, consumed in full:
                     offer(text, score + intercept
-                          - uncov_pen, consumed, "beam")
+                          - uncov_pen - mis_pen,
+                          consumed, "beam")
                 for text, score, consumed in prefix:
                     offer(text, score, consumed, "beam")
             # Longest-prefix word lane: segment commit must
@@ -1890,7 +1923,8 @@ class QuanpinEngine:
                 0, n - self.syllable_coverage(buf) - 2)
             for text, score, _c in corr_rows[:24]:
                 offer(text, score + TYPO_BEAM_INT
-                      - uncov_pen, n, "corrected")
+                      - uncov_pen - mis_pen,
+                      n, "corrected")
         if (TYPO_SEG_PROBE and 5 <= n <= TYPO_SEG_MAXN
                 and self.is_segmentable(buf)
                 and not full_exact_cov):
@@ -1978,16 +2012,25 @@ class QuanpinEngine:
                           n, "fuzzy")
             if scored:
                 for text, score, _c in corr_rows[:24]:
-                    offer(text, score + TYPO_SEG_BEAM_INT,
+                    offer(text, score + TYPO_SEG_BEAM_INT
+                          - mis_pen,
                           n, "corrected")
         if not best:
             # Candidate list is never empty: fall back to the
             # commonest character for the first letter,
             # consuming one letter, so typing can proceed.
-            for _, word, score in self.by_initials(
-                    buf[0], 300, word_len=1):
-                if len(word) == 1:
-                    offer(word, score + OFF_PREFIX, 1)
+            # First letter may not be an initial at
+            # all (other-mode code buffers): scan to
+            # the first position that can produce a
+            # character instead of raw letters.
+            for pos, ch in enumerate(buf):
+                rows = self.by_initials(
+                    ch, 300, word_len=1)
+                hit = next((r for r in rows
+                            if len(r[1]) == 1), None)
+                if hit:
+                    offer(hit[1], hit[2] + OFF_PREFIX,
+                          pos + 1)
                     break
         if not best:
             offer(buf, 0, n)  # dictionary missing entirely
@@ -2047,6 +2090,16 @@ class QuanpinEngine:
         # neutral floor is uncertainty, not frequency
         # evidence. Spread preserved compressed from
         # the top prefix-word score.
+        # Other-mode code evidence: beam/corrected
+        # invention is not a credible cap anchor, but
+        # an exact/fuzzy full reading is (a typo buffer
+        # hitting the same evidence keeps its corrected
+        # exact word above prefix commit).
+        mis_anchor = max(
+            (v[0] for (_, c), v in best.items()
+             if c == n and v[1] not in
+             ("beam", "corrected")), default=None) \
+            if mis_pen and not segmentable else None
         neutral_anchor = bool(neutral_full) and \
             (not ev_full
              or max(neutral_full) > max(ev_full))
@@ -2083,6 +2136,10 @@ class QuanpinEngine:
             if not segmentable and \
                     anchor < FULL_CREDIBLE_FLOOR:
                 continue
+            if mis_pen and not segmentable:
+                if mis_anchor is None:
+                    continue
+                anchor = mis_anchor
             cap = anchor - 150
             if score > cap:
                 if PREFIX_SOFT_CAP_DIV:

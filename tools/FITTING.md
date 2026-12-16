@@ -886,3 +886,59 @@ guards now see corrected compositions first instead
 of prefix rows. Python typo-long fit 91.7s -> 23.1s;
 device qp-typo p95 and compute p95 <= 18 owed on
 device, not claimed here.
+
+## Shuangpin-code misinput batch (2026-12-16)
+
+Foundation assumption wrong: every non-segmentable
+buffer was read as typo or jianpin intent. A natural
+-code buffer typed in quanpin mode has mid-zone
+syllable coverage (mean 0.40), no initials word, and
+parses as two-letter syllable-code pairs; the
+corrected/beam lanes invented a sentence from
+initials edges and the prefix cap anchored honest
+prefix commit under the invention, so garbage
+occupied the head. Uncovered-letter penalties alone
+could not separate it from typo-long (coverage 0.88)
+without the hard gate already rejected above.
+
+New audit class sp-misinput (dictionary words by
+their own code column + corpus segments encoded per
+character, fit/test 240 each; intended reading
+unreachable by construction, measured failure is
+garbage head = full-consumed 3+ char composition no
+exact/initials/mixed lane produced, vs honest head
+vs raw-buffer fallback).
+
+Feature (evidence, not a hard gate): n >= 6, not
+jianpin, not segmentable, coverage <= 3/4, at
+least 3/4 of two-letter pairs are syllable codes
+present in the dictionary code column. Hit rate
+0.90 misinput vs 0.03 typo-long, 0.09 typo, 0.00
+mixed / short-jianpin / composition / lowfreq /
+tail-complete. Beam/corrected invention pays
+900 * pair-parse ratio (swept 300/600/900/1200;
+cap-anchor change carries most of the effect, 900
+knee), and invention no longer anchors the prefix
+cap: anchor excludes beam/corrected rows, so an
+exact/fuzzy full reading (typo correction) still
+caps prefix commit, but garbage does not. Full
+cap exemption was swept and rejected: typo top1
+168 -> 150 fit (raw-frequency prefix burying the
+corrected exact word). Fallback scans to the first
+position that can produce a character instead of
+raw letters when the first letter is not an
+initial.
+
+Audit (gram on, unified_dict.db): sp-misinput
+garbage fit 65 -> 10, test 71 -> 14, raw 0 both
+halves after fallback (26/24 before). All other
+classes unchanged vs QP_MISINPUT_PEN=0 baseline
+except typo-long fit top1/top5 38/63 -> 36/60,
+test top1 unchanged, top5 55 -> 56 (recorded
+tradeoff). Shuangpin eval_rank untouched by this
+batch (no Engine.swift change); merged.db run:
+clean top5 186/238 at shipped gates, odd-partial
+fit top8 230/300 test 210/300. Device owed:
+misinput head feel, qp compute (one distinct-code
+query per dictionary generation, then set
+lookups).

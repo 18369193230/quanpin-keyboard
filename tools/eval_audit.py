@@ -543,6 +543,60 @@ def build(db_path):
         got[kind] += 1
     sets["typo-long"] = cases
 
+    # Shuangpin-code misinput (2026-12-16 device):
+    # natural-code buffers typed in quanpin mode.
+    # The intended reading is unreachable by
+    # construction; the measured failure is a beam /
+    # corrected garbage composition occupying the
+    # head over honest readings (prefix commit,
+    # single char, exact/initials word). Dictionary
+    # words by their own code column + corpus
+    # segments encoded per character through the
+    # dictionary's highest-score code. Buffers that
+    # honestly read as the intended word (code ==
+    # initials or concatenated pinyin) excluded.
+    # Separate rng, sets above unchanged.
+    rng9 = random.Random(20261224)
+    char_code = {}
+    for code, word in db.execute(
+            "SELECT code, word FROM entries "
+            "WHERE length(word) = 1 AND length(code) = 2 "
+            "ORDER BY score DESC"):
+        char_code.setdefault(word, code)
+    cases = []
+    for syl, cap in ((3, 160), (4, 160)):
+        rows = [(code, word) for code, pinyin, ini,
+                word in db.execute(
+                    "SELECT code, pinyin, initials, word "
+                    "FROM entries WHERE pinyin IS NOT NULL "
+                    "AND initials IS NOT NULL AND score "
+                    "BETWEEN 4200 AND 7000 AND "
+                    "length(word) = ?", (syl,))
+                if len(code) == 2 * syl
+                and len(pinyin.split()) == syl
+                and code != ini
+                and code != "".join(pinyin.split())]
+        rng9.shuffle(rows)
+        cases += [(code, word, f"code{syl}")
+                  for code, word in rows[:cap]]
+    pool = [r["expect"] for r in corpus
+            if 3 <= len(r["expect"]) <= 5
+            and all(c in char_code and c in char_py
+                    for c in r["expect"])]
+    rng9.shuffle(pool)
+    got = 0
+    for text in pool:
+        code = "".join(char_code[c] for c in text)
+        if code == "".join(char_init[c] for c in text) \
+                or code == "".join(char_py[c]
+                                   for c in text):
+            continue
+        cases.append((code, text, "corpus-code"))
+        got += 1
+        if got >= 160:
+            break
+    sets["sp-misinput"] = cases
+
     return sets
 
 
@@ -605,6 +659,45 @@ def run(engine, cases, label, learn_sim=False):
     return tot
 
 
+def run_misinput(engine, cases, label):
+    """Garbage-head rate for shuangpin-code buffers:
+    top candidate is a full-consumed composition of
+    3+ chars that no exact/initials/mixed word lane
+    produced (beam/corrected invention), vs honest
+    head (prefix commit, short word, span word) vs
+    raw-buffer fallback."""
+    agg = defaultdict(lambda: [0, 0, 0, 0])
+    start = time.time()
+    for buf, _text, stratum in cases:
+        cands = engine.candidates(buf)
+        texts = [t for t, _s, _c in cands]
+        assert len(texts) == len(set(texts)), \
+            f"duplicate candidates for {buf}: {texts[:16]}"
+        top, _score, consumed = cands[0]
+        span = {w for w, *_ in engine.span_words(buf)}
+        a = agg[stratum]
+        a[0] += 1
+        if top == buf:
+            a[3] += 1
+        elif consumed == len(buf) and len(top) >= 3 \
+                and top not in span:
+            a[1] += 1
+        else:
+            a[2] += 1
+    elapsed = time.time() - start
+    tot = [0] * 4
+    print(f"[{label}] n={len(cases)} {elapsed:.1f}s")
+    for key in sorted(agg):
+        a = agg[key]
+        print(f"  {key}: n={a[0]} garbage={a[1]} "
+              f"honest={a[2]} raw={a[3]}")
+        for j in range(4):
+            tot[j] += a[j]
+    print(f"  TOTAL: n={tot[0]} garbage={tot[1]} "
+          f"honest={tot[2]} raw={tot[3]}")
+    return tot
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     half = "all"
@@ -625,6 +718,12 @@ def main():
         if only and name != only:
             continue
         fit, test = split(cases)
+        if name == "sp-misinput":
+            if half in ("fit", "all"):
+                run_misinput(engine, fit, f"{name} fit")
+            if half in ("test", "all"):
+                run_misinput(engine, test, f"{name} test")
+            continue
         if half in ("fit", "all"):
             run(engine, fit, f"{name} fit")
             if name == "exact-vs-prefix":

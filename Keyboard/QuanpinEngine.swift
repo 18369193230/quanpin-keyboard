@@ -237,6 +237,22 @@ final class QuanpinEngine {
     /// Same evidence against the as-typed beam on a
     /// non-segmentable buffer (jianpin exempt).
     private static let beamUncovWeight = 400
+    /// Other-mode code evidence (2026-12-16 device:
+    /// shuangpin code typed in quanpin mode beamed a
+    /// garbage sentence to the head): buffer parses
+    /// as two-letter code pairs (natural-code
+    /// syllable codes, the dictionary's own code
+    /// column) while quanpin coverage is mid-zone
+    /// and no initials word matches. Measured hit
+    /// rate 0.90 on the sp-misinput audit class vs
+    /// 0.03 typo-long / 0.00 mixed, short-jianpin,
+    /// composition. Beam/corrected invention pays
+    /// this times the pair-parse ratio and cannot
+    /// anchor the prefix cap; honest prefix/single/
+    /// exact lanes untouched. Garbage head fit
+    /// 65 -> 10, test 71 -> 14 (eval_audit
+    /// sp-misinput; tools/FITTING.md).
+    private static let misinputPenalty = 900
     /// Composition evidence for guessed lanes
     /// (initials/mixed): abbreviation typing signals a
     /// spoken productive phrase （先给/你给）, but the
@@ -555,6 +571,11 @@ final class QuanpinEngine {
             limit: 512, byteLimit: 16_000,
             keyCost: { 24 + $0.utf8.count },
             costOf: { _ in 16 })
+    /// Two-letter syllable codes present in the
+    /// dictionary (misinput evidence feature);
+    /// loaded once per dictionary generation,
+    /// registered for reclaim like every cache.
+    private var pairCodes: Set<String>?
 
     /// Every quanpin cache, registered once; clear /
     /// trim / stats / mode-release walk the registry
@@ -593,6 +614,13 @@ final class QuanpinEngine {
             \.charScoreCache)
         registry.register("qpAmbig", owner: self,
             \.initialsCountCache)
+        registry.register("qpPairCodes",
+            clear: { [weak self] in
+                self?.pairCodes = nil },
+            stats: { [weak self] in
+                let codes = self?.pairCodes
+                return (codes?.count ?? 0,
+                        (codes?.count ?? 0) * 24) })
         return registry
     }()
 
@@ -1019,6 +1047,54 @@ final class QuanpinEngine {
     /// nothing (cshyxchshj 0/10). Separates typo
     /// intent from long-jianpin intent for the typo
     /// lane gate and the long intercept.
+    /// Other-mode code evidence penalty for beam /
+    /// corrected invention (see misinputPenalty).
+    /// Zero unless the buffer is long, not jianpin,
+    /// not segmentable, coverage at most 3/4, and
+    /// at least 3/4 of its two-letter pairs are
+    /// syllable codes. One bounded distinct-code
+    /// query per dictionary generation, then set
+    /// lookups per keystroke.
+    private func misinputPenalty(
+        _ buf: String, coverage: Int, jianpin: Bool
+    ) -> Int {
+        let n = buf.count
+        guard n >= 6, !jianpin, !isSegmentable(buf),
+              coverage * 4 <= n * 3 else { return 0 }
+        if pairCodes == nil {
+            if !dbChecked {
+                openDictionaryIfNeededLocked()
+            }
+            pairCodes = Set(DictionaryDB.shared.query(
+                sql: DictionaryDB.entriesSQL(
+                    columns: "DISTINCT code",
+                    condition: "length(code) = 2",
+                    ordered: false),
+                binds: [.int(1024)]) { stmt in
+                guard let c = sqlite3_column_text(
+                    stmt, 0) else { return nil }
+                return String(cString: c)
+            })
+        }
+        guard let pairCodes, !pairCodes.isEmpty
+        else { return 0 }
+        let chars = Array(buf)
+        var pairs = 0
+        var hits = 0
+        var i = 0
+        while i + 1 < n {
+            pairs += 1
+            if pairCodes.contains(
+                String(chars[i...i + 1])) {
+                hits += 1
+            }
+            i += 2
+        }
+        guard pairs > 0, hits * 4 >= pairs * 3
+        else { return 0 }
+        return Self.misinputPenalty * hits / pairs
+    }
+
     private func syllableCoverage(_ buf: String) -> Int {
         let chars = Array(buf)
         let n = chars.count
@@ -2694,6 +2770,7 @@ final class QuanpinEngine {
         var fullExactCoverage = false
         var bestExactEvidence: Int?
         var corrRows: [(String, Int, Int)] = []
+        var misinputPen = 0
 
         // Stage attribution (qp- prefix): this engine had
         // zero stage samples while compute counted every
@@ -2862,9 +2939,12 @@ final class QuanpinEngine {
                 let uncovPenalty = segs.isEmpty && !jianpin
                     ? Self.beamUncovWeight * (n - coverage)
                     : 0
+                misinputPen = misinputPenalty(
+                    buf, coverage: coverage,
+                    jianpin: jianpin)
                 for (text, score, consumed) in full {
                     offer(text, score + scaledIntercept
-                          - uncovPenalty,
+                          - uncovPenalty - misinputPen,
                           consumed, .beamClean)
                 }
                 for (text, score, consumed) in prefix {
@@ -3016,7 +3096,7 @@ final class QuanpinEngine {
             for (text, score, _) in corrRows.prefix(24) {
                 offer(text,
                       score + Self.typoBeamIntercept
-                          - uncovPenalty,
+                          - uncovPenalty - misinputPen,
                       n, .corrected)
             }
         } else if segmentable, !fullExactCoverage,
@@ -3119,7 +3199,8 @@ final class QuanpinEngine {
                 }
                 for (text, score, _) in corrRows.prefix(24) {
                     offer(text,
-                          score + Self.typoSegBeamIntercept,
+                          score + Self.typoSegBeamIntercept
+                              - misinputPen,
                           n, .corrected)
                 }
             }
@@ -3132,10 +3213,17 @@ final class QuanpinEngine {
             // Candidate list is never empty: fall back to
             // the commonest character for the first letter,
             // consuming one letter, so typing can proceed.
-            if let first = buf.first {
-                for row in byInitials(String(first), limit: 300,
-                                      wordLength: 1) {
-                    offer(row.word, row.freq + Self.offPrefix, 1)
+            // First letter may not be an initial at
+            // all (other-mode code buffers): scan to
+            // the first position that can produce a
+            // character instead of raw letters.
+            for (pos, ch) in buf.enumerated() {
+                if let row = byInitials(
+                    String(ch), limit: 300,
+                    wordLength: 1).first {
+                    offer(row.word,
+                          row.freq + Self.offPrefix,
+                          pos + 1)
                     break
                 }
             }
@@ -3193,6 +3281,12 @@ final class QuanpinEngine {
         var allFullMax: Int?
         var evidenceFullMax: Int?
         var neutralFullMax: Int?
+        // Other-mode code evidence: beam/corrected
+        // invention is not a credible cap anchor, but
+        // an exact/fuzzy full reading is (a typo
+        // buffer hitting the same evidence keeps its
+        // corrected exact word above prefix commit).
+        var misinputAnchorMax: Int?
         for (key, value) in best.entries
         where key.consumed == n {
             if allFullMax == nil || value.0 > allFullMax! {
@@ -3206,6 +3300,12 @@ final class QuanpinEngine {
             } else if evidenceFullMax == nil
                 || value.0 > evidenceFullMax! {
                 evidenceFullMax = value.0
+            }
+            if value.1 != .beamClean,
+               value.1 != .corrected,
+               misinputAnchorMax == nil
+                   || value.0 > misinputAnchorMax! {
+                misinputAnchorMax = value.0
             }
         }
         let neutralAnchor = neutralFullMax != nil
@@ -3239,7 +3339,7 @@ final class QuanpinEngine {
         for (key, value) in best.entries {
             let consumed = key.consumed
             guard consumed < n else { continue }
-            let anchor: Int?
+            var anchor: Int?
             if key.text.count >= 2, neutralAnchor {
                 anchor = evidenceFullMax
                 if anchor == nil
@@ -3253,6 +3353,12 @@ final class QuanpinEngine {
                   segmentable
                       || anchor >= Self.fullCredibleFloor
             else { continue }
+            if misinputPen > 0, !segmentable {
+                guard let misinputAnchorMax else {
+                    continue
+                }
+                anchor = misinputAnchorMax
+            }
             let cap = anchor - 150
             guard value.0 > cap else { continue }
             // Soft cap: hard cap flattened every prefix
