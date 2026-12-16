@@ -1106,19 +1106,6 @@ final class QuanpinEngine {
         _ buf: String, coverage: Int, jianpin: Bool
     ) -> Int {
         let n = buf.count
-        // Known syllable boundaries (decoded
-        // shuangpin): segmentation/coverage/jianpin
-        // verdicts are known; lanes that guess them
-        // are skipped.
-        let knownSeg: [String]? = boundaries.flatMap {
-            bounds -> [String]? in
-            let chars = Array(buf)
-            guard bounds.first == 0, bounds.last == n
-            else { return nil }
-            return zip(bounds, bounds.dropFirst()).map {
-                String(chars[$0..<$1])
-            }
-        }
         guard n >= 6, !jianpin, !isSegmentable(buf),
               coverage * 4 <= n * 3 else { return 0 }
         if pairCodes == nil {
@@ -3044,6 +3031,19 @@ final class QuanpinEngine {
         gramProbesUsed = 0
         gramCorrProbesUsed = 0
         let n = buf.count
+        // Known syllable boundaries (decoded
+        // shuangpin): segmentation/coverage/jianpin
+        // verdicts are known; lanes that guess them
+        // are skipped.
+        let knownSeg: [String]? = boundaries.flatMap {
+            bounds -> [String]? in
+            let chars = Array(buf)
+            guard bounds.first == 0, bounds.last == n
+            else { return nil }
+            return zip(bounds, bounds.dropFirst()).map {
+                String(chars[$0..<$1])
+            }
+        }
         // Buffer-class features computed once and shared
         // by the lanes below (jianpin verdict, typo
         // gate, prefix cap): each used to re-run its own
