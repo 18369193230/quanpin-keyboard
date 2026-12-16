@@ -113,7 +113,18 @@ final class QuanpinEngine {
     private static func isSyllable(
         _ chars: [Character], _ pos: Int, _ length: Int
     ) -> Bool {
-        packedSyllables.contains(packSyllable(chars, pos, length))
+        // Syllables are at most 6 letters; longer spans
+        // are never syllables. The guard is load-bearing:
+        // packSyllable is base-27 and overflows Int at
+        // length 14 (27^14 > Int64.max), and the beam
+        // tileability table probes spans up to 14 long --
+        // that overflow trapped (SIGTRAP) on long decoded
+        // shuangpin buffers in 1.0.13.
+        guard length >= 1, length <= 6,
+              pos >= 0, pos + length <= chars.count
+        else { return false }
+        return packedSyllables.contains(
+            packSyllable(chars, pos, length))
     }
 
     /// Every proper prefix of a syllable, for the
@@ -2249,7 +2260,11 @@ final class QuanpinEngine {
                                   by: -1) {
                     for end in (pos + 1)...min(n, pos + 14) {
                         var mid = pos + 1
-                        while mid <= end {
+                        // First syllable is at most 6
+                        // letters; probing longer first
+                        // spans only fed packSyllable
+                        // lengths it cannot pack.
+                        while mid <= min(end, pos + 6) {
                             if Self.isSyllable(
                                 chars, pos, mid - pos),
                                mid == end
