@@ -70,8 +70,8 @@ enum CatPawStyle: String, CaseIterable {
 /// the paw still lands on the key center. Second/
 /// third/bottom row presses turn it back to front.
 /// Idle: 1.2s after the last press the cat sinks
-/// behind G behind a FIXED clip line at the second
-/// row's top edge, ears peeking over G; the clip
+/// behind G behind a FIXED clip line just below
+/// the body, ears peeking over G; the clip
 /// height must NOT animate (shrinking it made the
 /// body vanish in one jump, user video). Arms fade
 /// with the sink. The next press wakes it and the
@@ -191,8 +191,8 @@ final class CatPawView: UIView {
     /// center at any width. Rows: 54pt top bar, then
     /// four equal rows (4pt top / 6pt bottom margins,
     /// 10pt spacing), so the second row's top edge --
-    /// the duck clip line, shoulders just below it --
-    /// derives from the keyboard height.
+    /// shoulders just below it -- derives from the
+    /// keyboard height.
     private var centerX: CGFloat {
         let keyW = (bounds.width - 98) / 9
         return 29 + 4 * (keyW + 5) + keyW / 2
@@ -245,15 +245,27 @@ final class CatPawView: UIView {
     /// views and the tilt on the head layer, so they
     /// cannot fight).
     private let maxHeadTilt: CGFloat = 0.22
-    /// Ducked: clip keeps only above the second
-    /// row's top edge visible, so the sunk head
-    /// hides behind G with ears peeking over it.
+    /// Ducked: clip keeps only above the body's
+    /// bottom edge visible. The body artwork lives
+    /// in the layer's bottom strip (alpha y 153-198
+    /// of 199, all five styles front and back):
+    /// with shoulders at secondRowTop + 4 the body
+    /// spans secondRowTop -1 to +10.3, so the old
+    /// clip at secondRowTop - 2 cut the whole body
+    /// off -- head and rest paws only (user
+    /// screenshot 2026-12-16). The clip must sit
+    /// below the body bottom while up; ducking
+    /// sinks the cat through it instead.
     private var duckMaskHeight: CGFloat {
-        secondRowTop - 2
+        catYOffset + catHeight + 2
     }
-    /// Sink so eyes cross below the clip line while
-    /// ear tips and forehead still peek over G.
-    private let duckSink: CGFloat = 22
+    /// Sink so eyes (secondRowTop -12.8 while up)
+    /// cross below the clip line (secondRowTop
+    /// +12.5) while ear tips and forehead (top at
+    /// secondRowTop -39.3) still peek over G:
+    /// 34pt leaves ~18pt of ears/forehead visible
+    /// and the eyes ~9pt under the line.
+    private let duckSink: CGFloat = 34
     private let idleDelay: TimeInterval = 1.2
 
     private func shoulder(side: CGFloat) -> CGPoint {
