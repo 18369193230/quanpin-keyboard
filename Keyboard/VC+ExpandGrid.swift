@@ -1,0 +1,1254 @@
+import Darwin
+import UIKit
+
+extension KeyboardViewController {
+    // MARK: - Expand-grid pools (see expandButtonPool)
+
+    @objc private func expandSidebarTapped(_ sender: UIButton) {
+        expandFilterConsumed = sender.tag
+        refreshTopBar()
+    }
+
+    /// Prepare the expanded grid's full set off the main
+    /// thread (first open / filter switch). Typing while
+    /// expanded already prepares it in
+    /// scheduleCandidateRefresh; this covers the paths
+    /// where no keystroke lands to trigger that. On
+    /// landing, rebuild only if the grid is still open
+    /// on the same key -- a stale prepare just fills the
+    /// cache for backspace/reopen.
+    private func prepareExpandFullAsync(
+        key: String, filterBuffer: String
+    ) {
+        guard expandFullInFlightKey != key else { return }
+        expandFullInFlightKey = key
+        let previousWord = lastCommittedWord
+        let quanpin = isQuanpin
+        candidateQueue.async { [weak self] in
+            guard let self else { return }
+            let fullT0 = CFAbsoluteTimeGetCurrent()
+            let full = self.engineFullCandidates(
+                for: filterBuffer,
+                previousWord: previousWord,
+                quanpin: quanpin)
+            PerfLog.recordStage(
+                quanpin ? "full-qp" : "full-sp", fullT0)
+            DispatchQueue.main.async {
+                if self.expandFullInFlightKey == key {
+                    self.expandFullInFlightKey = ""
+                }
+                self.expandFullCacheKey = key
+                self.expandFullCache = full
+                // Rebuild only when the grid still wants
+                // exactly this set; the key embeds filter
+                // buffer, previous word and dictionary
+                // generation, so a match means current.
+                let currentFilter = self.expandFilterConsumed == 0
+                    ? self.buffer
+                    : String(self.buffer.prefix(
+                        self.expandFilterConsumed))
+                let currentKey = currentFilter + "\u{1}"
+                    + self.lastCommittedWord + "\u{1}"
+                    + "\(self.engineGeneration)"
+                if self.candidateExpanded, currentKey == key {
+                    self.refreshTopBar()
+                }
+            }
+        }
+    }
+
+    private func nextExpandSidebarButton() -> UIButton {
+        if expandSidebarCursor < expandSidebarPool.count {
+            let button = expandSidebarPool[expandSidebarCursor]
+            expandSidebarCursor += 1
+            return button
+        }
+        let button = UIButton(type: .system)
+        button.titleLabel?.font = .systemFont(ofSize: 16)
+        button.setTitleColor(.label, for: .normal)
+        button.titleLabel?.adjustsFontSizeToFitWidth = true
+        // Target-action with the consumed count in tag:
+        // a fresh UIAction per rebuild would stack on a
+        // pooled button (no remove-all API).
+        button.addTarget(self,
+                         action: #selector(expandSidebarTapped(_:)),
+                         for: .touchUpInside)
+        expandSidebarPool.append(button)
+        expandSidebarCursor += 1
+        return button
+    }
+
+    private func nextExpandRow() -> UIStackView {
+        if expandRowCursor < expandRowPool.count {
+            let row = expandRowPool[expandRowCursor]
+            expandRowCursor += 1
+            return row
+        }
+        let row = UIStackView()
+        row.axis = .horizontal
+        row.spacing = 0
+        row.alignment = .center
+        expandRowPool.append(row)
+        expandRowCursor += 1
+        return row
+    }
+
+    private func nextExpandSeparator(
+        gridWidth: CGFloat) -> UIView {
+        let separator: UIView
+        if expandSeparatorCursor < expandSeparatorPool.count {
+            separator = expandSeparatorPool[expandSeparatorCursor]
+            // Width tracks the grid (rotation); replace
+            // the old width constraint instead of stacking
+            // a new one on the pooled view each rebuild.
+            separator.constraints
+                .filter { $0.firstAttribute == .width }
+                .forEach { $0.isActive = false }
+        } else {
+            separator = UIView()
+            separator.backgroundColor = UIColor.separator
+            separator.heightAnchor.constraint(
+                equalToConstant: 0.5).isActive = true
+            expandSeparatorPool.append(separator)
+        }
+        expandSeparatorCursor += 1
+        separator.widthAnchor.constraint(
+            equalToConstant: gridWidth).isActive = true
+        return separator
+    }
+
+    private func nextExpandButton() -> CandidateButton {
+        if expandButtonCursor < expandButtonPool.count {
+            let button = expandButtonPool[expandButtonCursor]
+            expandButtonCursor += 1
+            return button
+        }
+        let button = makeCandidateButton()
+        button.heightAnchor.constraint(
+            equalToConstant: 50).isActive = true
+        expandButtonPool.append(button)
+        expandButtonCursor += 1
+        return button
+    }
+
+    /// Expanded candidate grid (下拉选词): all candidates laid out in
+    /// rows over the keyboard area instead of one long horizontal strip.
+    func refreshExpandOverlay() {
+        let show = candidateExpanded && !buffer.isEmpty && !candidates.isEmpty
+        // Guard every assignment: this runs on each keystroke, and
+        // re-setting hidden/alpha/image invalidates layout needlessly.
+        if expandOverlay.isHidden == show { expandOverlay.isHidden = !show }
+        // Expanded grid replaces the candidate strip; otherwise its
+        // first row duplicates the strip above it.
+        let stripAlpha: CGFloat = show ? 0 : 1
+        if candidateScroll.alpha != stripAlpha {
+            candidateScroll.alpha = stripAlpha
+        }
+        if candidateScroll.isUserInteractionEnabled == show {
+            candidateScroll.isUserInteractionEnabled = !show
+        }
+        let expandHidden = buffer.isEmpty || candidates.count <= 6
+        if expandButton.isHidden != expandHidden {
+            expandButton.isHidden = expandHidden
+        }
+        // Touch overlay mirrors chevron visibility: candidates <= 6
+        // (or no composition) means hidden, so it intercepts
+        // nothing; when shown it is brought to the very front of
+        // the top bar, above strip/toolbar/punctuation bar.
+        if expandTouchOverlay.isHidden != expandHidden {
+            expandTouchOverlay.isHidden = expandHidden
+        }
+        if !expandHidden, view.subviews.last !== expandTouchOverlay {
+            view.bringSubviewToFront(expandTouchOverlay)
+        }
+        let clearHidden = !(buffer.isEmpty && calcCandidates.isEmpty
+                            && (!assocSuggestions.isEmpty
+                                || pendingPaste != nil))
+        if clearAssocButton.isHidden != clearHidden {
+            clearAssocButton.isHidden = clearHidden
+        }
+        // Strip fills all width left of the visible right button
+        // (expand 56pt, or clear 48pt, or the edge when neither).
+        // Deactivate the old trailing constraint BEFORE activating
+        // the new one: activating first creates a transient
+        // unsatisfiable set and Auto Layout may break the expand
+        // button's 56pt width instead (zone shrank to the chevron,
+        // "first time big, then small"). All required priority --
+        // 999 trailing constraints (1.0.35) left the scroll width
+        // ambiguous and typing froze.
+        let wantExpand = !expandHidden
+        let wantClear = expandHidden && !clearHidden
+        let wantEdge = !wantExpand && !wantClear
+        if stripTrailingToExpand?.isActive == true, !wantExpand {
+            stripTrailingToExpand?.isActive = false
+        }
+        if stripTrailingToClear?.isActive == true, !wantClear {
+            stripTrailingToClear?.isActive = false
+        }
+        if stripTrailingToEdge?.isActive == true, !wantEdge {
+            stripTrailingToEdge?.isActive = false
+        }
+        if wantExpand, stripTrailingToExpand?.isActive != true {
+            stripTrailingToExpand?.isActive = true
+        }
+        if wantClear, stripTrailingToClear?.isActive != true {
+            stripTrailingToClear?.isActive = true
+        }
+        if wantEdge, stripTrailingToEdge?.isActive != true {
+            stripTrailingToEdge?.isActive = true
+        }
+        if chevronDownImage == nil {
+            let config = UIImage.SymbolConfiguration(
+                pointSize: 15, weight: .semibold)
+            chevronDownImage = UIImage(systemName: "chevron.down",
+                                       withConfiguration: config)
+            chevronUpImage = UIImage(systemName: "chevron.up",
+                                     withConfiguration: config)
+        }
+        let chevron = candidateExpanded ? chevronUpImage : chevronDownImage
+        if expandButton.currentImage !== chevron {
+            expandButton.setImage(chevron, for: .normal)
+        }
+        // Full-page panels (emoji/clipboard) also hide the top bar;
+        // refreshTopBar must not resurrect it over them.
+        let topHidden = show || panel == .emoji || panel == .clipboard
+        if topBar.isHidden != topHidden { topBar.isHidden = topHidden }
+        // Leaves also pause under heavy panels
+        // (settings/clipboard/emoji/symbols): nothing
+        // animates or recomposites glass unseen there.
+        leavesView.setPaused(
+            show || !(panel == .letters
+                      || panel == .numbers))
+        // Expanded grid must be frontmost on EVERY refresh, not
+        // only when the signature changes: the expand marker was
+        // brought to front above, and leaving it over the collapse
+        // button made layering depend on refresh history.
+        if show { view.bringSubviewToFront(expandOverlay) }
+        guard show else {
+            // Closing used to only hide the overlay: the
+            // full grid (yi: 155 buttons) stayed arranged
+            // in the hidden stack, so the pool quota trim
+            // removed buttons from the pool array while
+            // the superview kept them resident. Empty the
+            // tree on the show->hide transition (signature
+            // non-empty marks it), then trim pools to
+            // quota; reopening rebuilds from the pools.
+            expandPendingBuild = nil
+            expandPendingSignature = ""
+            if !expandSignature.isEmpty {
+                for arranged in expandStack.arrangedSubviews {
+                    (arranged as? UIStackView)?.arrangedSubviews
+                        .forEach { $0.removeFromSuperview() }
+                    arranged.removeFromSuperview()
+                }
+                expandSidebar.subviews.forEach {
+                    $0.removeFromSuperview()
+                }
+                trimExpandPoolsToQuota()
+                ArenaRelief.boundary()
+            }
+            expandSignature = ""
+            return
+        }
+        // Rebuilding the whole grid on every keystroke was a major
+        // source of lag; only rebuild when something actually changed.
+        // expandFullCacheKey in the signature: when the
+        // async full set lands for the same buffer, the
+        // grid must rebuild from the interim head set to
+        // the full set even though buffer/candidates did
+        // not change.
+        let signature = "\(buffer)|\(expandSingleOnly)|\(expandFilterConsumed)|\(candidates.count)|\(candidates.first?.text ?? "")|\(expandFullCacheKey)"
+        guard signature != expandSignature else { return }
+        // Scroll policy for the rebuild below: a fresh expansion
+        // (signature was cleared while hidden), a syllable-filter
+        // change or a 词频/单字 tab switch shows a different list,
+        // so it starts at the top. A buffer edit while expanded
+        // (typing/deleting with the grid open) keeps the position
+        // the user scrolled to, clamped to the new content --
+        // resetting on every keystroke threw them back to row one.
+        let resetExpandScroll = expandSignature.isEmpty
+            || expandFilterConsumed != expandLastFilterConsumed
+            || expandSingleOnly != expandLastSingleOnly
+            || expandResetPending
+        expandResetPending = false
+        let previousExpandOffsetY = expandScroll.contentOffset.y
+        expandSignature = signature
+        expandLastFilterConsumed = expandFilterConsumed
+        expandLastSingleOnly = expandSingleOnly
+        view.bringSubviewToFront(expandOverlay)
+        // Header like WeChat: code on the left (ni'hk), 词频/单字 tabs.
+        var pairs: [String] = []
+        if isQuanpin {
+            // Same segmentation as the composing preview
+            // (ni'hao, r'sh for jianpin initial units).
+            pairs = [QuanpinEngine.shared
+                .preview(for: buffer)
+                .replacingOccurrences(of: " ", with: "'")]
+        } else {
+            var rest = buffer
+            while rest.count >= 2 {
+                pairs.append(String(rest.prefix(2)))
+                rest = String(rest.dropFirst(2))
+            }
+            if !rest.isEmpty { pairs.append(rest) }
+        }
+        expandCodeLabel.text = pairs.joined(separator: "'")
+        // Empty old rows before reuse so pooled buttons
+        // are never still arranged in a previous row when
+        // handed out again; rows/separators/buttons all
+        // stay in their pools.
+        for arranged in expandStack.arrangedSubviews {
+            (arranged as? UIStackView)?.arrangedSubviews
+                .forEach { $0.removeFromSuperview() }
+            arranged.removeFromSuperview()
+        }
+        expandButtonCursor = 0
+        expandRowCursor = 0
+        expandSeparatorCursor = 0
+        expandSidebarCursor = 0
+        // Left sidebar: 全部 + one entry per syllable; tapping a syllable
+        // filters to candidates covering up to that syllable.
+        expandSidebar.subviews.forEach { $0.removeFromSuperview() }
+        // Jianpin buffers do not segment into syllables,
+        // so segmentBoundaries is empty. Sidebar entries
+        // are cumulative typed prefixes (r/rs/rsh,
+        // y/yh/yhl): each title is exactly the filter
+        // scope it selects, and every initial-unit parse
+        // boundary (r|sh and r|s|h) has an entry. Bare
+        // per-letter titles (r/s/h) mislabelled the
+        // consumed-2/3 filters.
+        let boundaries: [(title: String, consumed: Int)]
+        if isQuanpin {
+            let segmented = QuanpinEngine.shared
+                .segmentBoundaries(for: buffer)
+            boundaries = segmented.isEmpty
+                ? buffer.enumerated().map {
+                    (title: String(buffer.prefix(
+                        $0.offset + 1)),
+                     consumed: $0.offset + 1)
+                }
+                : segmented
+        } else {
+            boundaries = []
+        }
+        let syllables = isQuanpin
+            ? boundaries.map(\.title)
+            : pairs.map { PinyinDisplay.fullPinyin(for: $0) }
+        let sidebarItems = ["全部"] + syllables
+        let sidebarItemHeight: CGFloat = 42
+        for (itemIndex, title) in sidebarItems.enumerated() {
+            let consumed = isQuanpin
+                ? (itemIndex == 0 ? 0
+                   : boundaries[itemIndex - 1].consumed)
+                : itemIndex * 2
+            let button = nextExpandSidebarButton()
+            button.setTitle(title, for: .normal)
+            button.tag = consumed
+            button.backgroundColor = expandFilterConsumed == consumed
+                ? UIColor.systemGray4
+                : UIColor(white: 0, alpha: 0.01)
+            button.frame = CGRect(
+                x: 0, y: CGFloat(itemIndex) * sidebarItemHeight,
+                width: 64, height: sidebarItemHeight)
+            expandSidebar.addSubview(button)
+        }
+        expandSidebar.contentSize = CGSize(
+            width: 64,
+            height: CGFloat(sidebarItems.count) * sidebarItemHeight)
+        // Keep the scroll position across rebuilds (e.g. after
+        // tapping a syllable filter), clamped to the new content.
+        let maxSidebarOffset = max(
+            0, expandSidebar.contentSize.height
+                - expandSidebar.bounds.height)
+        if expandSidebar.contentOffset.y > maxSidebarOffset {
+            expandSidebar.contentOffset.y = maxSidebarOffset
+        }
+        // A syllable filter queries that prefix directly, so it always
+        // has words even when the full buffer is odd-length.
+        // The panel is the only tail consumer, so it asks
+        // for the full set here (engine-cached; typing with
+        // the panel open reuses it on backspace). The strip
+        // list in `candidates` is the head set and must not
+        // be scrolled as if it were the whole lane -- that
+        // is how yi lost 乙. Filtered prefixes likewise.
+        let filterBuffer = expandFilterConsumed == 0
+            ? buffer
+            : String(buffer.prefix(expandFilterConsumed))
+        let fullKey = filterBuffer + "\u{1}" + lastCommittedWord
+            + "\u{1}\(engineGeneration)"
+        var baseCandidates: [Candidate]
+        if expandFullCacheKey == fullKey {
+            baseCandidates = expandFullCache
+        } else {
+            // First open / filter switch used to compute
+            // the full set synchronously here, on the main
+            // thread, inside strip timing: a single 27ms
+            // strip-expand spike on device (1.1.27 log)
+            // while every prepared rebuild was ~1ms. Show
+            // what is already known now -- the head set
+            // for the unfiltered grid (its first 20 rows
+            // are the full set's first 20), the previous
+            // full set filtered to the prefix for a filter
+            // switch -- and prepare the real full set on
+            // candidateQueue; it lands in the cache and
+            // rebuilds the grid if the key is still
+            // current. The panel never blocks on compute
+            // or on the engine lock.
+            baseCandidates = expandFilterConsumed == 0
+                ? candidates
+                : expandFullCache.filter {
+                    $0.consumed <= expandFilterConsumed
+                }
+            prepareExpandFullAsync(
+                key: fullKey, filterBuffer: filterBuffer)
+        }
+        // Same cloud merge as the strip (unfiltered grid
+        // only): the full set is engine-only, so without
+        // this the yellow-cloud words vanished from the
+        // grid the moment the async full set landed.
+        if expandFilterConsumed == 0 {
+            mergeCloudDictCandidates(into: &baseCandidates)
+        }
+        // One candidate order, two generation depths: the
+        // head set's first 20 rows are the full set's first
+        // 20, the strip renders those, this panel scrolls
+        // the full set. No second query patches the
+        // list here any more -- the old prefixPartialCandidates
+        // append (and singleCharacters for the 单字 tab) were
+        // separate sources with separate caps, and the patch
+        // skipped single-syllable buffers, so yi lost 105 of
+        // its 135 characters in this panel. The 单字 tab is a
+        // filter over the same set: first-unit singles of
+        // the filtered buffer. Shuangpin unit = one code
+        // pair (consumed 2, or 1 for a one-letter buffer);
+        // quanpin unit = first syllable, whose length
+        // varies (a=1, yi=2, zhang=5) -- the old hardcoded
+        // 2 selected the wrong set for most quanpin
+        // buffers, and buffer.count ignored the sidebar
+        // filter.
+        let singleConsumed = isQuanpin
+            ? (QuanpinEngine.shared.segmentBoundaries(
+                for: filterBuffer).first?.consumed ?? 1)
+            : (filterBuffer.count == 1 ? 1 : 2)
+        let shown = expandSingleOnly
+            ? baseCandidates
+                .filter {
+                    $0.text.count == 1
+                        && $0.consumed == singleConsumed
+                }
+                .enumerated().map { ($0.offset, $0.element) }
+            : baseCandidates.enumerated().map { ($0.offset, $0.element) }
+        // WeChat-style variable cell widths at a fixed 20pt font:
+        // long candidates take a wider cell instead of shrinking.
+        // Cell width is the measured text width plus moderate
+        // padding (not rounded up to column multiples, which made
+        // a six-character candidate take over half the row and
+        // wrap alone). Cells are packed greedily and wrap to the
+        // next row only when they genuinely do not fit.
+        let gridWidth = max(view.bounds.width - 64, 200)
+        var currentRow: UIStackView?
+        var usedWidth: CGFloat = 0
+        var rowCount = 0
+        func flushRow() {
+            guard let row = currentRow else { return }
+            rowCount += 1
+            self.expandStack.addArrangedSubview(row)
+            self.expandStack.addArrangedSubview(
+                self.nextExpandSeparator(gridWidth: gridWidth))
+            currentRow = nil
+            usedWidth = 0
+        }
+        // Build the grid in chunks of 30 cells (60 made
+        // the synchronous first chunk the strip max,
+        // 27.70ms in the 1.0.5 log, strip max ==
+        // strip-expand max; ~25 cells are visible, the
+        // rest of the 120 budget lands over the next
+        // runloops): a full
+        // rebuild (yi: 135+ cells, style + constraints +
+        // stack arrange each) in one main-thread pass was
+        // the strip-expand 22.8ms single spike on device
+        // (1.1.29 log) while prepared rebuilds of small
+        // grids sat at ~1ms. Materialisation is also
+        // lazy: only the first budget of cells is built
+        // up front (enough for the visible rows plus
+        // the restored scroll offset); the rest are
+        // built when the user scrolls toward them
+        // (expandPendingBuild, driven from the pan
+        // handler). Building every cell of a 300-400
+        // candidate full set on open -- buttons, layers
+        // and gesture recognisers the user may never
+        // scroll to -- was the candBtn 312 / iosurface
+        // cohort in the 2026-12-15 log: pool quota only
+        // trimmed after close, so open-state allocation
+        // scaled with candidate count, not viewport.
+        // Allocation now scales with viewed content;
+        // the pool remains the reuse mechanism and the
+        // quota trim on close/hide/sweep is unchanged.
+        expandPendingBuild = nil
+        expandPendingSignature = ""
+        if resetExpandScroll {
+            expandScroll.setContentOffset(.zero,
+                                          animated: false)
+        }
+        var cellBudget = resetExpandScroll
+            ? 120
+            : max(120,
+                  Int(previousExpandOffsetY / 50.5) * 6 + 120)
+        var shownIndex = 0
+        var buildExpandChunk: (() -> Void)!
+        buildExpandChunk = { [weak self] in
+        guard let self else { return }
+        let chunkEnd = min(shown.count, shownIndex + 30)
+        while shownIndex < chunkEnd {
+            let (offset, candidate) = shown[shownIndex]
+            shownIndex += 1
+            let semibold = offset == 0 && !expandSingleOnly
+            let font = semibold ? Self.stripFontSemibold
+                : Self.stripFont
+            // Reuse the strip width cache (title+weight):
+            // measuring every grid cell uncached on each
+            // rebuild was a main-thread spike cohort.
+            let textWidth = cachedTitleWidth(
+                candidate.text, semibold: semibold) - 24
+            // 14pt padding each side; a small minimum keeps
+            // single-character cells comfortably tappable.
+            let cellWidth = min(
+                gridWidth, max(52, ceil(textWidth) + 28
+                    + (candidate.source == .cloudDict
+                        ? 14 : 0)))
+            if currentRow != nil, usedWidth + cellWidth > gridWidth {
+                flushRow()
+            }
+            if currentRow == nil {
+                currentRow = nextExpandRow()
+            }
+            // Pooled button, reconfigured in full: every
+            // property a previous grid cell mutated
+            // (title, font, color, insets, shrink, reset
+            // word, long-press flag, handler below) is
+            // reset here so reuse cannot leak stale state.
+            // Touch contract (14pt / 0.49s / suppressTap /
+            // 1% fill) is untouched.
+            let button = nextExpandButton()
+            styleStripButton(button, title: candidate.text,
+                             green: false, semibold: false,
+                             keepAttributed:
+                                candidate.source == .cloudDict)
+            button.resetWord = candidate.text
+            button.didLongPressReset = false
+            // Whole cell must be a real touch surface, not just
+            // the glyphs: invisible 1% fill over the full cell,
+            // no visible border.
+            button.backgroundColor = UIColor(white: 0, alpha: 0.01)
+            button.contentEdgeInsets = UIEdgeInsets(
+                top: 11, left: 2, bottom: 11, right: 2)
+            button.titleLabel?.font = font
+            // No font shrinking: the cell is wide enough. Only a
+            // candidate wider than the whole row may shrink to fit.
+            button.titleLabel?.adjustsFontSizeToFitWidth =
+                textWidth > gridWidth - 28
+            if offset == 0, !expandSingleOnly {
+                button.setTitleColor(primaryTextColor, for: .normal)
+            }
+            if candidate.source == .cloudDict {
+                let attributed = cloudDictAttributedTitle(
+                    candidate.text, font: font,
+                    color: offset == 0 && !expandSingleOnly
+                        ? primaryTextColor : candidateTextColor)
+                if button.currentAttributedTitle !== attributed {
+                    button.setAttributedTitle(attributed,
+                                              for: .normal)
+                }
+            }
+            // Same touch contract as the strip: tap a cell,
+            // select exactly that cell's candidate. No
+            // post-scroll guard swallowing the first tap.
+            // Weak button: a strong capture here formed a retain
+            // cycle (button -> onTap -> button), so every grid
+            // rebuild leaked the whole page of buttons and their
+            // gesture recognizers. The tap fires from the button's
+            // own touchesEnded, so it is alive when this runs.
+            button.onTap = { [weak self, weak button] in
+                guard let self, let button, !button.didLongPressReset
+                else { return }
+                self.feedback()
+                // Filtered/single-char grids are computed
+                // synchronously for a buffer prefix; only the
+                // unfiltered grid shares the async strip list.
+                if self.expandFilterConsumed == 0,
+                   !self.expandSingleOnly {
+                    self.selectCandidateTapped(candidate, index: offset)
+                } else {
+                    self.selectCandidate(candidate)
+                }
+            }
+            if let width = button.expandWidthConstraint {
+                width.constant = cellWidth
+            } else {
+                let width = button.widthAnchor.constraint(
+                    equalToConstant: cellWidth)
+                width.isActive = true
+                button.expandWidthConstraint = width
+            }
+            // Height constraint installed once at pool
+            // creation (nextExpandButton).
+            currentRow?.addArrangedSubview(button)
+            usedWidth += cellWidth
+        }
+        if shownIndex < shown.count {
+            if shownIndex < cellBudget {
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.candidateExpanded,
+                          self.expandSignature == signature
+                    else { return }
+                    buildExpandChunk()
+                }
+            } else {
+                // Pause: flush the partial row so the
+                // stack is valid, and park the
+                // continuation for the scroll handler.
+                flushRow()
+                self.expandPendingSignature = signature
+                self.expandPendingBuild = { [weak self] in
+                    guard let self, self.candidateExpanded,
+                          self.expandSignature == signature
+                    else { return }
+                    cellBudget += 120
+                    buildExpandChunk()
+                }
+            }
+            return
+        }
+        self.expandPendingBuild = nil
+        self.expandPendingSignature = ""
+        flushRow()
+        if resetExpandScroll {
+            expandScroll.setContentOffset(.zero, animated: false)
+        } else if expandScroll.bounds.height > 1 {
+            // Rows are 50pt + 0.5pt separator, stack padded 6pt
+            // top/bottom (see setupOverlays constraints). Clamp
+            // arithmetically instead of forcing a layout pass just
+            // to read the new contentSize. Skip while bounds are
+            // still zero so a not-yet-laid-out grid does not keep
+            // a stale offset that later shows blank space.
+            if Date() < expandPanMomentumUntil {
+                expandScroll.layer.removeAllAnimations()
+                expandPanMomentumUntil = .distantPast
+            }
+            let contentHeight = CGFloat(rowCount) * 50.5 + 12
+            let maxOffsetY = max(
+                0, contentHeight - expandScroll.bounds.height)
+            let offsetY = min(max(previousExpandOffsetY, 0), maxOffsetY)
+            if expandScroll.contentOffset.y != offsetY {
+                expandScroll.setContentOffset(
+                    CGPoint(x: 0, y: offsetY), animated: false)
+            }
+        }
+        }
+        buildExpandChunk()
+    }
+
+    /// Flat monochrome toolbar icon (SF Symbol), no emoji.
+    /// Rendered settings logo per appearance, cached
+    /// process-wide: setupTopBar re-runs on every view-
+    /// tree rebuild (each appear after teardown) and
+    /// re-rendering allocated a renderer + bitmap each
+    /// time for an identical 33.6pt image.
+    static var settingsLogoCache: [Bool: UIImage] = [:]
+
+    func updateSettingsLogo() {
+        guard let settingsButton else { return }
+        let dark = traitCollection.userInterfaceStyle == .dark
+        if let cached = Self.settingsLogoCache[dark] {
+            settingsButton.setImage(cached, for: .normal)
+            settingsButton.imageView?.contentMode = .scaleAspectFill
+            settingsButton.clipsToBounds = true
+            settingsButton.imageEdgeInsets = .zero
+            return
+        }
+        if let raw = UIImage(named: dark ? "logo-dark" : "logo-light") {
+            let size = CGSize(width: 33.6, height: 33.6)
+            let image = UIGraphicsImageRenderer(size: size).image { context in
+                // Logo sits inside the circle with padding, WeChat style,
+                // clipped round so its square background does not show.
+                let rect = CGRect(x: 6, y: 6, width: 21.6, height: 21.6)
+                context.cgContext.addEllipse(in: rect)
+                context.cgContext.clip()
+                raw.draw(in: rect)
+            }
+            let rendered = image.withRenderingMode(.alwaysOriginal)
+            Self.settingsLogoCache[dark] = rendered
+            settingsButton.setImage(rendered, for: .normal)
+            settingsButton.imageView?.contentMode = .scaleAspectFill
+            settingsButton.clipsToBounds = true
+            settingsButton.imageEdgeInsets = .zero
+        }
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        guard viewTreeBuilt else { return }
+        if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle {
+            updateSettingsLogo()
+        }
+    }
+
+    func toolbarButton(systemImage: String, size: CGFloat = 31.2,
+                               action: @escaping () -> Void) -> UIButton {
+        let button = UIButton(type: .system)
+        let config = UIImage.SymbolConfiguration(pointSize: 11.2, weight: .regular)
+        button.setImage(UIImage(systemName: systemImage, withConfiguration: config),
+                        for: .normal)
+        button.tintColor = KeyStyle.keyColor ?? .label
+        // Circular glass buttons, WeChat toolbar style.
+        button.backgroundColor = UIColor { $0.userInterfaceStyle == .dark
+            ? UIColor(white: 1, alpha: 0.14)
+            : UIColor(white: 1, alpha: 0.55) }
+        button.layer.cornerRadius = size / 2
+        button.layer.borderWidth = 0.5
+        button.layer.borderColor = UIColor(white: 1, alpha: 0.18).cgColor
+        button.widthAnchor.constraint(equalToConstant: size).isActive = true
+        button.heightAnchor.constraint(equalToConstant: size).isActive = true
+        button.addAction(UIAction { _ in action() }, for: .touchUpInside)
+        return button
+    }
+
+    var calcCandidates: [String] {
+        // Evaluated several times per top-bar refresh; cache by input.
+        if calcCacheKey == calcBuffer { return calcCacheValue }
+        let value = computeCalcCandidates()
+        calcCacheKey = calcBuffer
+        calcCacheValue = value
+        return value
+    }
+
+    private func computeCalcCandidates() -> [String] {
+        let expression = calcBuffer.hasSuffix("=")
+            ? String(calcBuffer.dropLast()) : calcBuffer
+        let operators: Set<Character> = ["+", "-", "×", "÷", "%", "*", "/"]
+        guard expression.contains(where: { operators.contains($0) }),
+              let last = expression.last, last.isNumber || last == ")",
+              let value = Calculator.evaluate(expression)
+        else { return [] }
+        let result = Calculator.format(value)
+        return ["\(expression)=\(result)", result]
+    }
+
+    func checkPendingPaste() {
+        let count = UIPasteboard.general.changeCount
+        guard count != lastPasteboardCount else { return }
+        lastPasteboardCount = count
+        guard hasFullAccess,
+              let text = UIPasteboard.general.string,
+              !text.isEmpty,
+              !LLMConfig.isExportedConfig(text) else { return }
+        pendingPaste = text
+        refreshTopBar()
+    }
+
+    func refreshTopBar() {
+        registerCatPatHook()
+        let perfT0 = CFAbsoluteTimeGetCurrent()
+        defer { PerfLog.record(&PerfLog.strip, perfT0) }
+        if buffer.isEmpty {
+            lastVisibleSignature = ""
+            candidateExpanded = false
+            if !previewLabel.isHidden { previewLabel.isHidden = true }
+        }
+        // Only expanded refreshes are strip-expand
+        // samples: recording every top-bar refresh
+        // diluted the stage with ~0ms closed samples
+        // and hid how often the grid actually rebuilds.
+        let expandT0 = CFAbsoluteTimeGetCurrent()
+        let wasExpanded = candidateExpanded
+        refreshExpandOverlay()
+        if wasExpanded {
+            PerfLog.recordStage("strip-expand", expandT0)
+        }
+        // Expanded grid covers the strip; don't rebuild hidden buttons.
+        if candidateExpanded, !buffer.isEmpty, !candidates.isEmpty { return }
+        let composing = !buffer.isEmpty || !calcCandidates.isEmpty
+            || !assocSuggestions.isEmpty || pendingPaste != nil
+        let toolbarHidden = composing || punctuationBarVisible
+            || panel == .numbers
+        let punctHidden = !(panel == .numbers && !composing
+                            && !punctuationBarVisible)
+        if numberPunctuationStack.isHidden != punctHidden {
+            numberPunctuationStack.isHidden = punctHidden
+        }
+        if toolbarStack.isHidden != toolbarHidden {
+            toolbarStack.isHidden = toolbarHidden
+        }
+        let containerHidden = !composing && !punctuationBarVisible
+        if candidateContainer.isHidden != containerHidden {
+            candidateContainer.isHidden = containerHidden
+        }
+        if punctuationBarVisible {
+            let marks = ["。", "？", "！", "、", "；", "：", "…", "—",
+                         "《", "》", "「", "」", "（", "）"]
+            setStrip(count: marks.count) { button, index in
+                styleStripButton(button, title: marks[index],
+                                 green: false, semibold: false)
+                button.tag = index
+                button.onTap = { [weak self] in
+                    guard let self else { return }
+                    self.punctuationBarVisible = false
+                    self.commitBuffer()
+                    self.insertPairedSymbol(marks[index])
+                    self.refreshTopBar()
+                }
+            }
+            return
+        }
+        guard composing else {
+            setStrip(count: 0) { _, _ in }
+            return
+        }
+        if buffer.isEmpty, let paste = pendingPaste {
+            // Display only a truncated preview at the normal
+            // candidate font size; the tap handler below still
+            // inserts the complete pasteboard text.
+            let displayTitle = truncatedPasteTitle(paste)
+            setStrip(count: 1) { button, _ in
+                styleStripButton(button, title: displayTitle,
+                                 green: true, semibold: false,
+                                 shrinkToFit: false)
+                button.tag = 0
+                button.onTap = { [weak self] in
+                    guard let self else { return }
+                    self.feedback()
+                    self.pendingPaste = nil
+                    self.textDocumentProxy.insertText(paste)
+                    self.refreshTopBar()
+                }
+            }
+            return
+        }
+        if buffer.isEmpty, calcCandidates.isEmpty, !assocSuggestions.isEmpty {
+            setStrip(count: assocSuggestions.count) { button, index in
+                let title = assocSuggestions[index]
+                if modelMarkedWords.contains(title) {
+                    // Blue diamond: on-device model phrase,
+                    // distinct from the cloud/LLM sparkle.
+                    if button.currentTitle != title {
+                        button.setTitle(title, for: .normal)
+                    }
+                    if button.currentAttributedTitle?.string
+                        != title + "◆" {
+                        let text = NSMutableAttributedString(
+                            string: title,
+                            attributes: [.font: UIFont.systemFont(ofSize: 20),
+                                         .foregroundColor: candidateTextColor])
+                        text.append(NSAttributedString(
+                            string: "◆",
+                            attributes: [.font: UIFont.systemFont(ofSize: 9),
+                                         .foregroundColor: UIColor.systemBlue,
+                                         .baselineOffset: 8]))
+                        button.setAttributedTitle(text, for: .normal)
+                    }
+                } else if llmMarkedWords.contains(title) {
+                    // Small sparkle marker for large-model suggestions.
+                    if button.currentTitle != title {
+                        button.setTitle(title, for: .normal)
+                    }
+                    if button.currentAttributedTitle?.string != title + "✦" {
+                        let text = NSMutableAttributedString(
+                            string: title,
+                            attributes: [.font: UIFont.systemFont(ofSize: 20),
+                                         .foregroundColor: candidateTextColor])
+                        text.append(NSAttributedString(
+                            string: "✦",
+                            attributes: [.font: UIFont.systemFont(ofSize: 10),
+                                         .foregroundColor: UIColor.systemGreen,
+                                         .baselineOffset: 8]))
+                        button.setAttributedTitle(text, for: .normal)
+                    }
+                } else {
+                    styleStripButton(button, title: title,
+                                     green: false, semibold: false)
+                }
+                button.tag = index
+                button.onTap = { [weak self] in
+                    guard let self else { return }
+                    self.feedback()
+                    self.selectAssoc(title)
+                }
+            }
+            return
+        }
+        if buffer.isEmpty, !calcCandidates.isEmpty {
+            setStrip(count: calcCandidates.count) { button, index in
+                let title = calcCandidates[index]
+                styleStripButton(button, title: title,
+                                 green: index == 0, semibold: index == 0)
+                button.tag = index
+                button.onTap = { [weak self] in
+                    guard let self else { return }
+                    self.feedback()
+                    self.selectCalcCandidate(title)
+                }
+            }
+            return
+        }
+        if !QuanpinEngine.shared.hasDictionary {
+            setStrip(count: 1) { button, _ in
+                styleStripButton(button, title: "未导入词库，点此去设置导入",
+                                 green: true, semibold: false)
+                button.tag = 0
+                button.onTap = { [weak self] in
+                    self?.showPanel(.settings)
+                }
+            }
+            return
+        }
+        // Rerank/cloud/LLM refreshes often land with the same
+        // visible candidates; rebuilding 20 buttons then is pure
+        // main-thread cost (strip p95 spike source). Same text +
+        // consumed = same tap behaviour, skip the rebuild.
+        let visibleSignature = candidates.prefix(20)
+            .map { "\($0.text)\u{2}\($0.consumed)\u{2}\($0.source)" }
+            .joined(separator: "\u{1}")
+        if visibleSignature == lastVisibleSignature,
+           !candidateScroll.isHidden {
+            return
+        }
+        lastVisibleSignature = visibleSignature
+        setStrip(count: min(candidates.count, 20)) { button, index in
+            let candidate = candidates[index]
+            styleStripButton(button, title: candidate.text,
+                             green: index == 0, semibold: index == 0,
+                             keepAttributed:
+                                candidate.source == .cloudDict)
+            if candidate.source == .cloudDict {
+                let attributed = cloudDictAttributedTitle(
+                    candidate.text,
+                    font: index == 0
+                        ? Self.stripFontSemibold
+                        : Self.stripFont,
+                    color: index == 0
+                        ? primaryTextColor : candidateTextColor)
+                if button.currentAttributedTitle !== attributed {
+                    button.setAttributedTitle(attributed,
+                                              for: .normal)
+                }
+            }
+            button.resetWord = candidate.text
+            button.tag = index
+            // Capture the candidate value, not button.tag: a
+            // deferred refresh between touch-down and up reassigns
+            // pooled buttons, and reading the then-current tag
+            // selected whatever word landed there instead.
+            button.onTap = { [weak self] in
+                guard let self else { return }
+                self.feedback()
+                self.selectCandidateTapped(candidate, index: index)
+            }
+        }
+    }
+
+    /// One-line preview for the paste candidate, truncated with an
+    /// ellipsis to the strip's visible width at the normal 20pt
+    /// candidate font. Never shrinks the font to squeeze a long
+    /// link into the bar; insertion uses the untruncated text.
+    private func truncatedPasteTitle(_ paste: String) -> String {
+        // Normalize only a bounded prefix: the old version
+        // split and re-joined the WHOLE paste (an array of
+        // every word plus a second full string) and then
+        // binary-searched widths over full-length prefixes,
+        // so a multi-MB paste cost several times its size
+        // on every top-bar refresh. The strip shows at most
+        // a few dozen characters; 200 normalized characters
+        // is far past any strip width at 20pt. The full
+        // text is untouched and still inserts whole.
+        var normalized = ""
+        normalized.reserveCapacity(208)
+        var pendingSpace = false
+        var hasMore = false
+        for character in paste {
+            if character.isWhitespace {
+                pendingSpace = !normalized.isEmpty
+                continue
+            }
+            if normalized.count >= 200 {
+                hasMore = true
+                break
+            }
+            if pendingSpace {
+                normalized.append(" ")
+                pendingSpace = false
+            }
+            normalized.append(character)
+        }
+        let stripWidth = candidateScroll.bounds.width > 0
+            ? candidateScroll.bounds.width : 340
+        // Candidate buttons have 12pt content insets on each side.
+        let maxTextWidth = max(80, stripWidth - 24)
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: Self.stripFont
+        ]
+        func width(of text: String) -> CGFloat {
+            (text as NSString).size(withAttributes: attributes).width
+        }
+        if !hasMore, width(of: normalized) <= maxTextWidth {
+            return normalized
+        }
+        let ellipsis = "…"
+        var low = 0
+        var high = normalized.count
+        while low < high {
+            let mid = (low + high + 1) / 2
+            let prefix = String(normalized.prefix(mid))
+            if width(of: prefix + ellipsis) <= maxTextWidth {
+                low = mid
+            } else {
+                high = mid - 1
+            }
+        }
+        return String(normalized.prefix(low)) + ellipsis
+    }
+
+    /// Candidate strip buttons live permanently in the stack and are
+    /// updated in place: tearing down and re-adding up to 20 arranged
+    /// subviews (plus re-measuring every title) on each keystroke was
+    /// a steady main-thread and layout cost.
+    private func setStrip(count: Int,
+                          configure: (CandidateButton, Int) -> Void) {
+        while stripButtons.count < count {
+            let button = makeCandidateButton()
+            stripButtons.append(button)
+            candidateScroll.addSubview(button)
+        }
+        // Manual frame layout with an explicit contentSize: the
+        // scrollable width is exactly the sum of the buttons'
+        // intrinsic widths, never left to Auto Layout to guess.
+        var x: CGFloat = 0
+        for (index, button) in stripButtons.enumerated() {
+            if index < count {
+                button.resetWord = nil
+                configure(button, index)
+                if button.isHidden { button.isHidden = false }
+                // Intrinsic-width measurement for up to 20 buttons on
+                // every keystroke is main-thread work in the touch
+                // path; candidate titles repeat, so cache by title.
+                // Measure the title text directly, not
+                // intrinsicContentSize: the latter runs the
+                // button's full layout on every new title, and
+                // strip refresh spikes measured 22ms p95.
+                // Width is text + 12pt insets each side.
+                let title = button.currentAttributedTitle?.string
+                    ?? button.currentTitle ?? ""
+                let semibold = button.titleLabel?.font
+                    == Self.stripFontSemibold
+                var width = cachedTitleWidth(
+                    title, semibold: semibold)
+                // A single item (paste candidate) fits the visible
+                // width; its title is pre-truncated with an ellipsis
+                // at the normal font size instead of shrinking.
+                // Long sentence candidates are capped per button.
+                if count == 1, candidateScroll.bounds.width > 0 {
+                    width = min(width, candidateScroll.bounds.width)
+                } else {
+                    width = min(width, 500)
+                }
+                let frame = CGRect(x: x, y: 0, width: width, height: 54)
+                if button.frame != frame { button.frame = frame }
+                x += width + 2
+            } else {
+                if !button.isHidden { button.isHidden = true }
+                // Drop the tap closure (the paste candidate's
+                // captures the whole pasteboard string) and
+                // the long-press word, so a hidden pooled
+                // button retains neither. Gesture, hit area
+                // and thresholds are untouched.
+                button.onTap = nil
+                button.resetWord = nil
+            }
+        }
+        let contentWidth = count > 0 ? x - 2 : 0
+        let contentSize = CGSize(width: contentWidth, height: 54)
+        if candidateScroll.contentSize != contentSize {
+            candidateScroll.contentSize = contentSize
+        }
+        // Reset to the first candidate only when the strip content
+        // actually changed (new buffer), never on a same-content
+        // refresh (LLM streaming, pasteboard timer) and never while
+        // the user is sliding the strip: resetting on every refresh
+        // snapped the strip back and read as "cannot slide".
+        let signature = stripButtons.prefix(count)
+            .map { $0.currentAttributedTitle?.string
+                ?? $0.currentTitle ?? "" }
+            .joined(separator: "\u{1}")
+        if signature != stripSignature {
+            stripSignature = signature
+            stripResetWork?.cancel()
+            stripResetWork = nil
+            if candidateScroll.contentOffset != .zero {
+                if !stripPanDragging,
+                   Date() >= stripPanMomentumUntil,
+                   !candidateScroll.isDragging,
+                   !candidateScroll.isDecelerating {
+                    candidateScroll.setContentOffset(.zero,
+                                                   animated: false)
+                } else {
+                    // Content changed while the strip was still
+                    // sliding (e.g. flick far, tap a candidate,
+                    // remaining buffer gets fresh candidates):
+                    // the reset must not be dropped just because
+                    // momentum is running, or the new list stays
+                    // scrolled to the old position. Defer it to
+                    // when momentum ends; a new pan cancels it.
+                    let delay = max(
+                        0.05,
+                        stripPanMomentumUntil.timeIntervalSinceNow)
+                    let work = DispatchWorkItem { [weak self] in
+                        guard let self, !self.stripPanDragging
+                        else { return }
+                        self.candidateScroll.layer
+                            .removeAllAnimations()
+                        self.candidateScroll.setContentOffset(
+                            .zero, animated: false)
+                    }
+                    stripResetWork = work
+                    DispatchQueue.main.asyncAfter(
+                        deadline: .now() + delay, execute: work)
+                }
+            }
+        }
+    }
+
+    private static let stripFont = UIFont.systemFont(ofSize: 20)
+    private static let stripFontSemibold =
+        UIFont.systemFont(ofSize: 20, weight: .semibold)
+
+    /// Only touch properties that actually changed, so unchanged
+    /// buttons keep their measured intrinsic size.
+    private func styleStripButton(_ button: CandidateButton, title: String,
+                                  green: Bool, semibold: Bool,
+                                  shrinkToFit: Bool = true,
+                                  keepAttributed: Bool = false) {
+        if !keepAttributed, button.currentAttributedTitle != nil {
+            button.setAttributedTitle(nil, for: .normal)
+        }
+        if button.currentTitle != title {
+            button.setTitle(title, for: .normal)
+        }
+        let font = semibold ? Self.stripFontSemibold : Self.stripFont
+        if button.titleLabel?.font != font {
+            button.titleLabel?.font = font
+        }
+        let color: UIColor = green ? primaryTextColor : candidateTextColor
+        if button.titleColor(for: .normal) != color {
+            button.setTitleColor(color, for: .normal)
+        }
+        // Font shrinking measurement only for long titles. The
+        // paste preview opts out: it is truncated with an ellipsis
+        // and must stay at the normal candidate font size. Reset
+        // both properties on every call because buttons are pooled.
+        let shrink = shrinkToFit && title.count > 8
+        if button.titleLabel?.adjustsFontSizeToFitWidth != shrink {
+            button.titleLabel?.adjustsFontSizeToFitWidth = shrink
+        }
+        let lineBreakMode: NSLineBreakMode = shrinkToFit
+            ? .byClipping : .byTruncatingTail
+        if button.titleLabel?.lineBreakMode != lineBreakMode {
+            button.titleLabel?.lineBreakMode = lineBreakMode
+        }
+    }
+
+    /// Yellow cloud marker for cloud-dictionary
+    /// candidates (云端词库候选), as a small superscript
+    /// SF Symbol attachment after the word. Distinct
+    /// from cloud LLM association (green star) and
+    /// local model association (blue diamond). The
+    /// attachment is ~13pt wide, so the button grows by
+    /// that much and the word itself never shrinks or
+    /// shifts; touch handling is the button's own and
+    /// unchanged. Cached: strip rebuilds are per
+    /// keystroke and must not re-render the symbol.
+    private static let cloudDictMarker: NSAttributedString = {
+        let config = UIImage.SymbolConfiguration(
+            pointSize: 10, weight: .semibold)
+        let image = UIImage(systemName: "cloud.fill",
+                            withConfiguration: config)?
+            .withTintColor(.systemYellow,
+                           renderingMode: .alwaysOriginal)
+        let attachment = NSTextAttachment()
+        attachment.image = image
+        if let image {
+            attachment.bounds = CGRect(
+                x: 0, y: 7, width: image.size.width,
+                height: image.size.height)
+        }
+        return NSAttributedString(attachment: attachment)
+    }()
+
+    /// Cached strip/expand title width (text + 24):
+    /// both rebuild paths measured and capped the same
+    /// cache with duplicated code before.
+    private func cachedTitleWidth(
+        _ title: String, semibold: Bool) -> CGFloat {
+        let key = title + (semibold ? "\u{2}b" : "\u{2}r")
+        if let cached = stripWidthCache[key] { return cached }
+        let font = semibold ? Self.stripFontSemibold
+            : Self.stripFont
+        let width = ceil((title as NSString).size(
+            withAttributes: [.font: font]).width) + 24
+        stripWidthCache[key] = width
+        return width
+    }
+
+    private func cloudDictAttributedTitle(
+        _ title: String, font: UIFont, color: UIColor
+    ) -> NSAttributedString {
+        let key = title + (font == Self.stripFontSemibold
+            ? "\u{2}b" : "\u{2}r")
+            + "\u{2}" + (KeyboardColorHex.hex(color) ?? "sys")
+        if let cached = cloudTitleCache[key] { return cached }
+        let text = NSMutableAttributedString(
+            string: title,
+            attributes: [.font: font,
+                         .foregroundColor: color])
+        text.append(Self.cloudDictMarker)
+        cloudTitleCache[key] = text
+        return text
+    }
+
+    private func makeCandidateButton() -> CandidateButton {
+        let button = CandidateButton(frame: .zero)
+        let longPress = UILongPressGestureRecognizer(
+            target: self, action: #selector(candidateLongPressed(_:)))
+        longPress.delaysTouchesEnded = false
+        // Default cancelsTouchesInView=true would cancel the
+        // candidate's own touch when the hold recognises; the
+        // <0.49s duration guard already prevents commit-on-reset.
+        longPress.cancelsTouchesInView = false
+        // Never hold the touch back from the strip's scroll pan:
+        // sliding past allowableMovement fails the long press and
+        // the pan takes over; a stationary hold still resets.
+        longPress.delaysTouchesBegan = false
+        longPress.allowableMovement = 10
+        longPress.minimumPressDuration = 1.0
+        button.addGestureRecognizer(longPress)
+        button.titleLabel?.font = Self.stripFont
+        button.setTitleColor(.label, for: .normal)
+        button.contentEdgeInsets = UIEdgeInsets(
+            top: 15, left: 12, bottom: 9, right: 12)
+        // Never let the stack squeeze buttons to fit the frame:
+        // intrinsic widths must overflow into scrollable content.
+        button.setContentCompressionResistancePriority(
+            .required, for: .horizontal)
+        button.setContentHuggingPriority(.required, for: .horizontal)
+        button.titleLabel?.minimumScaleFactor = 0.55
+        button.titleLabel?.lineBreakMode = .byClipping
+        return button
+    }
+
+    /// Replace the typed expression in the text field with the candidate.
+    func selectCalcCandidate(_ title: String) {
+        for _ in calcBuffer { textDocumentProxy.deleteBackward() }
+        textDocumentProxy.insertText(title)
+        calcBuffer = ""
+        refreshTopBar()
+    }
+
+}

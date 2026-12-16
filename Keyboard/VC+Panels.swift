@@ -1,0 +1,1564 @@
+import Darwin
+import UIKit
+
+extension KeyboardViewController {
+    // MARK: - Content / panels
+
+    func setupContent() {
+        contentView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(contentView)
+        contentTopConstraint = contentView.topAnchor.constraint(
+            equalTo: topBar.bottomAnchor)
+        NSLayoutConstraint.activate([
+            contentTopConstraint!,
+            contentView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            contentView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            contentView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        ])
+    }
+
+    func setupOverlays() {
+        flashLabel.font = .systemFont(ofSize: 15, weight: .medium)
+        flashLabel.textColor = .white
+        flashLabel.backgroundColor = UIColor.black.withAlphaComponent(0.75)
+        flashLabel.layer.cornerRadius = 8
+        flashLabel.layer.masksToBounds = true
+        flashLabel.textAlignment = .center
+        flashLabel.isHidden = true
+        view.addSubview(flashLabel)
+    }
+
+    func flash(_ message: String) {
+        flashLabel.text = message
+        flashLabel.sizeToFit()
+        let width = flashLabel.bounds.width + 28
+        flashLabel.frame = CGRect(x: (view.bounds.width - width) / 2, y: 52, width: width, height: 34)
+        flashLabel.isHidden = false
+        flashLabel.alpha = 1
+        UIView.animate(withDuration: 0.3, delay: 1.1, options: []) {
+            self.flashLabel.alpha = 0
+        } completion: { _ in
+            self.flashLabel.isHidden = true
+        }
+    }
+
+    func viewCount(_ root: UIView) -> Int {
+        1 + root.subviews.reduce(0) { $0 + viewCount($1) }
+    }
+
+    private func resetKeyTransients(in root: UIView) {
+        for sub in root.subviews {
+            if let key = sub as? KeyButton {
+                key.resetTransientState()
+            } else if let key = sub as? DeleteKey {
+                key.resetTransientState()
+            } else {
+                resetKeyTransients(in: sub)
+            }
+        }
+    }
+
+    func showPanel(_ newPanel: Panel,
+                           restoring: Bool = false) {
+        // Footprint snapshot only: recursively counting
+        // views twice per switch (and a pressure-relief
+        // sweep after every switch) put diagnostic cost on
+        // the panel-switch hot path. View count is taken
+        // once when the log is copied; arena return happens
+        // on hide / memory warning / clipboard close
+        // (ClipboardStore.unload), not per switch.
+        let panelBeforeMB = PerfLog.footprintMB()
+        PerfLog.recordPanel("\(panel)->\(newPanel)",
+                            phase: "before")
+        // Panel close baseline: footprint before leaving
+        // a non-letters panel for letters, compared with
+        // next-runloop after in the async snapshot below.
+        let closingPanel = panel != .letters
+            && newPanel == .letters ? "\(panel)" : nil
+        let closingMemBefore = closingPanel == nil
+            ? 0 : PerfLog.footprintMB()
+        let closingClipboard = panel == .clipboard
+            && newPanel != .clipboard
+        // Leaving any heavy panel frees its whole tree
+        // below (symbols/emoji/settings/clipboard are
+        // built fresh per open). Only clipboard used to
+        // return those arena pages; the others sat in
+        // the arena as fragmentation. Heavy-panel closes
+        // are not the typing hot path (letters<->numbers
+        // still never sweeps), so relieve on all of them
+        // in the next-runloop snapshot below.
+        let closingHeavy = heavyPanelView != nil
+            && panel != newPanel
+        if closingClipboard {
+            ClipboardStore.shared.unload()
+        }
+        // Restoring after teardown is not a user panel
+        // switch: keep buffer/LLM state as it was.
+        if !restoring, newPanel != .letters { clearLLMSuggestions() }
+        if !restoring, newPanel != .letters {
+            commitBuffer(clearCalc: newPanel != .numbers && newPanel != .symbols)
+        }
+        panel = newPanel
+        // Clipboard replaces the whole keyboard, WeChat style: no
+        // toolbar above it and no bottom bar below.
+        let fullPage = newPanel == .clipboard || newPanel == .emoji
+        topBar.isHidden = fullPage
+        // Full-page panels sit at the very top, giving the content the
+        // 54pt the toolbar used to take.
+        contentTopConstraint?.constant = fullPage ? -54 : 0
+        // F3: cached letters/numbers stay in the tree
+        // hidden (isHidden also drops them from hit
+        // testing); the previous heavy panel is released.
+        // Hiding (not removing) skips willMove(toWindow:),
+        // so run the keys' leave-window cleanup (long-press
+        // timer, popup, options, delete repeat) here.
+        if newPanel != .letters, let letters = lettersPanel,
+           letters.superview != nil {
+            resetKeyTransients(in: letters)
+        }
+        if newPanel != .numbers, let numbers = numbersPanel,
+           numbers.superview != nil {
+            resetKeyTransients(in: numbers)
+        }
+        // Detach (not isHidden) the panel being left: a
+        // hidden glass tree keeps its IOSurface backdrop
+        // resident (letters+numbers both cached = 61
+        // glass surfaces, iosurface 12.7MB long-session).
+        // The view objects stay cached for reuse, so
+        // switching back is a re-attach, not a rebuild;
+        // constraints to contentView are dropped by
+        // removeFromSuperview and re-added below.
+        if newPanel != .letters {
+            lettersPanel?.removeFromSuperview()
+        }
+        if newPanel != .numbers {
+            numbersPanel?.removeFromSuperview()
+        }
+        heavyPanelView?.removeFromSuperview()
+        heavyPanelView = nil
+        // Closing a heavy panel: return its arena pages
+        // BEFORE the incoming panel attaches and its
+        // glass surfaces allocate. Relief used to run in
+        // the next-runloop snapshot, after letters had
+        // re-attached on top of the settings tree's
+        // still-resident pages -- settings->letters
+        // transient peak 54.6MB on device (1.1.29 log)
+        // while steady mem was 32.4. Panel switches are
+        // not the typing hot path; one synchronous sweep
+        // here is cheaper than the peak it removes.
+        // Opening a heavy panel likewise sweeps the
+        // detached letters/numbers pages before the
+        // heavy tree builds over them.
+        if closingHeavy
+            || (newPanel != .letters && newPanel != .numbers) {
+            ArenaRelief.boundary()
+        }
+        let built: UIView
+        switch newPanel {
+        case .letters:
+            if let cached = lettersPanel {
+                built = cached
+                shiftButton = lettersShiftButton
+                toggleButton = lettersToggleButton
+                spaceButton = lettersSpaceButton
+                returnButton = lettersReturnButton
+                // Shift state may have changed while the
+                // panel was hidden (auto-cap, drag undo).
+                shiftButton?.setTitle(
+                    capsLock ? "\u{2B06}"
+                        : (shiftOn ? "\u{21EA}" : "\u{21E7}"))
+            } else {
+                built = buildLetters()
+                lettersPanel = built
+                lettersShiftButton = shiftButton
+                lettersToggleButton = toggleButton
+                lettersSpaceButton = spaceButton
+                lettersReturnButton = returnButton
+            }
+        case .numbers:
+            if let cached = numbersPanel {
+                built = cached
+                returnButton = numbersReturnButton
+            } else {
+                built = buildNumbers()
+                numbersPanel = built
+                numbersReturnButton = returnButton
+            }
+        case .symbols:
+            built = makeSymbolPanel()
+            heavyPanelView = built
+        case .emoji:
+            built = makeEmojiPanel()
+            heavyPanelView = built
+        case .clipboard:
+            built = makeClipboardPanel()
+            heavyPanelView = built
+        case .settings:
+            built = makeSettingsPanel()
+            heavyPanelView = built
+        }
+        // Heavy panels (settings/emoji/clipboard/symbols)
+        // sit over letters+numbers trees whose glass
+        // surfaces stay resident hidden (settings scene
+        // mem +3.3MB on device). Numbers is the
+        // reclaimable one (letters is the typing home);
+        // it rebuilds on the next 123 tap, same as the
+        // pressure-full path.
+        // (Numbers used to be nilled here; detach above
+        // already releases its glass surfaces while the
+        // cached tree makes the next 123 tap instant.)
+        built.isHidden = false
+        if built.superview == nil {
+            built.translatesAutoresizingMaskIntoConstraints = false
+            contentView.addSubview(built)
+            NSLayoutConstraint.activate([
+                built.topAnchor.constraint(equalTo: contentView.topAnchor),
+                built.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+                built.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+                built.trailingAnchor.constraint(equalTo: contentView.trailingAnchor)
+            ])
+        }
+        updateReturnKeyTitle()
+        updateToggleTitles()
+        refreshTopBar()
+        refreshCatVisibility()
+        // Idle relief was only scheduled from the typing
+        // path (scheduleCandidateRefresh): a session that
+        // ends in panel switches / commits never swept,
+        // so allocated sat at the session peak (frag
+        // 53-70 on device). Schedule here too; it still
+        // fires only after 4s with no key press,
+        // at most once per 30s, cancelled by typing.
+        scheduleIdleArenaRelief()
+        // Snapshot after the old panel is out of the tree;
+        // next runloop so its deallocation has landed.
+        // Closing a heavy panel drops its tree (and, for
+        // clipboard, the decoded history), so it returns
+        // the arena pages; letters<->numbers switches,
+        // which only hide/show cached panels, do not.
+        let label = "\(newPanel)"
+        DispatchQueue.main.async {
+            if closingHeavy {
+                ArenaRelief.boundary()
+            }
+            PerfLog.recordPanel(label, phase: "after")
+            PerfLog.recordStageDelta(
+                "panelBuild", beforeMB: panelBeforeMB)
+            if let closingPanel {
+                let afterMB = PerfLog.footprintMB()
+                // Settled sample: CA surface release for
+                // the closed panel and letters' surface
+                // re-attach both land after the next
+                // runloop; only the +0.6s value can tell
+                // a close leak from surface churn.
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + 0.6
+                ) {
+                    PerfLog.recordPanelClose(
+                        from: closingPanel,
+                        beforeMB: closingMemBefore,
+                        afterMB: afterMB,
+                        delayedMB: PerfLog.footprintMB())
+                }
+            }
+        }
+    }
+
+    private func rowStack(_ views: [UIView], spacing: CGFloat = 5) -> UIStackView {
+        let stack = UIStackView(arrangedSubviews: views)
+        stack.axis = .horizontal
+        stack.spacing = spacing
+        stack.distribution = .fill
+        return stack
+    }
+
+    private func verticalStack(_ rows: [UIView], spacing: CGFloat = 10) -> UIStackView {
+        let stack = UIStackView(arrangedSubviews: rows)
+        stack.axis = .vertical
+        stack.spacing = spacing
+        stack.distribution = .fillEqually
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.layoutMargins = UIEdgeInsets(top: 4, left: 6, bottom: 6, right: 6)
+        return stack
+    }
+
+    /// Natural-code final （韵母） shown under each main letter as a hint.
+    private static let finalHints: [String: String] = [
+        "Q": "iu", "W": "ia/ua", "E": "ei", "R": "uan", "T": "üe",
+        "Y": "ing/uai", "U": "sh", "I": "ch", "O": "uo", "P": "un",
+        "A": "a", "S": "ong", "D": "uang", "F": "en", "G": "eng",
+        "H": "ang", "J": "an", "K": "ao", "L": "ai",
+        "Z": "ei", "X": "ie", "C": "iao", "V": "ui", "B": "ou",
+        "N": "in", "M": "ian"
+    ]
+
+    private func letterKey(_ letter: String, alternate: String?) -> KeyButton {
+        let key = KeyButton(title: letter, alternate: alternate,
+                            hint: Self.finalHints[letter])
+        key.setHintHidden(isQuanpin)
+        letterKeyButtons.append(key)
+        key.keyBackground = keyColor
+        key.setTitleColor(KeyStyle.keyColor ?? .label)
+        key.onTap = { [weak self] in
+            guard let self else { return }
+            // Touch-down counts immediately (WeChat/system style).
+            self.pendingTouchDownCount += 1
+            self.letterTapped(letter)
+        }
+        key.longPressOptions = alternate.map { [letter, $0, letter.lowercased()] }
+            ?? [letter, letter.lowercased()]
+        key.onPickOption = { [weak self] option in
+            guard let self else { return }
+            self.feedback()
+            self.commitBuffer()
+            if option.count == 1, option.first!.isLetter {
+                self.textDocumentProxy.insertText(self.autoSpaced(option))
+            } else {
+                self.insertPairedSymbol(option)
+            }
+            self.refreshTopBar()
+        }
+        key.onTouchUp = { [weak self] in
+            guard let self else { return }
+            self.pendingTouchDownCount = max(0, self.pendingTouchDownCount - 1)
+            self.updateComposingPreview()
+            if self.pendingTouchDownCount == 0 {
+                // Gap between two fast keys has count 0. Cloud
+                // and LLM must not rebuild the strip here either:
+                // they go through the same window as local
+                // landings. Outside the window, surface now.
+                if self.shouldDeferStripRefresh {
+                    self.mergeCloudDictCandidates(refresh: false)
+                    self.scheduleDeferredStripRefresh()
+                } else {
+                    self.surfacePendingLLMSentence()
+                    self.mergeCloudDictCandidates()
+                    if self.applyPendingRerank() {
+                        self.refreshTopBar()
+                    }
+                }
+            }
+        }
+        key.firesOnTouchDown = true
+        key.repeatsOnExtraTouch = true
+        key.onUndoTouchDown = { [weak self] in
+            guard let self else { return }
+            self.pendingTouchDownCount = max(0, self.pendingTouchDownCount - 1)
+            if self.chineseMode, !self.shiftOn, !self.capsLock {
+                // Only undo if this letter is still last; if later
+                // letters already landed, deleting would eat one of them.
+                if self.buffer.last == letter.lowercased().first {
+                    self.buffer.removeLast()
+                    self.refreshCandidates()
+                }
+            } else {
+                let before = (self.textDocumentProxy
+                    .documentContextBeforeInput ?? "").lowercased()
+                if before.hasSuffix(letter.lowercased()) {
+                    self.textDocumentProxy.deleteBackward()
+                    // The letter brought an auto space: undo both.
+                    if self.lastLetterAutoSpaced,
+                       before.hasSuffix(" " + letter.lowercased()) {
+                        self.textDocumentProxy.deleteBackward()
+                    }
+                    self.lastLetterAutoSpaced = false
+                }
+            }
+        }
+        attachCursorDrag(to: key)
+        if let alternate {
+            key.onAlternate = { [weak self] in
+                guard let self else { return }
+                self.feedback()
+                self.commitBuffer()
+                if alternate.count == 1, let digit = alternate.first,
+                   digit.isASCII, digit.isNumber {
+                    self.textDocumentProxy.insertText(
+                        self.autoSpaced(alternate))
+                } else {
+                    self.insertPairedSymbol(alternate)
+                }
+            }
+        }
+        return key
+    }
+
+    /// Function keys default to touch-up; callers opt into
+    /// touch-down per key (Shift/123/toggle/返回) where rollover
+    /// order matters and the action is undoable or a panel
+    /// switch. Return deliberately stays touch-up (send +
+    /// long-press newline cannot be undone).
+    private func functionKey(_ title: String, fontSize: CGFloat = 17,
+                             action: @escaping () -> Void) -> KeyButton {
+        let key = KeyButton(title: title, fontSize: fontSize)
+        key.keyBackground = functionKeyColor
+        key.setTitleColor(KeyStyle.keyColor ?? .label)
+        key.onTap = { [weak self] in
+            self?.feedback()
+            action()
+        }
+        attachCursorDrag(to: key)
+        return key
+    }
+
+    private func makeDeleteKey() -> DeleteKey {
+        let key = DeleteKey()
+        key.keyBackground = functionKeyColor
+        key.onDeleteStep = { [weak self] in self?.deleteStep() }
+        key.onTapHaptic = { [weak self] in self?.feedback() }
+        key.onRestoreStep = { [weak self] _ in self?.restoreStep() }
+        key.onTouchEnded = { [weak self] in
+            self?.deleteRestoreStack = []
+        }
+        key.onDeleteParagraph = { [weak self] in
+            guard let self else { return nil }
+            // Swipe up clears the composition first: while
+            // candidates are showing, the uncommitted buffer
+            // is what the user means to throw away, not the
+            // committed text behind it. Only an empty buffer
+            // lets the swipe reach the paragraph. The touch
+            // already deleted one buffer letter on touch-down
+            // (maybe the last one), so buffer letters deleted
+            // during this same hold count as composition too
+            // and are merged back for swipe-down restore.
+            var cleared = self.buffer
+            var heldLetters: [Character] = []
+            while let last = self.deleteRestoreStack.last,
+                  case .bufferLetter(let letter) = last {
+                heldLetters.append(letter)
+                self.deleteRestoreStack.removeLast()
+            }
+            if !cleared.isEmpty || !heldLetters.isEmpty {
+                cleared += String(heldLetters)
+                self.deleteRestoreStack.append(.bufferText(
+                    cleared,
+                    pickCode: self.composingPickCode,
+                    pickText: self.composingPickText,
+                    pickCount: self.composingPickCount))
+                self.buffer = ""
+                self.composingHostContext = nil
+                self.resetComposingPicks()
+                self.refreshCandidates()
+                return cleared
+            }
+            guard let before = self.textDocumentProxy
+                    .documentContextBeforeInput, !before.isEmpty else { return nil }
+            let paragraph: String
+            if let newline = before.lastIndex(of: "\n") {
+                paragraph = String(before[before.index(after: newline)...])
+            } else {
+                paragraph = before
+            }
+            guard !paragraph.isEmpty else { return nil }
+            for _ in paragraph { self.textDocumentProxy.deleteBackward() }
+            return paragraph
+        }
+        return key
+    }
+
+    /// Read the host context once for a new cursor drag.
+    /// Call AFTER commitBuffer, so the text includes the just
+    /// committed candidate and the cursor sits after it.
+    private func beginCursorDragCache() {
+        let before = textDocumentProxy.documentContextBeforeInput ?? ""
+        let after = textDocumentProxy.documentContextAfterInput ?? ""
+        cursorDragText = Array(before + after)
+        cursorDragBeforeCount = before.count
+        cursorDragAfterCount = after.count
+        cursorDragAppliedOffset = 0
+    }
+
+    private func endCursorDragCache() {
+        cursorDragText = nil
+        cursorDragBeforeCount = nil
+        cursorDragAfterCount = nil
+        cursorDragAppliedOffset = 0
+    }
+
+    /// Sliding on any key except delete moves the cursor, no prompt shown.
+    /// `shouldCommitBuffer` lets the space key refuse the drag-begin
+    /// commit when rollover input changed the composition after
+    /// its touch-down firing (see configureSpaceKey).
+    private func attachCursorDrag(
+        to key: KeyButton,
+        shouldCommitBuffer: @escaping () -> Bool = { true }
+    ) {
+        key.onDragBegan = { [weak self] in
+            guard let self else { return }
+            if shouldCommitBuffer() { self.commitBuffer() }
+            self.cursorDragLast = .zero
+            self.cursorDragRemainderX = 0
+            self.cursorDragRemainderY = 0
+            self.beginCursorDragCache()
+        }
+        key.onDragChanged = { [weak self] translation in
+            self?.cursorDragged(translation)
+        }
+        key.onDragEnded = { [weak self] in
+            self?.endCursorDragCache()
+        }
+        key.onDragArmed = { }
+    }
+
+    /// Space fires on touch-down like letter keys: with touch-up
+    /// firing, a rollover letter landing before the space finger
+    /// lifted joined the buffer first and the space then selected
+    /// a candidate for the wrong code. If the press turns into a
+    /// cursor drag, onUndoTouchDown reverts the branches that a
+    /// drag never used to commit (see spaceTapped).
+    private func configureSpaceKey(_ space: KeyButton) {
+        space.firesOnTouchDown = true
+        var undoTouchDown: (() -> Void)?
+        var commitTouchDown: (() -> Void)?
+        // Composition state right after this press fired. If
+        // rollover input changes it before the press turns into
+        // a cursor drag, drag-begin must not commit that new
+        // buffer/calculation as a side effect of sliding.
+        var stateAfterTouchDown: (bufferGeneration: Int, calc: String)?
+        space.onTap = { [weak self] in
+            guard let self else { return }
+            let result = self.spaceTapped()
+            undoTouchDown = result.undo
+            commitTouchDown = result.commit
+            stateAfterTouchDown = (self.bufferEditGeneration,
+                                   self.calcBuffer)
+        }
+        space.onTouchUp = {
+            // The press stood (not reclassified as a drag):
+            // deferred side effects (association bigram learning)
+            // may now land.
+            let commit = commitTouchDown
+            commitTouchDown = nil
+            undoTouchDown = nil
+            stateAfterTouchDown = nil
+            commit?()
+        }
+        space.onUndoTouchDown = { [weak self] in
+            // Reclassified as a drag: drop deferred learning and
+            // invalidate any LLM prediction scheduled by the
+            // press, even when the undo's own guards fall through
+            // (rollover input already landed) -- its streamed
+            // words must not refill the restored association bar.
+            commitTouchDown = nil
+            self?.invalidateLLMPrediction()
+            undoTouchDown?()
+            undoTouchDown = nil
+        }
+        attachCursorDrag(to: space) { [weak self] in
+            guard let self, let state = stateAfterTouchDown
+            else { return true }
+            return self.bufferEditGeneration == state.bufferGeneration
+                && self.calcBuffer == state.calc
+        }
+    }
+
+    private func makeSpaceKey(title: String) -> KeyButton {
+        let space = KeyButton(title: title, fontSize: 15)
+        space.keyBackground = keyColor
+        space.setTitleColor(KeyStyle.keyColor?.withAlphaComponent(0.65) ?? .secondaryLabel)
+        configureSpaceKey(space)
+        spaceButton = space
+        return space
+    }
+
+    /// Strip position for a pan translation: 1:1 with the finger,
+    /// light rubber-banding past either end.
+    private func applyStripPanOffset(translationX: CGFloat) {
+        let maxOffset = max(
+            0, candidateScroll.contentSize.width
+                - candidateScroll.bounds.width)
+        var offset = stripPanStartOffset
+            - (translationX - stripPanStartTranslationX)
+        // Light rubber-banding past either end.
+        if offset < 0 { offset *= 0.35 }
+        if offset > maxOffset {
+            offset = maxOffset + (offset - maxOffset) * 0.35
+        }
+        candidateScroll.contentOffset = CGPoint(x: offset, y: 0)
+    }
+
+    /// Manual candidate-strip pan: drives contentOffset directly.
+    @objc func stripPanned(_ recognizer: UIPanGestureRecognizer) {
+        // Measure translation/velocity in topBar, NOT candidateScroll:
+        // a scroll view's bounds origin is its contentOffset, so
+        // translation measured inside it shrinks as the offset grows
+        // and the strip followed the finger at half speed
+        // ("跟不住"). topBar does not scroll, so mapping is 1:1.
+        let translation = recognizer.translation(in: topBar)
+        switch recognizer.state {
+        case .began:
+            stripResetWork?.cancel()
+            stripResetWork = nil
+            // Grabbing the strip mid-momentum: freeze it where it
+            // visually is instead of jumping to the animation target.
+            if Date() < stripPanMomentumUntil,
+               let presentation = candidateScroll.layer.presentation() {
+                candidateScroll.contentOffset = CGPoint(
+                    x: presentation.bounds.origin.x, y: 0)
+                candidateScroll.layer.removeAllAnimations()
+            }
+            stripPanMomentumUntil = .distantPast
+            stripPanStartOffset = candidateScroll.contentOffset.x
+            // No dead zone: anchor translation at the touch point
+            // (0), not at a 6pt/direction threshold crossing. The
+            // old guard made the strip sit still for the first 6pt
+            // and then start moving, which read as slide delay.
+            stripPanStartTranslationX = 0
+            stripPanDragging = true
+            // Follow the finger from the moment the pan is
+            // recognized, instead of waiting for the first .changed.
+            // Only moves contentOffset; tap suppression is still
+            // decided on .ended exactly as before.
+            applyStripPanOffset(translationX: translation.x)
+        case .changed:
+            applyStripPanOffset(translationX: translation.x)
+        case .ended, .cancelled, .failed:
+            // Same contract as the expand grid: micro-jitter is a
+            // tap, not a drag. Only a clear slide suppresses the
+            // release, and only briefly.
+            if stripPanDragging, abs(translation.x) > 10 {
+                CandidateButton.suppressTapSetAt = Date()
+                CandidateButton.suppressTapUntil =
+                    Date().addingTimeInterval(0.18)
+                let maxOffset = max(
+                    0, candidateScroll.contentSize.width
+                        - candidateScroll.bounds.width)
+                // Project like UIScrollView normal deceleration
+                // (0.998/ms integrates to ~0.5s of travel); the old
+                // 0.18 factor stopped the strip far short of a flick.
+                let velocity = recognizer.velocity(in: topBar).x
+                let current = candidateScroll.contentOffset.x
+                let target = min(
+                    max(current - velocity * 0.42, 0), maxOffset)
+                if target != current {
+                    let duration = min(
+                        max(abs(target - current)
+                            / max(abs(velocity), 1) * 1.6, 0.25), 0.9)
+                    stripPanMomentumUntil =
+                        Date().addingTimeInterval(duration)
+                    UIView.animate(
+                        withDuration: duration, delay: 0,
+                        options: [.curveEaseOut, .allowUserInteraction]
+                    ) {
+                        self.candidateScroll.contentOffset =
+                            CGPoint(x: target, y: 0)
+                    } completion: { _ in
+                        CandidateButton.suppressTapUntil = nil
+                        CandidateButton.suppressTapSetAt = nil
+                    }
+                }
+            }
+            stripPanDragging = false
+        default:
+            break
+        }
+    }
+
+
+    /// Expanded-grid pan, copied from the strip: measure in the
+    /// non-scrolling overlay so mapping is 1:1, drive
+    /// contentOffset directly, momentum on flick, and suppress
+    /// only the drag's own touch from selecting on release.
+    @objc func expandPanned(_ recognizer: UIPanGestureRecognizer) {
+        let translation = recognizer.translation(in: expandOverlay)
+        switch recognizer.state {
+        case .began:
+            if Date() < expandPanMomentumUntil,
+               let presentation = expandScroll.layer.presentation() {
+                expandScroll.contentOffset = CGPoint(
+                    x: 0, y: presentation.bounds.origin.y)
+                expandScroll.layer.removeAllAnimations()
+            }
+            expandPanMomentumUntil = .distantPast
+            expandPanStartOffset = expandScroll.contentOffset.y
+            expandPanDragging = true
+            applyExpandPanOffset(translationY: translation.y)
+        case .changed:
+            applyExpandPanOffset(translationY: translation.y)
+        case .ended, .cancelled, .failed:
+            // Only treat as a real drag (and suppress the release tap)
+            // after a clear movement. Micro-jitter on a tap must not
+            // swallow the selection.
+            if expandPanDragging, abs(translation.y) > 10 {
+                CandidateButton.suppressTapSetAt = Date()
+                CandidateButton.suppressTapUntil =
+                    Date().addingTimeInterval(0.18)
+                let maxOffset = max(
+                    0, expandScroll.contentSize.height
+                        - expandScroll.bounds.height)
+                let velocity = recognizer.velocity(in: expandOverlay).y
+                let current = expandScroll.contentOffset.y
+                let target = min(
+                    max(current - velocity * 0.42, 0), maxOffset)
+                if target != current {
+                    let duration = min(
+                        max(abs(target - current)
+                            / max(abs(velocity), 1) * 1.6, 0.25), 0.9)
+                    expandPanMomentumUntil =
+                        Date().addingTimeInterval(duration)
+                    UIView.animate(
+                        withDuration: duration, delay: 0,
+                        options: [.curveEaseOut, .allowUserInteraction]
+                    ) {
+                        self.expandScroll.contentOffset =
+                            CGPoint(x: 0, y: target)
+                    } completion: { _ in
+                        // Momentum finished: a fresh tap must not be
+                        // suppressed by the drag that already ended.
+                        CandidateButton.suppressTapUntil = nil
+                        CandidateButton.suppressTapSetAt = nil
+                    }
+                }
+            }
+            expandPanDragging = false
+        default:
+            break
+        }
+    }
+
+    private func applyExpandPanOffset(translationY: CGFloat) {
+        let maxOffset = max(
+            0, expandScroll.contentSize.height
+                - expandScroll.bounds.height)
+        let target = expandPanStartOffset - translationY
+        // Rubber-band past the ends like the strip.
+        let clamped: CGFloat
+        if target < 0 {
+            clamped = target * 0.35
+        } else if target > maxOffset {
+            clamped = maxOffset + (target - maxOffset) * 0.35
+        } else {
+            clamped = target
+        }
+        expandScroll.contentOffset = CGPoint(x: 0, y: clamped)
+        buildExpandCellsIfNearBottom()
+    }
+
+    /// Drive lazy grid materialisation from scrolling:
+    /// when the offset approaches the built content's
+    /// bottom, build the next budget of cells (at most
+    /// two chunks per pan event, bounding main-thread
+    /// work per gesture frame).
+    private func buildExpandCellsIfNearBottom() {
+        guard candidateExpanded,
+              expandPendingBuild != nil,
+              expandPendingSignature == expandSignature
+        else { return }
+        let nearBottom = expandScroll.contentOffset.y
+            + expandScroll.bounds.height * 1.5
+            >= expandScroll.contentSize.height
+        guard nearBottom else { return }
+        for _ in 0..<2 {
+            guard let pending = expandPendingBuild else {
+                break
+            }
+            expandPendingBuild = nil
+            pending()
+            if expandScroll.contentOffset.y
+                + expandScroll.bounds.height * 1.5
+                < expandScroll.contentSize.height {
+                break
+            }
+        }
+    }
+
+    /// Pan starting in the gaps between keys (keys handle their own drag;
+    /// the delete key is excluded).
+    @objc private func symbolColumnPanned(
+        _ recognizer: UIPanGestureRecognizer
+    ) {
+        guard let scroll = numberSymbolScroll else { return }
+        let maxOffset = max(
+            0, scroll.contentSize.height - scroll.bounds.height)
+        switch recognizer.state {
+        case .began:
+            symbolPanStartOffset = scroll.contentOffset.y
+            symbolTapSuppressUntil = Date().addingTimeInterval(0.3)
+        case .changed:
+            // Same coordinate trap as the candidate strip: measure
+            // in the non-scrolling superview or following is half
+            // speed. (scroll.superview is the number-pad container.)
+            let target = symbolPanStartOffset
+                - recognizer.translation(in: scroll.superview ?? view).y
+            // Rubber-band past either end.
+            let clamped: CGFloat
+            if target < 0 {
+                clamped = target * 0.35
+            } else if target > maxOffset {
+                clamped = maxOffset + (target - maxOffset) * 0.35
+            } else {
+                clamped = target
+            }
+            scroll.contentOffset.y = clamped
+            symbolTapSuppressUntil = Date().addingTimeInterval(0.3)
+        case .ended, .cancelled, .failed:
+            symbolTapSuppressUntil = Date().addingTimeInterval(0.25)
+            let velocity = recognizer.velocity(
+                in: scroll.superview ?? view).y
+            var target = scroll.contentOffset.y - velocity * 0.12
+            target = min(max(target, 0), maxOffset)
+            UIView.animate(withDuration: 0.25, delay: 0,
+                           options: [.curveEaseOut]) {
+                scroll.contentOffset.y = target
+            }
+        default:
+            break
+        }
+    }
+
+    @objc func gapPanned(_ recognizer: UIPanGestureRecognizer) {
+        switch recognizer.state {
+        case .began:
+            gapPanActive = false
+            gapPanBeganAt = Date()
+            let point = recognizer.location(in: view)
+            let hit = view.hitTest(point, with: nil)
+            gapPanIgnored = !(panel == .letters || panel == .numbers)
+                || point.y < topBar.frame.maxY
+                || hit is KeyButton
+                || hit is DeleteKey
+        case .changed:
+            guard !gapPanIgnored else { return }
+            let translation = recognizer.translation(in: view)
+            if !gapPanActive {
+                // Short 90ms + 6pt gate: gaps have no key action
+                // to protect, so this arms faster than key drags.
+                guard let beganAt = gapPanBeganAt,
+                      Date().timeIntervalSince(beganAt) >= 0.09,
+                      hypot(translation.x, translation.y) > 6 else { return }
+                gapPanActive = true
+                commitBuffer()
+                cursorDragLast = translation
+                cursorDragRemainderX = 0
+                cursorDragRemainderY = 0
+                beginCursorDragCache()
+                feedback(scale: 0.6)
+                return
+            }
+            cursorDragged(translation)
+        case .ended, .cancelled, .failed:
+            gapPanActive = false
+            gapPanIgnored = false
+            endCursorDragCache()
+        default:
+            break
+        }
+    }
+
+    /// One vertical step moves one line. 24pt is a deliberate
+    /// travel (about a host text line height), well above the
+    /// 14pt horizontal character step, so a mostly-horizontal
+    /// slide with a slight diagonal cannot hop lines.
+    private static let cursorLineStep: CGFloat = 24
+    /// Approximation for paragraphs with no newline: the host
+    /// gives no line layout, so a long paragraph's wrapped
+    /// visual lines are approximated at 20 characters per line
+    /// (roughly a phone-width line of body text). Exact for
+    /// newline-separated lines shorter than this; in wide or
+    /// narrow hosts a wrapped line may land a few characters
+    /// off the visual column. Without this, vertical movement
+    /// in a long single paragraph -- the common chat case --
+    /// would do nothing at all.
+    private static let cursorApproxCharsPerLine = 20
+
+    private func cursorDragged(_ translation: CGPoint) {
+        let rawDX = translation.x - cursorDragLast.x
+        let rawDY = translation.y - cursorDragLast.y
+        cursorDragLast = translation
+        // Dominant axis wins per movement event; the minor
+        // axis is discarded, not accumulated. Accumulating
+        // both let a diagonal horizontal slide build up
+        // vertical travel and then hop a line mid-slide --
+        // the historical "cursor jumps while sliding" bug.
+        // A deliberate vertical slide (|dy| >= |dx|) moves
+        // lines; a deliberate horizontal slide moves
+        // characters; neither leaks into the other.
+        var charDelta = 0
+        if abs(rawDY) >= abs(rawDX) {
+            let dy = rawDY + cursorDragRemainderY
+            let stepsY = Int(dy / Self.cursorLineStep)
+            cursorDragRemainderY =
+                dy - CGFloat(stepsY) * Self.cursorLineStep
+            if stepsY != 0 {
+                if cursorDragText == nil { beginCursorDragCache() }
+                charDelta = verticalCharDelta(lines: stepsY)
+            }
+        } else {
+            let dx = rawDX + cursorDragRemainderX
+            let stepsX = Int(dx / 14)
+            cursorDragRemainderX = dx - CGFloat(stepsX) * 14
+            charDelta = stepsX
+        }
+        guard charDelta != 0 else { return }
+        // Clamp to the text actually around the cursor: overshooting
+        // the start can wrap the cursor back to the end in some hosts.
+        // Counts come from the drag-begin cache (see
+        // cursorDragText); the net applied offset is clamped
+        // arithmetically, no host reads per step. Horizontal
+        // and vertical movement share this clamp.
+        if cursorDragBeforeCount == nil {
+            beginCursorDragCache()
+        }
+        let before = cursorDragBeforeCount ?? 0
+        let after = cursorDragAfterCount ?? 0
+        let target = min(
+            max(cursorDragAppliedOffset + charDelta, -before), after)
+        let delta = target - cursorDragAppliedOffset
+        if delta != 0 {
+            cursorDragAppliedOffset = target
+            textDocumentProxy.adjustTextPosition(
+                byCharacterOffset: delta)
+        }
+    }
+
+    /// Character offset for moving `lines` lines from the
+    /// current drag position (negative = up), keeping the
+    /// column where the target line is long enough. Computed
+    /// on the drag-begin cache; the cursor index is
+    /// beforeCount + appliedOffset. Paragraphs are split on
+    /// "\n"; a paragraph longer than the approximated line
+    /// length is treated as wrapped visual rows (see
+    /// cursorApproxCharsPerLine).
+    private func verticalCharDelta(lines: Int) -> Int {
+        guard let text = cursorDragText,
+              let before = cursorDragBeforeCount else { return 0 }
+        let perLine = Self.cursorApproxCharsPerLine
+        var index = min(max(before + cursorDragAppliedOffset, 0),
+                        text.count)
+        let start = index
+        // Paragraph bounds around an index: [start, end) with
+        // the newline itself belonging to neither paragraph.
+        func paragraphBounds(_ i: Int) -> (start: Int, end: Int) {
+            var s = i
+            while s > 0, text[s - 1] != "\n" { s -= 1 }
+            var e = i
+            while e < text.count, text[e] != "\n" { e += 1 }
+            return (s, e)
+        }
+        var remaining = lines
+        while remaining != 0 {
+            let bounds = paragraphBounds(index)
+            let length = bounds.end - bounds.start
+            let column = index - bounds.start
+            // Cursor exactly at the end of a full approximated
+            // line belongs to that line's last row, not to a
+            // phantom next row at column 0.
+            let atFullLineEnd = column > 0 && column == length
+                && column % perLine == 0
+            let row = atFullLineEnd
+                ? column / perLine - 1 : column / perLine
+            let visualColumn = atFullLineEnd
+                ? perLine : column % perLine
+            if remaining < 0 {
+                if row > 0 {
+                    // Wrapped row above, same paragraph.
+                    index = bounds.start + (row - 1) * perLine
+                        + min(visualColumn, perLine)
+                } else if bounds.start > 0 {
+                    // Last visual row of the previous paragraph.
+                    let prev = paragraphBounds(bounds.start - 1)
+                    let prevLength = prev.end - prev.start
+                    let prevRows = max(
+                        1, (prevLength + perLine - 1) / perLine)
+                    let lastRowLength =
+                        prevLength - (prevRows - 1) * perLine
+                    index = prev.start + (prevRows - 1) * perLine
+                        + min(visualColumn, lastRowLength)
+                } else {
+                    break // Already on the first line.
+                }
+                remaining += 1
+            } else {
+                let rows = max(1, (length + perLine - 1) / perLine)
+                if row < rows - 1 {
+                    // Wrapped row below, same paragraph; the
+                    // last row may be shorter than a full line.
+                    let nextRowLength = min(
+                        perLine, length - (row + 1) * perLine)
+                    index = bounds.start + (row + 1) * perLine
+                        + min(visualColumn, nextRowLength)
+                } else if bounds.end < text.count {
+                    // First visual row of the next paragraph.
+                    let next = paragraphBounds(bounds.end + 1)
+                    let nextLength = next.end - next.start
+                    index = next.start
+                        + min(visualColumn, min(perLine, nextLength))
+                } else {
+                    break // Already on the last line.
+                }
+                remaining -= 1
+            }
+        }
+        return index - start
+    }
+
+    private func buildBottomRow(leftTitle: String, leftAction: @escaping () -> Void) -> UIStackView {
+        let left = functionKey(leftTitle) { leftAction() }
+        // Panel switch on touch-down, like letter keys, so a
+        // rollover digit cannot land before the switch. The key
+        // leaves the window with the rebuild, so cursor drag can
+        // no longer start from it (same trade-off as system
+        // keyboards); no undo is possible or needed.
+        left.firesOnTouchDown = true
+        left.widthAnchor.constraint(equalToConstant: 72).isActive = true
+
+        let comma = KeyButton(title: "，", alternate: "。", fontSize: 20)
+        comma.keyBackground = keyColor
+        comma.setTitleColor(KeyStyle.keyColor ?? .label)
+        comma.widthAnchor.constraint(equalToConstant: 46).isActive = true
+        // Touch-down like letter keys (rollover order). The
+        // commitBuffer pick stands if the press is reclassified
+        // (drag-begin commits anyway, as before); only the comma
+        // itself is taken back, so swipe-up still yields 。 and
+        // long-press still opens the punctuation bar comma-free.
+        comma.firesOnTouchDown = true
+        var commaUndo: (() -> Void)?
+        comma.onTap = { [weak self] in
+            guard let self else { return }
+            self.feedback()
+            self.commitBuffer()
+            let inserted = self.chineseMode ? "，" : ","
+            self.textDocumentProxy.insertText(inserted)
+            commaUndo = { [weak self] in
+                guard let self,
+                      (self.textDocumentProxy
+                        .documentContextBeforeInput ?? "")
+                        .hasSuffix(inserted) else { return }
+                self.textDocumentProxy.deleteBackward()
+            }
+        }
+        comma.onUndoTouchDown = {
+            commaUndo?()
+            commaUndo = nil
+        }
+        comma.onAlternate = { [weak self] in
+            guard let self else { return }
+            self.feedback()
+            self.commitBuffer()
+            self.textDocumentProxy.insertText("。")
+        }
+        comma.onLongPress = { [weak self] in
+            self?.punctuationBarVisible = true
+            self?.refreshTopBar()
+        }
+        attachCursorDrag(to: comma)
+
+        let space = makeSpaceKey(
+            title: chineseMode ? (isQuanpin ? "拼音" : "双拼")
+                               : "English")
+
+        let toggle = functionKey(
+            chineseMode ? (isQuanpin ? "拼" : "双") : "英",
+            fontSize: 16) { [weak self] in
+            guard let self else { return }
+            self.commitBuffer()
+            self.chineseMode.toggle()
+            self.updateToggleTitles()
+        }
+        // Touch-down (rollover order); a cursor drag toggles the
+        // mode back -- the commitBuffer pick stands, as drag-begin
+        // committed it before this change too.
+        toggle.firesOnTouchDown = true
+        var toggleUndo: (() -> Void)?
+        let toggleTap = toggle.onTap
+        toggle.onTap = { [weak self] in
+            guard let self else { return }
+            let modeBefore = self.chineseMode
+            toggleTap?()
+            let modeAfter = self.chineseMode
+            toggleUndo = { [weak self] in
+                guard let self, self.chineseMode == modeAfter
+                else { return }
+                self.chineseMode = modeBefore
+                self.updateToggleTitles()
+            }
+        }
+        toggle.onUndoTouchDown = {
+            toggleUndo?()
+            toggleUndo = nil
+        }
+        toggle.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        toggleButton = toggle
+
+        // Return stays touch-UP on purpose: it sends, which
+        // cannot be undone, and long-press is newline -- firing
+        // on touch-down would send before the hold could ever
+        // be recognised. Rollover order matters least here.
+        let returnKey = functionKey("发送", fontSize: 17) { [weak self] in
+            self?.returnTapped()
+        }
+        returnKey.onLongPress = { [weak self] in self?.newlineTapped() }
+        returnKey.widthAnchor.constraint(equalToConstant: 84).isActive = true
+        returnButton = returnKey
+
+        return rowStack([left, comma, space, toggle, returnKey])
+    }
+
+    private func buildLetters() -> UIView {
+        let row1Letters = Array("QWERTYUIOP").map { String($0) }
+        let row1Alternates = Array("1234567890").map { String($0) }
+        let row1 = rowStack(zip(row1Letters, row1Alternates).map { letterKey($0.0, alternate: $0.1) })
+        row1.distribution = .fillEqually
+
+        let row2Letters = Array("ASDFGHJKL").map { String($0) }
+        let row2Alternates = ["-", "/", ":", ";", "(", ")", "~", "“", "”"]
+        let leftSpacer = UIView()
+        leftSpacer.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        let rightSpacer = UIView()
+        rightSpacer.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        let row2 = rowStack([leftSpacer]
+            + zip(row2Letters, row2Alternates).map { letterKey($0.0, alternate: $0.1) }
+            + [rightSpacer])
+        // Letter keys share width equally between the spacers.
+        let row2Keys = row2.arrangedSubviews.dropFirst().dropLast()
+        if let first = row2Keys.first {
+            row2Keys.dropFirst().forEach {
+                $0.widthAnchor.constraint(equalTo: first.widthAnchor).isActive = true
+            }
+        }
+
+        let shift = functionKey(capsLock ? "⬆" : (shiftOn ? "⇪" : "⇧"), fontSize: 20) { [weak self] in
+            self?.shiftTapped()
+        }
+        // Touch-down so Shift+letter rollover cannot produce a
+        // lowercase letter before the shift finger lifts. A
+        // cursor drag restores the pre-press shift state (only
+        // if nothing consumed/changed it in between).
+        shift.firesOnTouchDown = true
+        var shiftUndo: (() -> Void)?
+        let shiftTap = shift.onTap
+        shift.onTap = { [weak self] in
+            guard let self else { return }
+            let before = (self.shiftOn, self.capsLock, self.lastShiftTap)
+            shiftTap?()
+            let after = (self.shiftOn, self.capsLock)
+            shiftUndo = { [weak self] in
+                guard let self,
+                      self.shiftOn == after.0,
+                      self.capsLock == after.1 else { return }
+                self.shiftOn = before.0
+                self.capsLock = before.1
+                self.lastShiftTap = before.2
+                self.shiftButton?.setTitle(
+                    self.capsLock ? "⬆" : (self.shiftOn ? "⇪" : "⇧"))
+            }
+        }
+        shift.onUndoTouchDown = {
+            shiftUndo?()
+            shiftUndo = nil
+        }
+        shift.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        shiftButton = shift
+        let row3Letters = Array("ZXCVBNM").map { String($0) }
+        let row3Alternates = ["@", "#", "¥", "、", "？", "！", "…"]
+        let deleteKey = makeDeleteKey()
+        deleteKey.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        let row3 = rowStack([shift]
+            + zip(row3Letters, row3Alternates).map { letterKey($0.0, alternate: $0.1) }
+            + [deleteKey])
+        let row3Keys = row3.arrangedSubviews.dropFirst().dropLast()
+        if let first = row3Keys.first {
+            row3Keys.dropFirst().forEach {
+                $0.widthAnchor.constraint(equalTo: first.widthAnchor).isActive = true
+            }
+        }
+
+        let bottom = buildBottomRow(leftTitle: "123") { [weak self] in
+            guard let self else { return }
+            self.commitBuffer()
+            self.showPanel(.numbers)
+        }
+        return verticalStack([row1, row2, row3, bottom])
+    }
+
+    /// Number pad in the WeChat nine-grid layout: scrollable gray
+    /// symbol column (@ % - + / x ÷ = ...) on the left over a fixed
+    /// transparent back key, white 1-9 and
+    /// 符号/0/. in the middle, gray delete/空格/emoji/换行 on the
+    /// right. The punctuation bar lives in the top bar (setupTopBar).
+    private func buildNumbers() -> UIView {
+        func padKey(_ title: String, function: Bool = false,
+                    alternate: String? = nil, fontSize: CGFloat? = nil,
+                    action: @escaping () -> Void) -> KeyButton {
+            let key = KeyButton(title: title, alternate: alternate,
+                                fontSize: fontSize ?? (function ? 17 : 24))
+            key.keyBackground = function ? functionKeyColor : keyColor
+            key.setTitleColor(KeyStyle.keyColor ?? .label)
+            key.onTap = { [weak self] in
+                self?.feedback()
+                action()
+            }
+            if let alternate {
+                key.onAlternate = { [weak self] in
+                    guard let self else { return }
+                    self.feedback()
+                    self.appendCalc(alternate)
+                }
+            }
+            attachCursorDrag(to: key)
+            return key
+        }
+        func insertKey(_ text: String, alternate: String? = nil,
+                       function: Bool = false,
+                       fontSize: CGFloat? = nil) -> KeyButton {
+            let key = padKey(text, function: function,
+                             alternate: alternate, fontSize: fontSize) {
+                [weak self] in self?.appendCalc(text)
+            }
+            // Digits/operators fire on touch-down like letter keys:
+            // waiting for touchesEnded made the nine-grid pad feel
+            // laggy next to the letter keyboard. Swipe-up alternate
+            // (+ -> x, - -> ÷) and cursor drag undo the touch-down
+            // insert first, same contract as letter keys.
+            key.firesOnTouchDown = true
+            key.repeatsOnExtraTouch = true
+            key.onUndoTouchDown = { [weak self] in
+                guard let self, self.calcBuffer.hasSuffix(text),
+                      (self.textDocumentProxy.documentContextBeforeInput
+                        ?? "").hasSuffix(text) else { return }
+                self.calcBuffer.removeLast(text.count)
+                self.textDocumentProxy.deleteBackward()
+                self.refreshTopBar()
+            }
+            return key
+        }
+        // Left gray column: a vertically scrollable symbol strip
+        // (WeChat style) spanning the first three digit rows, with
+        // the transparent back key fixed below it. More symbols (/ x ÷ =
+        // etc.) sit below @ % - + and are reached by scrolling.
+        let symbolScroll = UIScrollView()
+        symbolScroll.showsVerticalScrollIndicator = false
+        symbolScroll.showsHorizontalScrollIndicator = false
+        // Scrolling must win over a tap: cancel the key touch once
+        // the strip starts moving so symbols are not inserted while
+        // scrolling. Taps still register on touch-up.
+        symbolScroll.canCancelContentTouches = true
+        symbolScroll.delaysContentTouches = false
+        // The scroll view's own pan never won against the key
+        // touches on device (same failure as the candidate strip),
+        // so drive contentOffset with our own pan recognizer.
+        symbolScroll.panGestureRecognizer.isEnabled = false
+        let symbolPan = UIPanGestureRecognizer(
+            target: self, action: #selector(symbolColumnPanned(_:)))
+        symbolPan.maximumNumberOfTouches = 1
+        symbolPan.cancelsTouchesInView = true
+        symbolPan.delegate = self
+        symbolScroll.addGestureRecognizer(symbolPan)
+        numberSymbolScroll = symbolScroll
+        let leftSymbols = ["@", "%", "-", "+", "×", "÷", "=",
+                           "(", ")", "#", "*"]
+        let symbolHeight: CGFloat = 44
+        for (index, symbol) in leftSymbols.enumerated() {
+            let key: KeyButton
+            if symbol == "@" {
+                key = padKey("@", function: true, fontSize: 20) {
+                    [weak self] in
+                    guard let self else { return }
+                    self.commitBuffer()
+                    self.pendingPaste = nil
+                    self.textDocumentProxy.insertText("@")
+                    self.refreshTopBar()
+                }
+            } else {
+                // Calculator input path, same as before for % - +;
+                // / x ÷ = and friends join it so expressions typed
+                // from this column still produce calc candidates.
+                key = insertKey(symbol, function: true, fontSize: 20)
+            }
+            // In a scrollable column a key must not fire on
+            // touch-down (that would insert before the scroll can
+            // cancel it) and must not start cursor sliding.
+            key.firesOnTouchDown = false
+            key.onUndoTouchDown = nil
+            let symbolTap = key.onTap
+            key.onTap = { [weak self] in
+                guard let self, Date() >= self.symbolTapSuppressUntil
+                else { return }
+                symbolTap?()
+            }
+            key.onDragBegan = nil
+            key.onDragChanged = nil
+            key.onDragEnded = nil
+            key.onDragArmed = nil
+            key.layer.cornerRadius = 6
+            key.frame = CGRect(
+                x: 0, y: CGFloat(index) * (symbolHeight + 1),
+                width: 68, height: symbolHeight)
+            symbolScroll.addSubview(key)
+        }
+        symbolScroll.contentSize = CGSize(
+            width: 68,
+            height: CGFloat(leftSymbols.count) * (symbolHeight + 1) - 1)
+        let backKey = KeyButton(title: "←", fontSize: 22)
+        backKey.keyBackground = .clear
+        backKey.solidBackground = false
+        backKey.highlightedBackground = UIColor(white: 0.5, alpha: 0.18)
+        backKey.setTitleColor(KeyStyle.keyColor ?? .label)
+        backKey.onTap = { [weak self] in
+            self?.feedback()
+            self?.showPanel(.letters)
+        }
+        // Panel switch on touch-down, same as 123 (see there).
+        backKey.firesOnTouchDown = true
+        attachCursorDrag(to: backKey)
+        let leftStack = UIStackView(arrangedSubviews: [symbolScroll, backKey])
+        leftStack.axis = .vertical
+        leftStack.spacing = 6
+        leftStack.distribution = .fill
+        leftStack.widthAnchor.constraint(equalToConstant: 68).isActive = true
+        // Middle white digits.
+        let symbolKey = padKey("符号", fontSize: 17) { [weak self] in
+            self?.showPanel(.symbols)
+        }
+        symbolKey.firesOnTouchDown = true
+        let middleRows: [[UIView]] = [
+            ["1", "2", "3"].map { insertKey($0) },
+            ["4", "5", "6"].map { insertKey($0) },
+            ["7", "8", "9"].map { insertKey($0) },
+            [symbolKey, insertKey("0"), insertKey(".")]
+        ]
+        let middleRowStacks = middleRows.map { row -> UIStackView in
+            let stack = rowStack(row, spacing: 6)
+            stack.distribution = .fillEqually
+            return stack
+        }
+        let middleStack = UIStackView(arrangedSubviews: middleRowStacks)
+        middleStack.axis = .vertical
+        middleStack.spacing = 6
+        middleStack.distribution = .fillEqually
+        // Right gray column.
+        let deleteKey = makeDeleteKey()
+        let spaceKey = KeyButton(title: "空格", fontSize: 17)
+        spaceKey.keyBackground = functionKeyColor
+        spaceKey.setTitleColor(KeyStyle.keyColor ?? .label)
+        // Same touch-down + drag-undo contract as the letter
+        // space key; spaceTapped does its own haptic and commits
+        // a pending calculation candidate first.
+        configureSpaceKey(spaceKey)
+        let emojiKey = padKey("☺︎", function: true, fontSize: 24) {
+            [weak self] in
+            self?.emojiReturnPanel = .numbers
+            self?.showPanel(.emoji)
+        }
+        emojiKey.firesOnTouchDown = true
+        // Return stays touch-up: send/newline cannot be undone
+        // and long-press is newline (see letter return key).
+        let returnKey = padKey("换行", function: true, fontSize: 17) {
+            [weak self] in self?.returnTapped()
+        }
+        returnKey.onLongPress = { [weak self] in self?.newlineTapped() }
+        returnButton = returnKey
+        let rightStack = UIStackView(
+            arrangedSubviews: [deleteKey, spaceKey, emojiKey, returnKey])
+        rightStack.axis = .vertical
+        rightStack.spacing = 6
+        rightStack.distribution = .fillEqually
+        rightStack.widthAnchor.constraint(equalToConstant: 68).isActive = true
+        let outer = UIStackView(
+            arrangedSubviews: [leftStack, middleStack, rightStack])
+        outer.axis = .horizontal
+        outer.spacing = 6
+        outer.distribution = .fill
+        outer.alignment = .fill
+        outer.isLayoutMarginsRelativeArrangement = true
+        outer.layoutMargins = UIEdgeInsets(
+            top: 4, left: 6, bottom: 6, right: 6)
+        // Symbol strip ends where the 7-9 row ends; the back
+        // key lines up with the 符号/0/. row.
+        NSLayoutConstraint.activate([
+            symbolScroll.bottomAnchor.constraint(
+                equalTo: middleRowStacks[2].bottomAnchor),
+            backKey.topAnchor.constraint(
+                equalTo: middleRowStacks[3].topAnchor)
+        ])
+        return outer
+    }
+
+    private func makeEmojiPanel() -> UIView {
+        let panelView = EmojiPanelView()
+        panelView.onBack = { [weak self] in
+            guard let self else { return }
+            self.showPanel(self.emojiReturnPanel)
+        }
+        panelView.onDelete = { [weak self] in _ = self?.deleteStep() }
+        panelView.onPick = { [weak self] emoji in
+            guard let self else { return }
+            self.feedback()
+            self.commitBuffer()
+            self.textDocumentProxy.insertText(emoji)
+        }
+        return panelView
+    }
+
+    private func makeClipboardPanel() -> UIView {
+        let panelView = ClipboardPanelView()
+        panelView.hasFullAccess = hasFullAccess
+        panelView.onPick = { [weak self] text in
+            guard let self else { return }
+            self.commitBuffer()
+            self.textDocumentProxy.insertText(text)
+            // No ClipboardStore.add here: picking an existing
+            // entry must not move it to the top of the history.
+        }
+        panelView.onPickWord = { [weak self] text in
+            guard let self else { return }
+            self.commitBuffer()
+            self.textDocumentProxy.insertText(text)
+        }
+        panelView.onBack = { [weak self] in self?.showPanel(.letters) }
+        clipboardPanel = panelView
+        panelView.reload()
+        ClipboardStore.shared.loadIfNeeded { [weak self] in
+            guard let self, self.panel == .clipboard else { return }
+            self.clipboardPanel?.hasFullAccess = self.hasFullAccess
+            self.clipboardPanel?.reload()
+        }
+        return panelView
+    }
+
+    private func makeSymbolPanel() -> UIView {
+        let panelView = SymbolPanelView()
+        panelView.onPick = { [weak self] symbol in
+            guard let self else { return }
+            self.feedback()
+            self.commitBuffer(clearCalc: false)
+            self.insertPairedSymbol(symbol)
+            if !self.calcBuffer.isEmpty, symbol.count == 1,
+               "+-×÷%().0123456789".contains(symbol) {
+                self.calcBuffer += symbol
+                self.refreshTopBar()
+            } else {
+                self.calcBuffer = ""
+                self.refreshTopBar()
+            }
+        }
+        panelView.onBack = { [weak self] in self?.showPanel(.letters) }
+        panelView.onNumbers = { [weak self] in self?.showPanel(.numbers) }
+        panelView.onDelete = { [weak self] in _ = self?.deleteStep() }
+        return panelView
+    }
+
+
+    /// Requests the host app queued in shared settings:
+    /// dictionary files and the model live in this
+    /// container, so the app only sets flags and the
+    /// keyboard executes them on appear.
+    func runPendingRequests() {
+        if Settings.pendingModelDownload {
+            Settings.pendingModelDownload = false
+            // Fresh state arrives via completion; reading
+            // `state` here would see the previous value.
+            VimeMLReranker.shared.refreshState { fresh in
+                if fresh == .notDownloaded
+                    || fresh == .updateAvailable {
+                    VimeMLReranker.shared.downloadModel()
+                }
+            }
+        }
+        let bulk = Settings.pendingBulkImport
+        if !bulk.isEmpty {
+            Settings.pendingBulkImport = []
+            ClipboardStore.shared.addMany(bulk)
+        }
+        guard Settings.pendingDictionaryUpdate, hasFullAccess
+        else { return }
+        Settings.pendingDictionaryUpdate = false
+        Engine.shared.fetchCatalog { result in
+            guard case .success(let dictionaries) = result
+            else { return }
+            let needsBase = !Engine.shared.hasDictionary
+            var pending: [CloudDictionary] = []
+            if needsBase, let base = dictionaries.first(
+                where: { !$0.isAddon }) {
+                pending.append(base)
+            } else {
+                pending += dictionaries.filter {
+                    !$0.isAddon
+                        && Engine.shared.importedVersion($0) != nil
+                        && Engine.shared.importedVersion($0) != $0.version
+                }
+            }
+            pending += dictionaries.filter {
+                $0.isAddon
+                    && Engine.shared.importedVersion($0) != $0.version
+            }
+            func step(_ index: Int) {
+                guard index < pending.count else { return }
+                if pending[index].isAddon,
+                   !Engine.shared.hasDictionary {
+                    step(index + 1)
+                    return
+                }
+                Engine.shared.importDictionary(pending[index]) { _ in
+                    step(index + 1)
+                }
+            }
+            step(0)
+        }
+    }
+
+    private func makeSettingsPanel() -> UIView {
+        let panelView = SettingsPanelView(intensity: hapticIntensity, hasFullAccess: hasFullAccess)
+        panelView.onCopyPerfLog = { [weak self] in
+            // Copy-click footprint stamp: separates the
+            // panel's own residency from the diagnose
+            // transient it triggers (diagnoseLine).
+            PerfLog.diagnoseLine = String(
+                format: "diagnose: copyClick mem=%.1fMB",
+                PerfLog.footprintMB())
+            self?.publishSubsystemStats()
+            VimeMLReranker.shared.diagnoseOnDemand()
+        }
+        panelView.onIntensityChanged = { [weak self] value in
+            guard let self else { return }
+            // In-memory only while dragging; the suite write
+            // happens on touch-up (onIntensityCommitted).
+            // Preview vibration throttled: valueChanged fires
+            // per frame and each impact+prepare is work the
+            // drag does not need at 60Hz.
+            self.hapticIntensity = value
+            let now = Date()
+            if now.timeIntervalSince(self.lastSliderFeedbackAt)
+                >= 0.04 {
+                self.lastSliderFeedbackAt = now
+                self.feedback()
+            }
+        }
+        panelView.onIntensityCommitted = { [weak self] value in
+            guard let self else { return }
+            self.hapticIntensity = value
+            Settings.hapticIntensity = value
+            self.feedback()
+        }
+        panelView.onHeightChanged = { [weak self] value in
+            let clamped = min(max(value, 260), 360)
+            self?.heightConstraint?.constant = clamped
+            self?.maxHeightConstraint?.constant = clamped
+        }
+        return panelView
+    }
+
+    /// Insert a symbol, auto-completing paired symbols: typing the
+    /// left half inserts both halves with the cursor in the middle.
+    func insertPairedSymbol(_ symbol: String) {
+        let closing: [String: String] = [
+            "\"": "\"", "'": "'", "“": "”", "‘": "’",
+            "《": "》", "「": "」", "『": "』", "（": "）",
+            "(": ")", "[": "]", "{": "}", "<": ">",
+            "【": "】", "〈": "〉", "〔": "〕", "〖": "〗",
+            "［": "］", "｛": "｝"]
+        if let right = closing[symbol] {
+            textDocumentProxy.insertText(symbol + right)
+            textDocumentProxy.adjustTextPosition(byCharacterOffset: -1)
+            return
+        }
+        textDocumentProxy.insertText(symbol)
+        let pairs = ["（）", "【】", "《》", "〈〉", "「」", "『』",
+                     "〔〕", "〖〗", "［］", "｛｝", "()", "[]", "{}",
+                     "<>", "\"\"", "''", "“”", "‘’"]
+        if pairs.contains(symbol) {
+            textDocumentProxy.adjustTextPosition(byCharacterOffset: -1)
+        }
+    }
+
+}

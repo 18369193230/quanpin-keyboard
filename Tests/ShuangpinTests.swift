@@ -95,18 +95,64 @@ final class ShuangpinTests: XCTestCase {
             disciplined(list, 4), ["但子", "单", "但"])
     }
 
-    func testCoverageDiscipline_nonAnchorBeam_notPromotedOverSingles() {
-        // Exact anchor exists; a later beam
-        // composition keeps its ranked place among
-        // partials (invented segmentations gain
-        // nothing from the partition, 设计 3).
+    func testCoverageDiscipline_beamWholeWords_allAboveSingles() {
+        // D1 invariant: full coverage is coverage
+        // alone, source does not matter -- beam whole
+        // words sit with exact whole words, ahead of
+        // every single (kai'men device order had a
+        // row of singles between 开门 and 开们).
         let list = [
-            cand("什么", 4), cand("神", 2),
-            cand("深么", 4, .beamClean), cand("深", 2),
+            cand("开门", 4), cand("开", 2), cand("凯", 2),
+            cand("开们", 4, .beamClean),
+            cand("开闷", 4, .beamClean), cand("慨", 2),
         ]
         XCTAssertEqual(
             disciplined(list, 4),
-            ["什么", "神", "深么", "深"])
+            ["开门", "开们", "开闷", "开", "凯", "慨"])
+    }
+
+    func testCoverageDiscipline_randomOrder_invariantHolds() {
+        // Invariant-level: for shuffled mixes of
+        // sources and consumed lengths, no partial
+        // ever precedes a full row, tier order is
+        // the input order, and nothing is dropped.
+        var rng = SystemRandomNumberGenerator()
+        let sources: [Candidate.Source] = [
+            .exact, .beamClean, .fuzzy, .corrected,
+            .cloudDict,
+        ]
+        for trial in 0..<200 {
+            let n = [2, 4, 6, 8][trial % 4]
+            var list: [Candidate] = []
+            for i in 0..<24 {
+                let consumed = [2, 4, 6, 8, 10][
+                    Int.random(in: 0..<5, using: &rng)]
+                list.append(cand(
+                    "w\(i)", consumed,
+                    sources[Int.random(
+                        in: 0..<sources.count,
+                        using: &rng)]))
+            }
+            let out = CoverageDiscipline.disciplined(
+                list, bufferCount: n) { $0 }
+            XCTAssertEqual(out.count, list.count)
+            XCTAssertEqual(
+                Set(out.map(\.text)), Set(list.map(\.text)))
+            let firstPartial = out.firstIndex {
+                $0.consumed != n
+            } ?? out.count
+            XCTAssertTrue(out[firstPartial...].allSatisfy {
+                $0.consumed != n
+            })
+            XCTAssertEqual(
+                out.filter { $0.consumed == n }.map(\.text),
+                list.filter { $0.consumed == n }
+                    .map(\.text))
+            XCTAssertEqual(
+                out.filter { $0.consumed != n }.map(\.text),
+                list.filter { $0.consumed != n }
+                    .map(\.text))
+        }
     }
 
     func testCoverageDiscipline_singlesAfterWholeWords_stillReachable() {

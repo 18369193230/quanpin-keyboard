@@ -626,34 +626,15 @@ class Gram:
 
 
 def coverage_discipline(ranked, n):
-    """Mirror of KeyboardViewController.coverageDisciplined:
-    stable two-tier partition -- tier 0 full-coverage
-    exact / correction / cloud / raw-mixed rows plus the
-    anchor (best exact/beam whole candidate), tier 1
-    partial coverage and non-anchor beam compositions
-    in ranked order (beam never promoted over a
-    single, never demoted behind one either). ranked rows are
+    """Mirror of CoverageDiscipline.disciplined: the
+    invariant is coverage alone -- every row with
+    consumed == n (any source: exact, beam, fuzzy,
+    corrected, cloud, raw) ahead of every partial row,
+    stable inside tiers. ranked rows are
     (text, score, consumed, source)."""
-    def is_anchor(r):
-        return (r[2] == n and r[3] in ("exact", "beam")
-                and r[1] < 100000
-                and not any(ch.isascii() and ch.isalpha()
-                            for ch in r[0]))
-    anchor_at = next((i for i, r in enumerate(ranked)
-                      if is_anchor(r)), None)
-
-    def tier(i, r):
-        if r[2] != n:
-            return 1
-        if r[3] in ("exact", "fuzzy", "corrected",
-                    "cloud"):
-            return 0
-        return 0 if i == anchor_at else 1
-
-    tiers = [[], []]
-    for i, r in enumerate(ranked):
-        tiers[tier(i, r)].append(r)
-    return tiers[0] + tiers[1]
+    full = [r for r in ranked if r[2] == n]
+    partial = [r for r in ranked if r[2] != n]
+    return full + partial
 
 
 class QuanpinEngine:

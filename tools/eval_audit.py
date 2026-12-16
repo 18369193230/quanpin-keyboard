@@ -37,7 +37,7 @@ fit, report test):
                   also with strong simulated learning
                   (every char + prefix word, count 10);
                   partialAboveBestFull and
-                  partialAboveExactFull must be 0
+                  partialAboveFull must be 0
   typo            one adjacent-key substitution /
                   deletion / transposition at first /
                   middle / last letter of a common
@@ -806,15 +806,13 @@ def run(engine, cases, label, learn_sim=False):
              if c[2] == len(buf)), None)
         a[6] += first_full is not None and any(
             c[2] < len(buf) for c in cands[:first_full])
-        exact_full = [i for i, c in enumerate(cands)
-                      if c[2] == len(buf)
-                      and c[3] == "exact" and c[1] < 100000
-                      and not any(ch.isascii()
-                                  and ch.isalpha()
-                                  for ch in c[0])]
-        a[7] += bool(exact_full) and any(
-            c[2] < len(buf)
-            for c in cands[:exact_full[-1]])
+        # Invariant (D1): no partial-coverage row
+        # above ANY full-coverage row, any source.
+        full_rows = [i for i, c in enumerate(cands)
+                     if c[2] == len(buf)]
+        a[7] += bool(full_rows) and any(
+            c[2] != len(buf)
+            for c in cands[:full_rows[-1]])
         a[8] += any(c[2] < len(buf) for c in cands[:8])
     if learn_sim:
         engine.learning = {}
@@ -827,7 +825,7 @@ def run(engine, cases, label, learn_sim=False):
               f"top5={a[3]} top16={a[4]} "
               f"partialTop1={a[5]} "
               f"partialAboveBestFull={a[6]} "
-              f"partialAboveExactFull={a[7]} "
+              f"partialAboveFull={a[7]} "
               f"partialTop8={a[8]}")
         for j in range(9):
             tot[j] += a[j]
@@ -835,7 +833,7 @@ def run(engine, cases, label, learn_sim=False):
           f"top5={tot[3]} top16={tot[4]} "
           f"partialTop1={tot[5]} "
           f"partialAboveBestFull={tot[6]} "
-          f"partialAboveExactFull={tot[7]} "
+          f"partialAboveFull={tot[7]} "
           f"partialTop8={tot[8]}")
     return tot
 

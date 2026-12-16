@@ -1,0 +1,709 @@
+import Darwin
+import UIKit
+
+extension KeyboardViewController {
+    // MARK: - Lifecycle
+
+    override func viewDidLoad() {
+        let loadBeforeMB = PerfLog.footprintMB()
+        super.viewDidLoad()
+        countedLive = true
+        PerfLog.liveControllers += 1
+        Self.controllerRegistry.removeAll { $0.vc == nil }
+        Self.controllerRegistry.append(WeakController(vc: self))
+        startMemoryPressureMonitor()
+        // No view tree here: the system pre-creates
+        // controllers that may never appear (live:
+        // vc=7 keys=231 in 1.1.14 — viewDidLoad built
+        // trees teardown could never reach). Only the
+        // height constraints go on the root view now,
+        // so sizing is right before first appear;
+        // buildViewTreeIfNeeded runs in viewWillAppear.
+        installHeightConstraintsIfNeeded()
+        // Engine loads the addon overlay asynchronously at init;
+        // candidates already shown were computed without it.
+        // Recompute the current buffer when it lands instead of
+        // waiting for the next keystroke/flush/tap (the
+        // dictionaryGeneration bump alone does not refresh the
+        // strip).
+        overlayObserver = NotificationCenter.default.addObserver(
+            forName: .dictionaryOverlayLoaded, object: nil,
+            queue: .main) { [weak self] _ in
+            guard let self, self.viewTreeBuilt,
+                  !self.buffer.isEmpty else { return }
+            self.scheduleCandidateRefresh()
+        }
+        PerfLog.recordLifecycle("viewDidLoad")
+        PerfLog.recordStageDelta("vcLoad",
+                                 beforeMB: loadBeforeMB)
+    }
+
+    /// Height constraints on the root view, installed
+    /// in viewDidLoad (pre-created controllers still
+    /// size correctly) and refreshed on each build.
+    private func installHeightConstraintsIfNeeded() {
+        let savedHeight = Settings.keyboardHeight
+        let clamped = savedHeight > 0 ? min(max(savedHeight, 260), 360) : 302
+        if let heightConstraint, let maxHeightConstraint {
+            heightConstraint.constant = clamped
+            maxHeightConstraint.constant = clamped
+        } else {
+            let height = view.heightAnchor.constraint(equalToConstant: clamped)
+            heightConstraint = height
+            height.priority = UILayoutPriority(999)
+            height.isActive = true
+            // Hard cap: panels' intrinsic heights must never stretch the
+            // keyboard past the user's chosen height.
+            let cap = view.heightAnchor.constraint(
+                lessThanOrEqualToConstant: clamped)
+            cap.priority = .required
+            cap.isActive = true
+            maxHeightConstraint = cap
+        }
+    }
+
+    /// Idempotent view-tree build: viewWillAppear
+    /// only (never viewDidLoad — pre-created
+    /// controllers may never appear), then every
+    /// viewWillAppear after a teardown.
+    /// Restores the panel the controller was left on
+    /// (restoring skips showPanel's commit/clear side
+    /// effects, so a retained buffer survives).
+    private func buildViewTreeIfNeeded() {
+        guard !viewTreeBuilt else { return }
+        viewTreeBuilt = true
+        view.backgroundColor = UIColor(white: 0, alpha: 0.01)
+        view.isMultipleTouchEnabled = true
+        installHeightConstraintsIfNeeded()
+        backgroundImageView.contentMode = .scaleAspectFill
+        backgroundImageView.clipsToBounds = true
+        backgroundImageView.isUserInteractionEnabled = false
+        backgroundImageView.isHidden =
+            backgroundImageView.image == nil
+        backgroundDimView.isUserInteractionEnabled = false
+        backgroundDimView.isHidden = backgroundImageView.isHidden
+        installBackdropIfNeeded()
+        leavesView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(leavesView)
+        NSLayoutConstraint.activate([
+            leavesView.topAnchor.constraint(equalTo: view.topAnchor),
+            leavesView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            leavesView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            leavesView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        ])
+        setupTopBar()
+        setupContent()
+        let gapPan = UIPanGestureRecognizer(
+            target: self, action: #selector(gapPanned(_:)))
+        gapPan.cancelsTouchesInView = false
+        gapPan.delaysTouchesBegan = false
+        gapPan.delaysTouchesEnded = false
+        gapPan.delegate = self
+        view.addGestureRecognizer(gapPan)
+        setupOverlays()
+        showPanel(panel, restoring: true)
+        refreshTopBar()
+        // Cat paw-pat overlay above the keys, below the
+        // expanded-candidate grid and flash label. Never
+        // intercepts touches (isUserInteractionEnabled
+        // is false in CatPawView).
+        catView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(catView)
+        NSLayoutConstraint.activate([
+            catView.topAnchor.constraint(equalTo: view.topAnchor),
+            catView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            catView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            catView.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        ])
+        view.bringSubviewToFront(expandOverlay)
+        view.bringSubviewToFront(flashLabel)
+    }
+
+    /// Shed the whole view tree while off-screen (see
+    /// viewTreeBuilt note). Lightweight state (buffer,
+    /// candidates, panel, shift, learning) stays on
+    /// the controller; the next appear rebuilds.
+    /// Main-thread only (lifecycle / pressure source
+    /// on .main).
+    func tearDownViewTree() {
+        guard viewTreeBuilt, viewIfLoaded != nil else { return }
+        viewTreeBuilt = false
+        candidateExpanded = false
+        expandSignature = ""
+        expandPendingBuild = nil
+        expandPendingSignature = ""
+        // Per-controller caches die with the tree: the
+        // system retains ~5 controllers (live vc=5 in
+        // the 2026-12-15 log) and each kept its strip
+        // widths / cloud titles / LLM caches resident
+        // off-screen, pinning arena pages no sweep on
+        // the active controller could return. One
+        // registry walk -- the hand list missed
+        // modelAssocCache here once, and the settings
+        // logo / cached context in every list.
+        cacheRegistry.clearAll()
+        stripRefreshTimer?.invalidate()
+        stripRefreshTimer = nil
+        rerankWork?.cancel()
+        rerankWork = nil
+        stripResetWork?.cancel()
+        stripResetWork = nil
+        idleReliefWork?.cancel()
+        idleReliefWork = nil
+        stripSignature = ""
+        lastVisibleSignature = ""
+        dismissResetPopup()
+        leavesView.stop()
+        releaseBackgroundImage()
+        leavesView.subviews.forEach { $0.removeFromSuperview() }
+        catView.stop()
+        if KeyButton.onAnyKeyPressOwner == ObjectIdentifier(self) {
+            KeyButton.onAnyKeyPress = nil
+            KeyButton.onAnyKeyPressOwner = nil
+        }
+        // Panels and their keys (the bulk: ~33 glass
+        // keys per cached panel).
+        lettersPanel?.removeFromSuperview()
+        lettersPanel = nil
+        numbersPanel?.removeFromSuperview()
+        numbersPanel = nil
+        heavyPanelView?.removeFromSuperview()
+        heavyPanelView = nil
+        shiftButton = nil
+        toggleButton = nil
+        spaceButton = nil
+        returnButton = nil
+        lettersShiftButton = nil
+        lettersToggleButton = nil
+        lettersSpaceButton = nil
+        lettersReturnButton = nil
+        numbersReturnButton = nil
+        clipboardPanel = nil
+        numberSymbolScroll = nil
+        settingsButton = nil
+        // Candidate strip buttons and expand grid.
+        stripButtons.forEach { $0.removeFromSuperview() }
+        stripButtons = []
+        // The strong letter-key array was the one
+        // reference teardown missed: every retained
+        // idle controller kept 26 glass keys (labels,
+        // popup, constraints) alive off-screen, pinning
+        // arena pages (keys 111-137 at vc 4-5).
+        letterKeyButtons = []
+        expandStack.arrangedSubviews.forEach {
+            $0.removeFromSuperview()
+        }
+        expandSidebar.subviews.forEach { $0.removeFromSuperview() }
+        // Expand pools die with the tree (see pool note):
+        // a retained controller must not keep ~200 pooled
+        // candidate buttons alive off-screen.
+        expandButtonPool = []
+        expandRowPool = []
+        expandSeparatorPool = []
+        expandSidebarPool = []
+        // Toolbar / punctuation children (recreated by
+        // setupTopBar on rebuild).
+        toolbarStack.arrangedSubviews.forEach {
+            $0.removeFromSuperview()
+        }
+        numberPunctuationStack.arrangedSubviews.forEach {
+            $0.removeFromSuperview()
+        }
+        // Gestures re-added on rebuild (strip pan,
+        // expand pan/tap, gap pan); removing all also
+        // drops any recognizer a panel left on root.
+        candidateScroll.gestureRecognizers?.forEach {
+            candidateScroll.removeGestureRecognizer($0)
+        }
+        expandScroll.gestureRecognizers?.forEach {
+            expandScroll.removeGestureRecognizer($0)
+        }
+        view.gestureRecognizers?.forEach {
+            view.removeGestureRecognizer($0)
+        }
+        expandTapRecognizer = nil
+        // Empty the persistent skeleton containers and
+        // detach everything from the root view. The
+        // `let` views themselves stay, subtree-free.
+        candidateScroll.subviews.forEach { $0.removeFromSuperview() }
+        candidateContainer.subviews.forEach { $0.removeFromSuperview() }
+        expandOverlay.subviews.forEach { $0.removeFromSuperview() }
+        topBar.subviews.forEach { $0.removeFromSuperview() }
+        contentView.subviews.forEach { $0.removeFromSuperview() }
+        view.subviews.forEach { $0.removeFromSuperview() }
+        chevronDownImage = nil
+        chevronUpImage = nil
+        stripTrailingToExpand = nil
+        stripTrailingToClear = nil
+        stripTrailingToEdge = nil
+        contentTopConstraint = nil
+    }
+
+    deinit {
+        memoryPressureSource?.cancel()
+        // A controller deiniting without a final disappear
+        // left its 0.5s clipboard timer in the runloop
+        // forever (weak capture, empty ticks) plus the
+        // pasteboard observer and pending strip work.
+        clipboardTimer?.invalidate()
+        stripRefreshTimer?.invalidate()
+        rerankWork?.cancel()
+        stripResetWork?.cancel()
+        if let pasteboardObserver {
+            NotificationCenter.default.removeObserver(
+                pasteboardObserver)
+        }
+        // Leak fix: live: counters showed a full view tree
+        // (cached letters+numbers keys, strip buttons, last
+        // panel) surviving after this controller deinit.
+        // The root view outlives the controller (held
+        // outside this code), and everything under it
+        // stayed with it. Detach the subtree and the
+        // gesture recognizers (their target is this
+        // controller) so only the empty root can remain.
+        if let root = viewIfLoaded {
+            let detach = {
+                root.gestureRecognizers?.forEach {
+                    root.removeGestureRecognizer($0)
+                }
+                root.subviews.forEach { $0.removeFromSuperview() }
+            }
+            // Return the detached tree's arena pages:
+            // teardown on disappear already relieves, but
+            // a controller deiniting without a final
+            // disappear (or after it) left its freed tree
+            // sitting in the arena.
+            if Thread.isMainThread {
+                detach()
+                ArenaRelief.boundary()
+            } else {
+                DispatchQueue.main.async {
+                    detach()
+                    ArenaRelief.boundary()
+                }
+            }
+        }
+        if countedLive { PerfLog.liveControllers -= 1 }
+        if let overlayObserver {
+            NotificationCenter.default.removeObserver(
+                overlayObserver)
+        }
+        PerfLog.controllerDeinitCount += 1
+        PerfLog.recordLifecycle("deinit")
+    }
+
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        isOnScreen = true
+        // Composition retained across hide restores only
+        // into the same field/cursor it was composed in.
+        validateComposingHostContext()
+        // App-switch stacking: the system retains one
+        // controller per host session, and the previous
+        // host's viewWillDisappear may not have run (or
+        // its tree may still be draining) when this
+        // controller appears -- two glass trees plus the
+        // resident model stack (2026-12-15 log after
+        // switching apps and typing: peak 81.8MB,
+        // iosurface 31.1MB). Only one keyboard is ever
+        // on screen, so shed every other controller's
+        // tree before building this one; they rebuild
+        // on their next appear.
+        var shedOther = false
+        for entry in Self.controllerRegistry {
+            guard let vc = entry.vc, vc !== self,
+                  vc.viewTreeBuilt else { continue }
+            vc.isOnScreen = false
+            vc.tearDownViewTree()
+            shedOther = true
+        }
+        if shedOther {
+            ArenaRelief.boundary()
+        }
+        // Rebuild after an off-screen teardown before
+        // anything below touches views (leaves, paste
+        // check, return-key title).
+        buildViewTreeIfNeeded()
+        // A touch lost across hide/panel switch must not leave the
+        // touch-down count stuck > 0.
+        pendingTouchDownCount = 0
+        // Settings now live in the host app; pick up changes
+        // made there. Cached reads only after this point.
+        Settings.refresh()
+        hapticIntensity = Settings.hapticIntensity
+        // Turning local rerank off in the host app must
+        // free the model: the gear panel's old
+        // onLocalRerankChanged -> release() went away when
+        // settings moved to the app, so a disabled model
+        // stayed resident until a memory warning.
+        if !Settings.localRerank {
+            VimeMLReranker.shared.release()
+        }
+        // The host app installs dictionaries/model into the
+        // shared container; pick up changes made there.
+        // Both checks are cheap suite reads when nothing
+        // changed and never run on the per-key path.
+        if Engine.shared.reloadIfDictionaryChanged(),
+           !buffer.isEmpty {
+            scheduleCandidateRefresh()
+        }
+        // Merged engine: one QuanpinEngine ranks both
+        // modes (shuangpin decodes to pinyin first), so
+        // there is no inactive engine to release on a
+        // mode switch -- its caches and learning are
+        // the live ones in either mode. Both dictionary
+        // reload checks run every appear: Engine's
+        // substrate (association/bigram/frequency, the
+        // shared DictionaryDB connection) and the
+        // ranking engine's generation.
+        if QuanpinEngine.shared
+            .reloadIfDictionaryChanged(),
+           !buffer.isEmpty {
+            scheduleCandidateRefresh()
+        }
+        letterKeyButtons = letterKeyButtons.filter {
+            $0.superview != nil
+        }
+        for key in letterKeyButtons {
+            key.setHintHidden(isQuanpin)
+        }
+        updateToggleTitles()
+        VimeMLReranker.shared.reloadIfModelChanged()
+        // Tier prewarm behind the lazy path's gates
+        // (localRerank + Full Access here, avail inside):
+        // first rerank/association no longer pays the
+        // serial score+prefix+step load. Tight memory
+        // skips prewarm and lazy-loads as before.
+        VimeMLReranker.shared.prewarmTier(
+            hasFullAccess: hasFullAccess)
+        GramModel.shared.reloadIfChanged()
+        // Readahead the gram table before the first
+        // keystroke's beam probes fault its pages one
+        // by one (1.1.25 expand p95 50ms cold).
+        GramModel.shared.prewarm()
+        // User approved deleting legacy container backups;
+        // deleteLegacyFiles refuses until dicts/model/
+        // learning all exist in the shared container.
+        DispatchQueue.global(qos: .utility).async {
+            SharedContainer.deleteLegacyFiles()
+        }
+        runPendingRequests()
+        applyLeavesSetting()
+        applyCatSetting()
+        applyAppearanceSetting()
+        hapticGenerator.prepare()
+        // Clipboard history is NOT decoded on appear (it was
+        // resident for the process lifetime and every capture
+        // re-encoded it whole). Captures journal-append; the
+        // history decodes when the panel opens and is dropped
+        // when it closes. Here we only notice host-app
+        // compaction/clear of the shared file.
+        ClipboardStore.shared.checkExternalRevision()
+        ClipboardStore.shared.captureIfChanged(hasFullAccess: hasFullAccess)
+        checkPendingPaste()
+        clipboardTimer?.invalidate()
+        // 0.5s instead of 3.0s: a copy made while the keyboard
+        // is open otherwise waited up to 3s (tolerance added
+        // ~10%). Each tick only compares changeCount unless
+        // the pasteboard actually changed.
+        clipboardTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            // Heat: poll less often when warm (notification
+            // path below stays instant). 0.5s tick kept so
+            // cooling down restores the fast poll by itself.
+            let interval = [0.5, 2.0, 5.0][self.heatTier]
+            guard Date().timeIntervalSince(
+                self.lastClipboardPollAt) >= interval else { return }
+            self.lastClipboardPollAt = Date()
+            self.pollClipboard()
+        }
+        // Near-instant path when the system delivers the
+        // notification inside the extension; the timer above
+        // stays as the fallback.
+        if pasteboardObserver == nil {
+            pasteboardObserver = NotificationCenter.default.addObserver(
+                forName: UIPasteboard.changedNotification,
+                object: nil, queue: .main) { [weak self] _ in
+                self?.pollClipboard()
+            }
+        }
+        updateReturnKeyTitle()
+        PerfLog.recordLifecycle("viewWillAppear")
+    }
+
+    override func didReceiveMemoryWarning() {
+        super.didReceiveMemoryWarning()
+        trimMemory(full: true)
+    }
+
+    /// Memory-pressure events can arrive before UIKit's
+    /// warning (and while hidden); route them into the
+    /// same trim as the warning / hide paths.
+    private func startMemoryPressureMonitor() {
+        let source = DispatchSource.makeMemoryPressureSource(
+            eventMask: [.warning, .critical], queue: .main)
+        source.setEventHandler { [weak self] in
+            self?.trimMemory(full: true)
+        }
+        source.resume()
+        memoryPressureSource = source
+    }
+
+    /// Single reclaim entry (F2): memory warning, memory
+    /// pressure, and keyboard hide all land here instead
+    /// of three diverging cleanup lists. full = warning /
+    /// pressure (drop model + all engine caches); hide
+    /// keeps the warm half + loaded model for reappear.
+    func trimMemory(full: Bool) {
+        // A delayed model prewarm must not fire
+        // off-screen (hide) or under pressure; the
+        // next appear re-arms it. Loaded-model
+        // residency rules below are unchanged.
+        VimeMLReranker.shared.cancelPendingPrewarm()
+        // Background image is pure decoration: first
+        // thing dropped under pressure, reloaded on
+        // next appear via the signature reset.
+        releaseBackgroundImage()
+        cacheRegistry.clear(group: "trim")
+        llmTask?.cancel()
+        sentenceTask?.cancel()
+        cloudDictTask?.cancel()
+        cloudDictTask = nil
+        cloudDictCandidates = []
+        cloudDictBuffer = nil
+        GramModel.shared.trimFragmentCache(full: full)
+        if full {
+            Engine.shared.clearCaches()
+            QuanpinEngine.shared.clearCaches()
+            // Pressure release: no immediate reload (its
+            // load peak would land while memory is short).
+            VimeMLReranker.shared.release(cooldown: 60)
+            // Cached numbers panel is the one reclaimable
+            // panel under real pressure; letters stays
+            // (it is the panel typing returns to). Rebuilt
+            // on next 123 tap.
+            if panel != .numbers {
+                numbersPanel?.removeFromSuperview()
+                numbersPanel = nil
+                numbersReturnButton = nil
+            }
+            // Idle expand pools are reclaimable under
+            // pressure; an open grid keeps its buttons.
+            // Rebuilt (re-pooled) on next expansion.
+            if !candidateExpanded {
+                cacheRegistry.clear(group: "expandFull")
+                expandButtonPool = []
+                expandRowPool = []
+                expandSeparatorPool = []
+                expandSidebarPool = []
+            }
+            // Retained idle controllers (other host
+            // apps' sessions) hold whole view trees;
+            // pressure is exactly when to shed them.
+            // The on-screen controller is untouched.
+            Self.controllerRegistry.removeAll { $0.vc == nil }
+            for entry in Self.controllerRegistry {
+                guard let vc = entry.vc, vc !== self,
+                      !vc.isOnScreen else { continue }
+                vc.tearDownViewTree()
+            }
+        } else {
+            Engine.shared.trimCaches()
+            QuanpinEngine.shared.trimCaches()
+            VimeMLReranker.shared.trimPrefill()
+            trimExpandPoolsToQuota()
+        }
+        if !full || panel != .clipboard {
+            ClipboardStore.shared.unload()
+        }
+        ArenaRelief.boundary()
+    }
+
+    /// Occupancy line for PerfLog, published by the gear
+    /// panel before copying. Byte estimates are UTF-8 of
+    /// keys+values; these caches are capped at 61 entries
+    /// each, so anything beyond a few KB here means the
+    /// cap logic broke, not normal growth.
+    /// Expand pools are reuse, not a warehouse: a
+    /// full-set grid (yi: 155 cells) grows the pool to
+    /// its peak and it then sits resident (device
+    /// candBtn 149 / views 640 after one expansion).
+    /// Cap what stays pooled (MEMORY-MANAGEMENT.md
+    /// quota) on hide AND on expand close, not just
+    /// hide; the next expansion re-pools on demand.
+    /// One pool-quota mechanism for every caller
+    /// (hide/close keep 96 buttons warm; the arena
+    /// sweep keeps a strip-sized 32 -- the sweep
+    /// used to hand-roll its own button-only cap and
+    /// never trimmed row/separator/sidebar pools).
+    func trimExpandPoolsToQuota(
+        buttonCap: Int = 96
+    ) {
+        guard !candidateExpanded else { return }
+        if expandButtonPool.count > buttonCap {
+            expandButtonPool.removeLast(
+                expandButtonPool.count - buttonCap)
+        }
+        if expandRowPool.count > 32 {
+            expandRowPool.removeLast(
+                expandRowPool.count - 32)
+        }
+        if expandSeparatorPool.count > 32 {
+            expandSeparatorPool.removeLast(
+                expandSeparatorPool.count - 32)
+        }
+        if expandSidebarPool.count > 16 {
+            expandSidebarPool.removeLast(
+                expandSidebarPool.count - 16)
+        }
+    }
+
+    func publishSubsystemStats() {
+        PerfLog.currentViewCount = viewCount(view)
+        let cloudBytes = cloudDictCandidates.reduce(0) {
+            $0 + $1.text.utf8.count
+        }
+        PerfLog.subsystemLine =
+            "subsys: llm \(llmCache.count)/\(llmCache.totalCost / 1024)KB"
+            + " sentence \(llmSentenceCache.count)/\(llmSentenceCache.totalCost / 1024)KB"
+            + " cloud \(cloudDictCandidates.count)/\(cloudBytes / 1024)KB"
+            + " stripWidth \(stripWidthCache.count)"
+            + " model \(VimeMLReranker.shared.debugState)"
+            + " urlCacheMem \(URLCache.shared.currentMemoryUsage / 1024)KB"
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        // Insurance for a slider drag interrupted by hiding
+        // the keyboard without a touch-up: persist the
+        // in-memory intensity if it never got committed.
+        if abs(hapticIntensity - Settings.hapticIntensity) > 0.001 {
+            Settings.hapticIntensity = hapticIntensity
+        }
+        leavesView.stop()
+        catView.stop()
+        Engine.shared.flushLearning()
+        QuanpinEngine.shared.flushLearning()
+        // Unified reclaim (see trimMemory): llm/sentence/
+        // cloud caches + tasks, strip widths, engine warm
+        // trim, prefill+zero KV, clipboard unload, arena.
+        trimMemory(full: false)
+        pendingPaste = nil
+        dismissResetPopup()
+        super.viewWillDisappear(animated)
+        clipboardTimer?.invalidate()
+        clipboardTimer = nil
+        if let pasteboardObserver {
+            NotificationCenter.default.removeObserver(
+                pasteboardObserver)
+            self.pasteboardObserver = nil
+        }
+        // The system may retain this controller for the
+        // host app's next session instead of deiniting
+        // it; shed the view tree now, rebuild on the
+        // next appear. Done last so every cleanup
+        // above still sees the built tree.
+        isOnScreen = false
+        tearDownViewTree()
+        ArenaRelief.boundary()
+        // Recorded so a footprint spike at the next
+        // controller's viewDidLoad can be attributed
+        // (disappear teardown vs allocation between
+        // controllers); without it the ring jumped
+        // appear -> next load with no boundary.
+        PerfLog.recordLifecycle("viewWillDisappear")
+    }
+
+    /// Same work the clipboard timer tick did before.
+    private func pollClipboard() {
+        ClipboardStore.shared.captureIfChanged(hasFullAccess: hasFullAccess)
+        checkPendingPaste()
+        if panel == .clipboard {
+            clipboardPanel?.hasFullAccess = hasFullAccess
+            clipboardPanel?.reload()
+        }
+    }
+
+    private func hostContextFingerprint() -> String? {
+        guard let before = textDocumentProxy
+                .documentContextBeforeInput,
+              let after = textDocumentProxy
+                .documentContextAfterInput
+        else { return nil }
+        return before + "\u{1}" + after
+    }
+
+    func captureComposingHostContext() {
+        composingHostContext = hostContextFingerprint()
+    }
+
+    /// Drop a composition whose host field/cursor is no
+    /// longer the one it was composed in. Never commits:
+    /// inserting the pick into a different field is the
+    /// failure this prevents.
+    private func validateComposingHostContext() {
+        guard !buffer.isEmpty,
+              let expected = composingHostContext,
+              let now = hostContextFingerprint(),
+              now != expected
+        else { return }
+        buffer = ""
+        resetComposingPicks()
+        candidates = []
+        candidatesBuffer = nil
+        candidateExpanded = false
+        expandFilterConsumed = 0
+        composingHostContext = nil
+        assocSuggestions = []
+        llmMarkedWords = []
+        modelMarkedWords = []
+        assocLearnedCount = 0
+        lastCommittedWord = ""
+        if viewTreeBuilt {
+            updateComposingPreview()
+            refreshTopBar()
+        }
+    }
+
+    override func textDidChange(_ textInput: UITextInput?) {
+        super.textDidChange(textInput)
+        // Cursor may have moved; the cached context is stale.
+        cachedContextBefore = nil
+        if !suppressHostContextCheck {
+            validateComposingHostContext()
+        }
+        // Every host text change is typing activity for
+        // idle-relief purposes and arms the sweep: relief
+        // used to arm only from the Chinese candidate
+        // path, panel switches and picks, so an English/
+        // digits/punctuation session (or a session ending
+        // in host deletes) never swept and the arena sat
+        // at its peak. Arm-once + lastKeyAt gate inside
+        // scheduleIdleArenaRelief keeps this off the
+        // typing path (one nil check per change).
+        lastKeyAt = Date()
+        scheduleIdleArenaRelief()
+        // Message sent / field cleared: the association bar
+        // belongs to the text that was there. Without this
+        // it kept showing continuations of a sent sentence
+        // over an empty input (device: after sending
+        // "...不能是一个东西啊" the bar still offered
+        // 到底/显/彼此间的距离◆/间隔的距离). Our own commits
+        // leave non-empty context, so they never trip this.
+        if buffer.isEmpty, !assocSuggestions.isEmpty,
+           (textDocumentProxy.documentContextBeforeInput
+                ?? "").isEmpty {
+            assocSuggestions = []
+            llmMarkedWords = []
+            modelMarkedWords = []
+            assocLearnedCount = 0
+            lastCommittedWord = ""
+            invalidateLLMPrediction()
+            if viewTreeBuilt { refreshTopBar() }
+        }
+        // May fire before first appear (tree not built);
+        // returnButton is nil then, title set on appear.
+        guard viewTreeBuilt else { return }
+        updateReturnKeyTitle()
+    }
+
+}
