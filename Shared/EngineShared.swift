@@ -1,13 +1,9 @@
 import Foundation
 
-/// Mechanisms both input modes share, in one place
-/// (2026-12-16 user rule: nothing is written twice;
-/// the keyboard extension's memory ceiling leaves no
-/// room for parallel implementations). Shuangpin-only
-/// semantics (two-letter codes) and quanpin-only
-/// semantics (syllable segmentation, jianpin lanes)
-/// stay in their engines; everything here is
-/// mode-agnostic, with fitted constants passed in.
+/// Mechanisms both input modes share (2026-12-16
+/// reuse rule: nothing written twice; the extension
+/// memory ceiling leaves no room for parallels).
+/// Mode-only semantics stay in their engines.
 
 /// Score-band constants whose meaning is identical in
 /// both modes. One definition: the daily/addon band
@@ -139,30 +135,49 @@ struct MergeTable<Key: Hashable, Value> {
     func contains(_ key: Key) -> Bool { table[key] != nil }
 }
 
-/// Single reclaim registry for one owner's caches.
-/// Every cache registers once (name, clear, trim,
-/// occupancy); clear/trim/stats then walk the
-/// registry instead of a hand-written list per call
-/// site. Hand lists are how caches got漏清: the
-/// dictionary-swap list missed pairFreq, the quanpin
-/// dictionary-change list missed pairMemo, and the
-/// open-dictionary list cleared four caches twice.
-/// A cache that is not registered does not exist as
-/// far as reclaim is concerned, so registration sits
-/// next to the cache declarations' owner and new
-/// caches must add one line there, nowhere else.
-///
-/// Threading: the registry itself takes no lock.
-/// Owners call it under the same lock that guards
-/// their caches (engine accessLock / quanpin lock /
-/// main thread for the controller), exactly as the
-/// hand lists were called.
+/// A learning mutation, broadcast to every registered
+/// cache. Each cache declares at registration which
+/// events stale it and how (targeted drop or whole
+/// clear); learn sites only emit the event. Hand
+/// invalidation lists at learn sites are how caches
+/// carrying learning boost went stale (corrected rows
+/// kept an old codeBoost until eviction, the best-
+/// sentence memo kept an old context boost).
+enum LearningEvent {
+    /// Pick learned under a shuangpin code.
+    case code(code: String, word: String)
+    /// Phrase learned for a shuangpin code.
+    case phrase(code: String, text: String)
+    /// Pick learned in a context (contextKey).
+    case context(String)
+    /// User bigram learned after `previous`.
+    case bigram(previous: String)
+    /// Quanpin pick: every learned key it wrote.
+    case learnedKeys(Set<String>)
+    /// Bulk drop with no single key to target:
+    /// whole-table prune, legacy migration, or
+    /// forgetting one word everywhere. Every
+    /// learning-derived cache clears whole; these
+    /// are rare, so the wider clear costs nothing.
+    case prune
+}
+
+
+/// Single reclaim registry for one owner's caches:
+/// clear/trim/stats/invalidate walk the registry
+/// instead of hand-written lists per call site
+/// (hand lists漏清 pairFreq on dictionary swap and
+/// pairMemo on quanpin dictionary change). A new
+/// cache adds one registration line, nowhere else.
+/// No lock of its own: owners call it under the
+/// lock that guards their caches.
 final class CacheRegistry {
     private struct Entry {
         let name: String
         let clear: () -> Void
         let trim: () -> Void
         let stats: () -> (count: Int, cost: Int)
+        let invalidate: ((LearningEvent) -> Void)?
     }
 
     private var entries: [Entry] = []
@@ -171,19 +186,60 @@ final class CacheRegistry {
         _ name: String,
         clear: @escaping () -> Void,
         trim: @escaping () -> Void,
-        stats: @escaping () -> (count: Int, cost: Int)
+        stats: @escaping () -> (count: Int, cost: Int),
+        invalidate: ((LearningEvent) -> Void)? = nil
     ) {
         entries.removeAll { $0.name == name }
         entries.append(Entry(name: name, clear: clear,
-                             trim: trim, stats: stats))
+                             trim: trim, stats: stats,
+                             invalidate: invalidate))
     }
 
-    var names: [String] { entries.map { $0.name } }
+    /// Register a HalfEvictingCache property in one
+    /// line: clear/trim/stats derive from the cache
+    /// itself instead of three hand-written closures
+    /// per cache (the registration boilerplate was
+    /// ~7 lines x 18 caches). `trimIsClear` for owners
+    /// whose hide/pressure policy drops whole.
+    func register<Owner: AnyObject, Key: Hashable, Value>(
+        _ name: String, owner: Owner,
+        _ cache: ReferenceWritableKeyPath<
+            Owner, HalfEvictingCache<Key, Value>>,
+        trimIsClear: Bool = false,
+        invalidate: ((LearningEvent, Owner) -> Void)? = nil
+    ) {
+        register(name,
+            clear: { [weak owner] in
+                owner?[keyPath: cache].removeAll() },
+            trim: { [weak owner] in
+                if trimIsClear {
+                    owner?[keyPath: cache].removeAll()
+                } else {
+                    owner?[keyPath: cache].trimHalf()
+                } },
+            stats: { [weak owner] in
+                (owner?[keyPath: cache].count ?? 0,
+                 owner?[keyPath: cache].totalCost ?? 0) },
+            invalidate: invalidate.map { handler in
+                { [weak owner] event in
+                    if let owner { handler(event, owner) }
+                }
+            })
+    }
 
-    func clearAll(except: Set<String> = []) {
-        for entry in entries where !except.contains(entry.name) {
-            entry.clear()
+    /// Broadcast a learning mutation to every cache
+    /// that declared an interest at registration.
+    /// Dictionary-only caches declare none and stay
+    /// warm; there is no list at the learn site to
+    /// forget an entry from.
+    func invalidate(_ event: LearningEvent) {
+        for entry in entries {
+            entry.invalidate?(event)
         }
+    }
+
+    func clearAll() {
+        for entry in entries { entry.clear() }
     }
 
     func clear(_ names: Set<String>) {
@@ -192,10 +248,8 @@ final class CacheRegistry {
         }
     }
 
-    func trimAll(except: Set<String> = []) {
-        for entry in entries where !except.contains(entry.name) {
-            entry.trim()
-        }
+    func trimAll() {
+        for entry in entries { entry.trim() }
     }
 
     /// "name count/KB" per registered cache, in
@@ -210,9 +264,6 @@ final class CacheRegistry {
         }.joined(separator: " ")
     }
 
-    var totalCost: Int {
-        entries.reduce(0) { $0 + $1.stats().cost }
-    }
 }
 
 /// Bounded memo cache keyed by string. When full it drops the oldest
@@ -363,5 +414,32 @@ extension HalfEvictingCache where Key == String {
          costOf: @escaping (Value) -> Int = { _ in 64 }) {
         self.init(limit: limit, byteLimit: byteLimit,
                   keyCost: { $0.utf8.count }, costOf: costOf)
+    }
+}
+
+// The two row-list shapes every owner caches, with
+// the one byte-cost estimate (48/entry + word bytes)
+// written once instead of per declaration.
+extension HalfEvictingCache
+where Key == String, Value == [(String, Int)] {
+    init(limit: Int, byteLimit: Int) {
+        self.init(limit: limit, byteLimit: byteLimit,
+                  costOf: { rows in
+                      rows.reduce(48) {
+                          $0 + 48 + $1.0.utf8.count
+                      }
+                  })
+    }
+}
+
+extension HalfEvictingCache
+where Key == String, Value == [String] {
+    init(limit: Int, byteLimit: Int) {
+        self.init(limit: limit, byteLimit: byteLimit,
+                  costOf: { words in
+                      words.reduce(48) {
+                          $0 + 48 + $1.utf8.count
+                      }
+                  })
     }
 }

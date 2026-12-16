@@ -2441,86 +2441,121 @@ final class Engine {
     /// Called only under accessLock, like the caches.
     private lazy var cacheRegistry: CacheRegistry = {
         let registry = CacheRegistry()
-        registry.register("seg",
-            clear: { [weak self] in
-                self?.segmentRowsCache.removeAll() },
-            trim: { [weak self] in
-                self?.segmentRowsCache.trimHalf() },
-            stats: { [weak self] in
-                (self?.segmentRowsCache.count ?? 0,
-                 self?.segmentRowsCache.totalCost ?? 0) })
-        registry.register("corr",
-            clear: { [weak self] in
-                self?.correctedRowsCache.removeAll() },
-            trim: { [weak self] in
-                self?.correctedRowsCache.trimHalf() },
-            stats: { [weak self] in
-                (self?.correctedRowsCache.count ?? 0,
-                 self?.correctedRowsCache.totalCost ?? 0) })
-        registry.register("cand",
-            clear: { [weak self] in
-                self?.candidateCache.removeAll() },
-            trim: { [weak self] in
-                self?.candidateCache.trimHalf() },
-            stats: { [weak self] in
-                (self?.candidateCache.count ?? 0,
-                 self?.candidateCache.totalCost ?? 0) })
-        registry.register("fuzzy",
-            clear: { [weak self] in
-                self?.fuzzyCache.removeAll() },
-            trim: { [weak self] in
-                self?.fuzzyCache.trimHalf() },
-            stats: { [weak self] in
-                (self?.fuzzyCache.count ?? 0,
-                 self?.fuzzyCache.totalCost ?? 0) })
-        registry.register("fuzzyV",
-            clear: { [weak self] in
-                self?.fuzzyVariantCache.removeAll() },
-            trim: { [weak self] in
-                self?.fuzzyVariantCache.trimHalf() },
-            stats: { [weak self] in
-                (self?.fuzzyVariantCache.count ?? 0,
-                 self?.fuzzyVariantCache.totalCost ?? 0) })
-        registry.register("shortPrefix",
-            clear: { [weak self] in
-                self?.shortPrefixCache.removeAll() },
-            trim: { [weak self] in
-                self?.shortPrefixCache.trimHalf() },
-            stats: { [weak self] in
-                (self?.shortPrefixCache.count ?? 0,
-                 self?.shortPrefixCache.totalCost ?? 0) })
-        registry.register("pair",
-            clear: { [weak self] in
-                self?.pairFreqCache.removeAll() },
-            trim: { [weak self] in
-                self?.pairFreqCache.trimHalf() },
-            stats: { [weak self] in
-                (self?.pairFreqCache.count ?? 0,
-                 self?.pairFreqCache.totalCost ?? 0) })
-        registry.register("assoc",
-            clear: { [weak self] in
-                self?.assocCache.removeAll() },
-            trim: { [weak self] in
-                self?.assocCache.trimHalf() },
-            stats: { [weak self] in
-                (self?.assocCache.count ?? 0,
-                 self?.assocCache.totalCost ?? 0) })
-        registry.register("bestSent",
-            clear: { [weak self] in
-                self?.bestSentenceCache.removeAll() },
-            trim: { [weak self] in
-                self?.bestSentenceCache.trimHalf() },
-            stats: { [weak self] in
-                (self?.bestSentenceCache.count ?? 0,
-                 self?.bestSentenceCache.totalCost ?? 0) })
-        // Beam scratch: trim drops it whole (it is
-        // per-sentence reuse, not a warm cache).
+        // Learning invalidation is declared here, once
+        // per cache, by what its contents carry:
+        // seg/corr rows carry codeBoost (seg also
+        // learned phrases), cand lists carry every
+        // boost (targeted by the tracked reads),
+        // bestSent carries code+context boost, lastBeam
+        // dp carries code+bigram boost (context joins
+        // after the dp, so context picks leave it),
+        // assoc carries user bigrams. fuzzy/fuzzyV/
+        // shortPrefix/pair are dictionary-only and
+        // declare no handler: they stay warm.
+        registry.register("seg", owner: self,
+            \.segmentRowsCache) { event, engine in
+            switch event {
+            case .code(let code, _), .phrase(let code, _):
+                engine.segmentRowsCache[code] = nil
+            case .prune:
+                engine.segmentRowsCache.removeAll()
+            case .context, .bigram, .learnedKeys:
+                break
+            }
+        }
+        registry.register("corr", owner: self,
+            \.correctedRowsCache) { event, engine in
+            // Rows are keyed by the typed (mistyped)
+            // code but boosted under variant codes, so
+            // a pick cannot target one entry: whole
+            // clear on any code/phrase learning.
+            switch event {
+            case .code, .phrase, .prune:
+                engine.correctedRowsCache.removeAll()
+            case .context, .bigram, .learnedKeys:
+                break
+            }
+        }
+        registry.register("cand", owner: self,
+            \.candidateCache) { event, engine in
+            switch event {
+            case .code(let code, let word):
+                let wordHash = word.hashValue
+                let codeHash = code.hashValue
+                engine.candidateCache.removeAll {
+                    $0.words.contains(wordHash)
+                        || $0.codes.contains(codeHash)
+                }
+            case .phrase(let code, _):
+                let codeHash = code.hashValue
+                engine.candidateCache.removeAll {
+                    $0.codes.contains(codeHash)
+                }
+            case .context(let context):
+                let contextHash = context.hashValue
+                engine.candidateCache.removeAll {
+                    $0.prevs.contains(contextHash)
+                }
+            case .bigram(let previous):
+                let prevHash = previous.hashValue
+                engine.candidateCache.removeAll {
+                    $0.prevs.contains(prevHash)
+                }
+            case .prune:
+                engine.candidateCache.removeAll()
+            case .learnedKeys:
+                break
+            }
+        }
+        registry.register("fuzzy", owner: self,
+            \.fuzzyCache)
+        registry.register("fuzzyV", owner: self,
+            \.fuzzyVariantCache)
+        registry.register("shortPrefix", owner: self,
+            \.shortPrefixCache)
+        registry.register("pair", owner: self,
+            \.pairFreqCache)
+        registry.register("assoc", owner: self,
+            \.assocCache) { event, engine in
+            switch event {
+            case .bigram(let previous):
+                engine.assocCache[previous] = nil
+            case .prune:
+                engine.assocCache.removeAll()
+            case .code, .phrase, .context, .learnedKeys:
+                break
+            }
+        }
+        registry.register("bestSent", owner: self,
+            \.bestSentenceCache) { event, engine in
+            // Score carries codeBoost + contextBoost
+            // over a beam that read user bigrams: any
+            // of those picks stales it (the context
+            // non-prune path used to miss this).
+            switch event {
+            case .code, .phrase, .context, .bigram,
+                 .prune:
+                engine.bestSentenceCache.removeAll()
+            case .learnedKeys:
+                break
+            }
+        }
+        // Beam scratch: trim drops it whole (per-
+        // sentence reuse, not a warm cache).
         registry.register("lastBeam",
             clear: { [weak self] in self?.lastBeam = nil },
             trim: { [weak self] in self?.lastBeam = nil },
             stats: { [weak self] in
                 (self?.lastBeam?.arena.count ?? 0,
-                 (self?.lastBeam?.arena.count ?? 0) * 48) })
+                 (self?.lastBeam?.arena.count ?? 0) * 48) },
+            invalidate: { [weak self] event in
+                switch event {
+                case .code, .phrase, .bigram, .prune:
+                    self?.lastBeam = nil
+                case .context, .learnedKeys:
+                    break
+                }
+            })
         registry.register("pairMemoScratch",
             clear: { [weak self] in
                 self?.pairMemoScratch.removeAll() },
@@ -2531,18 +2566,6 @@ final class Engine {
                  (self?.pairMemoScratch.count ?? 0) * 64) })
         return registry
     }()
-
-    /// Caches whose contents carry personal learning
-    /// boost: a pick/prune invalidates exactly these,
-    /// dictionary-derived caches (fuzzy, prefix, pair)
-    /// stay warm.
-    private static let learningCacheNames: Set<String> = [
-        "cand", "seg", "bestSent", "corr", "lastBeam",
-    ]
-    private static let learningAssocCacheNames: Set<String> = [
-        "cand", "seg", "bestSent", "corr", "lastBeam",
-        "assoc",
-    ]
 
     // MARK: - Dictionary queries
 
@@ -2670,17 +2693,17 @@ final class Engine {
     // (segment top-4/5, corrected top-4, candidate lists),
     // each byte-capped.
 
-    /// Beam segment rows (kept 6, boosted) memoized by code:
-    /// typing a sentence re-asks the same segment codes every
-    /// keystroke as the buffer grows. Cleared wherever
-    /// candidateCache is cleared wholesale (learn, dictionary
-    /// swap, memory warning) since rows carry personal boost.
+    /// Beam segment rows (boosted) memoized by code:
+    /// typing re-asks the same segment codes every
+    /// keystroke. Rows carry codeBoost/phrases, so
+    /// the registration drops the learned code's
+    /// entry on code/phrase picks.
     // Cache byte quotas are unified in MEMORY-MANAGEMENT.md:
     // seg 1.0 + corr 0.75 + shortPrefix 0.5 + cand 1.0 +
     // fuzzy 0.25 + fuzzyV 0.5 + pair 0.25 + assoc 0.25
     // = 4.5MB total estimated cost. Raising one means
     // lowering another; do not grow the sum ad hoc.
-    private var segmentRowsCache = HalfEvictingCache<String, [(String, Int)]>(limit: 1500, byteLimit: 1_000_000, costOf: { rows in rows.reduce(48) { $0 + 48 + $1.0.utf8.count } })
+    private var segmentRowsCache = HalfEvictingCache<String, [(String, Int)]>(limit: 1500, byteLimit: 1_000_000)
     /// Last beam dp for incremental reuse when the buffer grows
     /// by a syllable: positions before the new syllable were
     /// already expanded and pruned last keystroke.
@@ -2705,7 +2728,7 @@ final class Engine {
     private var lastBeam: (buffer: String, correction: Bool,
                            dp: [[BeamState]],
                            arena: [BeamNode])?
-    private var correctedRowsCache = HalfEvictingCache<String, [(String, Int)]>(limit: 1000, byteLimit: 750_000, costOf: { rows in rows.reduce(48) { $0 + 48 + $1.0.utf8.count } })
+    private var correctedRowsCache = HalfEvictingCache<String, [(String, Int)]>(limit: 1000, byteLimit: 750_000)
     /// Best clean sentence per (buffer, context), filled by
     /// computeCandidates whenever the beam runs. The odd-
     /// length tail needs it for predictive completions and
@@ -2783,7 +2806,7 @@ final class Engine {
     /// (~0.26ms locally vs 0.02ms exact). Key space is a few
     /// hundred codes; byte-capped like every other cache
     /// (it used to be an unbounded dictionary).
-    private var shortPrefixCache = HalfEvictingCache<String, [(String, Int)]>(limit: 800, byteLimit: 500_000, costOf: { rows in rows.reduce(48) { $0 + 48 + $1.0.utf8.count } })
+    private var shortPrefixCache = HalfEvictingCache<String, [(String, Int)]>(limit: 800, byteLimit: 500_000)
 
     /// Fill the 26 single-initial entries off the typing
     /// path. A cold initial is 26 index seeks plus a
@@ -2950,7 +2973,7 @@ final class Engine {
             256 + (c.words.count + c.prevs.count
                    + c.codes.count) * 16
         ) { $0 + 96 + $1.text.utf8.count } })
-    private var fuzzyCache = HalfEvictingCache<String, [(String, Int)]>(limit: 250, byteLimit: 250_000, costOf: { rows in rows.reduce(48) { $0 + 48 + $1.0.utf8.count } })
+    private var fuzzyCache = HalfEvictingCache<String, [(String, Int)]>(limit: 250, byteLimit: 250_000)
 
     // What the computation in flight has read from the learning state
     // (see CachedCandidates). Nested candidates(for:) calls (odd
@@ -3205,7 +3228,7 @@ final class Engine {
                 max(existing, min(count, 8))
         }
         userCounts = [:]
-        cacheRegistry.clear(Self.learningCacheNames)
+        cacheRegistry.invalidate(.prune)
         schedulePersist()
     }
 
@@ -3875,7 +3898,7 @@ final class Engine {
     /// half-evicting bound caps the cost either way. Limit
     /// raised 1500 -> 3000 for the empty entries.
     private var fuzzyVariantCache =
-        HalfEvictingCache<String, [(String, Int)]>(limit: 3000, byteLimit: 500_000, costOf: { rows in rows.reduce(48) { $0 + 48 + $1.0.utf8.count } })
+        HalfEvictingCache<String, [(String, Int)]>(limit: 3000, byteLimit: 500_000)
 
     private func fuzzyVariantRows(_ code: String) -> [(String, Int)] {
         if let hit = fuzzyVariantCache[code] { return hit }
@@ -4600,9 +4623,9 @@ final class Engine {
                     // dazi) loses the corrected pool to
                     // dictionary-common variants (动作/打造)
                     // and the long sentence never forms.
-                    // correctedRowsCache is cleared everywhere
-                    // segmentRowsCache is, so learning cannot
-                    // leave a stale boost behind.
+                    // The corr cache declares code/phrase
+                    // invalidation at registration, so this
+                    // boost cannot go stale in the memo.
                     let score = frequencyScore(variantCode, row.0, row.1)
                         + codeBoost(variantCode, row.0)
                         - Self.boundaryCost - penalty
@@ -4646,10 +4669,10 @@ final class Engine {
                 row.sorted { $0.value > $1.value }.prefix(32).map { ($0.key, $0.value) })
         }
         bigrams[previous] = row
-        let prevHash = previous.hashValue
-        candidateCache.removeAll { $0.prevs.contains(prevHash) }
-        bestSentenceCache.removeAll()
-        assocCache[previous] = nil
+        // One event; each cache drops what it carries
+        // (cand/bestSent/assoc/lastBeam). A bulk prune
+        // below re-broadcasts .prune over it.
+        cacheRegistry.invalidate(.bigram(previous: previous))
         // Leaf cap as well as prev cap: 2200 prevs x 32
         // nexts was a 70k-leaf worst case no audit had
         // bounded. Keep strongest pairs (count, then
@@ -4686,14 +4709,14 @@ final class Engine {
                     bigrams.removeValue(forKey: previous)
                 }
             }
-            cacheRegistry.clear(Self.learningAssocCacheNames)
+            cacheRegistry.invalidate(.prune)
         }
         if bigrams.count > 2200 {
             bigrams = Dictionary(uniqueKeysWithValues:
                 bigrams.sorted { ($0.value.values.max() ?? 0) > ($1.value.values.max() ?? 0) }
                     .prefix(1800).map { ($0.key, $0.value) })
             // Many rows dropped at once: forget everything derived.
-            cacheRegistry.clear(Self.learningAssocCacheNames)
+            cacheRegistry.invalidate(.prune)
         }
         schedulePersist()
     }
@@ -4731,7 +4754,7 @@ final class Engine {
     /// dictionary and bigrams[word], so it is dropped when the
     /// dictionary changes, when learnBigram touches that word's row,
     /// or on a memory warning.
-    private var assocCache = HalfEvictingCache<String, [String]>(limit: 300, byteLimit: 250_000, costOf: { words in words.reduce(48) { $0 + 48 + $1.utf8.count } })
+    private var assocCache = HalfEvictingCache<String, [String]>(limit: 300, byteLimit: 250_000)
 
     private func computeAssociations(after word: String) -> [String] {
         var result: [String] = []
@@ -4966,7 +4989,7 @@ final class Engine {
                 contextCountTimes.removeValue(forKey: context)
             }
         }
-        cacheRegistry.clear(Self.learningAssocCacheNames)
+        cacheRegistry.invalidate(.prune)
         persistNowUnlocked()
     }
 
@@ -5196,7 +5219,7 @@ final class Engine {
         if pruned {
             // Pruned words lose their boost: cached results
             // are stale.
-            cacheRegistry.clear(Self.learningCacheNames)
+            cacheRegistry.invalidate(.prune)
         }
     }
 
@@ -5275,14 +5298,8 @@ final class Engine {
         // which migration empties. Writing it per pick
         // grew a dead table (capped in prune, but pure
         // persist/encode cost).
-        let wordHash = word.hashValue
-        let codeHash = code.hashValue
-        candidateCache.removeAll {
-            $0.words.contains(wordHash) || $0.codes.contains(codeHash)
-        }
-        segmentRowsCache[code] = nil
-        bestSentenceCache.removeAll()
-        lastBeam = nil
+        cacheRegistry.invalidate(
+            .code(code: code, word: word))
         schedulePersist()
     }
 
@@ -5372,12 +5389,12 @@ final class Engine {
                         forKey: context)
                 }
             }
-            cacheRegistry.clear(Self.learningCacheNames)
+            cacheRegistry.invalidate(.prune)
         } else {
-            let contextHash = context.hashValue
-            candidateCache.removeAll {
-                $0.prevs.contains(contextHash)
-            }
+            // Non-prune path too: bestSent carries the
+            // context boost and must drop (it used to
+            // survive until eviction on this branch).
+            cacheRegistry.invalidate(.context(context))
         }
         schedulePersist()
     }
@@ -5430,6 +5447,10 @@ final class Engine {
             userPhrases = userPhrases.filter { keep.contains($0.key) }
             userPhraseTimes = userPhraseTimes
                 .filter { keep.contains($0.key) }
+            // Other codes' phrases dropped in bulk:
+            // their seg/cand entries are stale too
+            // (only the leaf prune used to broadcast).
+            cacheRegistry.invalidate(.prune)
         }
         // Leaf cap: codes (3000) x row (10) was a 30000-
         // leaf worst case, 5-7x every other table's leaf
@@ -5471,14 +5492,10 @@ final class Engine {
                     userPhraseTimes.removeValue(forKey: code)
                 }
             }
-            cacheRegistry.clear(Self.learningCacheNames)
+            cacheRegistry.invalidate(.prune)
         }
-        // Only results that consulted this code's phrases can change.
-        let codeHash = code.hashValue
-        candidateCache.removeAll { $0.codes.contains(codeHash) }
-        segmentRowsCache[code] = nil
-        bestSentenceCache.removeAll()
-        lastBeam = nil
+        cacheRegistry.invalidate(
+            .phrase(code: code, text: text))
         schedulePersist()
     }
 

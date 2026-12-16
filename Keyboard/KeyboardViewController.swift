@@ -268,9 +268,7 @@ final class KeyboardViewController: UIInputViewController {
     // caches: the old dictionary cliff-cleared at 61
     // entries (alloc/free churn + cold association).
     private var modelAssocCache = HalfEvictingCache<String, [String]>(
-        limit: 60, byteLimit: 65_536,
-        costOf: { words in words.reduce(48) {
-            $0 + 48 + $1.utf8.count } })
+        limit: 60, byteLimit: 65_536)
     /// Learned-bigram head of the association bar; model
     /// phrases insert behind these, ahead of dictionary
     /// collocations and fillers.
@@ -336,9 +334,7 @@ private var rerankWork: DispatchWorkItem?
     // dicts cliff-cleared at 61 (llmCache deleted its
     // just-inserted entry crossing the cap).
     private var llmCache = HalfEvictingCache<String, [String]>(
-        limit: 60, byteLimit: 65_536,
-        costOf: { words in words.reduce(48) {
-            $0 + 48 + $1.utf8.count } })
+        limit: 60, byteLimit: 65_536)
     private var llmSentenceCache =
         HalfEvictingCache<String, String>(
             limit: 60, byteLimit: 65_536,
@@ -632,51 +628,16 @@ private var rerankWork: DispatchWorkItem?
     /// with an open-grid guard, not value caches).
     private lazy var cacheRegistry: CacheRegistry = {
         let registry = CacheRegistry()
-        registry.register(
-            "modelAssoc",
-            clear: { [weak self] in
-                self?.modelAssocCache.removeAll() },
-            trim: { [weak self] in
-                self?.modelAssocCache.removeAll() },
-            stats: { [weak self] in
-                (self?.modelAssocCache.count ?? 0,
-                 self?.modelAssocCache.totalCost ?? 0) })
-        registry.register(
-            "llm",
-            clear: { [weak self] in
-                self?.llmCache.removeAll() },
-            trim: { [weak self] in
-                self?.llmCache.removeAll() },
-            stats: { [weak self] in
-                (self?.llmCache.count ?? 0,
-                 self?.llmCache.totalCost ?? 0) })
-        registry.register(
-            "llmSentence",
-            clear: { [weak self] in
-                self?.llmSentenceCache.removeAll() },
-            trim: { [weak self] in
-                self?.llmSentenceCache.removeAll() },
-            stats: { [weak self] in
-                (self?.llmSentenceCache.count ?? 0,
-                 self?.llmSentenceCache.totalCost ?? 0) })
-        registry.register(
-            "stripWidth",
-            clear: { [weak self] in
-                self?.stripWidthCache.removeAll() },
-            trim: { [weak self] in
-                self?.stripWidthCache.removeAll() },
-            stats: { [weak self] in
-                (self?.stripWidthCache.count ?? 0,
-                 self?.stripWidthCache.totalCost ?? 0) })
-        registry.register(
-            "cloudTitle",
-            clear: { [weak self] in
-                self?.cloudTitleCache.removeAll() },
-            trim: { [weak self] in
-                self?.cloudTitleCache.removeAll() },
-            stats: { [weak self] in
-                (self?.cloudTitleCache.count ?? 0,
-                 self?.cloudTitleCache.totalCost ?? 0) })
+        registry.register("modelAssoc", owner: self,
+            \.modelAssocCache, trimIsClear: true)
+        registry.register("llm", owner: self,
+            \.llmCache, trimIsClear: true)
+        registry.register("llmSentence", owner: self,
+            \.llmSentenceCache, trimIsClear: true)
+        registry.register("stripWidth", owner: self,
+            \.stripWidthCache, trimIsClear: true)
+        registry.register("cloudTitle", owner: self,
+            \.cloudTitleCache, trimIsClear: true)
         registry.register(
             "expandFull",
             clear: { [weak self] in

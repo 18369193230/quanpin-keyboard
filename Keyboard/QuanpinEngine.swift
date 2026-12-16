@@ -513,38 +513,34 @@ final class QuanpinEngine {
     /// Called only under `lock`.
     private lazy var cacheRegistry: CacheRegistry = {
         let registry = CacheRegistry()
-        registry.register("qpQuery",
-            clear: { [weak self] in
-                self?.queryCache.removeAll() },
-            trim: { [weak self] in
-                self?.queryCache.trimHalf() },
-            stats: { [weak self] in
-                (self?.queryCache.count ?? 0,
-                 self?.queryCache.totalCost ?? 0) })
-        registry.register("qpEdge",
-            clear: { [weak self] in
-                self?.edgeCache.removeAll() },
-            trim: { [weak self] in
-                self?.edgeCache.trimHalf() },
-            stats: { [weak self] in
-                (self?.edgeCache.count ?? 0,
-                 self?.edgeCache.totalCost ?? 0) })
-        registry.register("qpCand",
-            clear: { [weak self] in
-                self?.candidateCache.removeAll() },
-            trim: { [weak self] in
-                self?.candidateCache.trimHalf() },
-            stats: { [weak self] in
-                (self?.candidateCache.count ?? 0,
-                 self?.candidateCache.totalCost ?? 0) })
-        registry.register("qpChar",
-            clear: { [weak self] in
-                self?.charScoreCache.removeAll() },
-            trim: { [weak self] in
-                self?.charScoreCache.trimHalf() },
-            stats: { [weak self] in
-                (self?.charScoreCache.count ?? 0,
-                 self?.charScoreCache.totalCost ?? 0) })
+        // Only candidate lists carry learning boost;
+        // query/edge/char rows are dictionary-only
+        // and stay warm across picks.
+        registry.register("qpQuery", owner: self,
+            \.queryCache)
+        registry.register("qpEdge", owner: self,
+            \.edgeCache)
+        registry.register("qpCand", owner: self,
+            \.candidateCache) { event, engine in
+            switch event {
+            case .learnedKeys(let keys):
+                // Only buffers with a learned key as
+                // prefix can change; whole clear
+                // dropped all 128 per pick.
+                engine.candidateCache.removeAll(
+                    whereKey: { entry in
+                        keys.contains {
+                            entry.buf.hasPrefix($0)
+                        }
+                    })
+            case .prune:
+                engine.candidateCache.removeAll()
+            case .code, .phrase, .context, .bigram:
+                break
+            }
+        }
+        registry.register("qpChar", owner: self,
+            \.charScoreCache)
         return registry
     }()
 
@@ -2754,17 +2750,10 @@ final class QuanpinEngine {
             keyCap: Self.learningKeyCap,
             keepKeys: 3000)
         learningDirty = true
-        // Targeted invalidation (shuangpin discipline):
-        // only buffers with a learned key as prefix can
-        // change; removeAll dropped all 128 per pick.
-        if pruned {
-            // Pruning dropped other keys' boosts too.
-            candidateCache.removeAll()
-        } else {
-            candidateCache.removeAll(whereKey: { entry in
-                keys.contains { entry.buf.hasPrefix($0) }
-            })
-        }
+        // Pruning dropped other keys' boosts too:
+        // bulk event; otherwise targeted by key.
+        cacheRegistry.invalidate(
+            pruned ? .prune : .learnedKeys(keys))
         scheduleLearningSaveLocked()
         lock.unlock()
     }
@@ -2796,7 +2785,7 @@ final class QuanpinEngine {
         loadLearningIfNeededLocked()
         LearningStore.removeWord(word, from: &learning)
         learningDirty = true
-        candidateCache.removeAll()
+        cacheRegistry.invalidate(.prune)
         scheduleLearningSaveLocked()
         lock.unlock()
     }
