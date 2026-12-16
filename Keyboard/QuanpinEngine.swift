@@ -3821,9 +3821,21 @@ final class QuanpinEngine {
         // even when the dictionary has no such word (a
         // hand-assembled name stays selectable).
         if let learned = learning[buf] {
+            // Coverage discipline: a learned text
+            // shorter than the buffer's syllable count
+            // is a partial-coverage pick (or legacy
+            // row), not a full-code phrase -- offering
+            // it at consumed=n made a single char
+            // cap-exempt and rerank-grouped as full
+            // coverage. It still ranks through its
+            // prefix lane with the learning boost.
+            let syllableCount = knownSeg?.count
+                ?? segmentations(buf).first?.count
+                ?? 1
             for (word, count) in learned
-            where best[BestKey(text: word, consumed: n)]
-                == nil {
+            where word.count >= syllableCount
+                && best[BestKey(text: word, consumed: n)]
+                    == nil {
                 offer(word, 3000 + min(900, count * 300), n)
             }
         }

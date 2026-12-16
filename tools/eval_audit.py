@@ -29,6 +29,13 @@ fit, report test):
                   mao/shiwo mechanism: learning boost
                   must not let a prefix single char
                   outrank the whole word)
+  full-vs-partial 2/3/4-syllable word typed whole with
+                  known syllable boundaries (shuangpin
+                  decode path); top1 must be
+                  full-coverage, never a single char /
+                  partial prefix (veuiua mechanism),
+                  also with a simulated learned first
+                  char
   typo            one adjacent-key substitution /
                   deletion / transposition at first /
                   middle / last letter of a common
@@ -144,6 +151,24 @@ def build(db_path):
         cases.append(("".join(pinyin.split()), word,
                       "exact", pinyin.split()[0]))
     sets["exact-vs-prefix"] = cases
+
+    # Full-coverage vs partial: multi-syllable exact
+    # word typed whole, boundaries known (decoded
+    # shuangpin). Separate rng so other sets keep
+    # their composition.
+    rng3 = random.Random(20261221)
+    cases = []
+    for syl in (2, 3, 4):
+        for pinyin, _i, word, _s in dict_words(
+                db, syl, 4200, 240, rng3):
+            parts = pinyin.split()
+            bounds = [0]
+            for part in parts:
+                bounds.append(bounds[-1] + len(part))
+            cases.append(("".join(parts), word,
+                          f"syl{syl}", parts[0],
+                          bounds[-1], bounds))
+    sets["full-vs-partial"] = cases
 
     # Typo: one edit in a common word's concatenated
     # pinyin. Substitution uses a QWERTY neighbour,
@@ -720,7 +745,7 @@ def rank_of(cands, text, consumed):
 
 
 def run(engine, cases, label, learn_sim=False):
-    agg = defaultdict(lambda: [0, 0, 0, 0, 0])
+    agg = defaultdict(lambda: [0, 0, 0, 0, 0, 0])
     start = time.time()
     for case in cases:
         buf, text, stratum = case[:3]
@@ -728,7 +753,8 @@ def run(engine, cases, label, learn_sim=False):
             # Simulate the device mechanism: first char
             # picked twice under its own syllable code.
             engine.learning = {case[3]: {text[0]: 2}}
-        cands = engine.candidates(buf)
+        bounds = case[5] if len(case) > 5 else None
+        cands = engine.candidates(buf, boundaries=bounds)
         texts = [t for t, _s, _c in cands]
         assert len(texts) == len(set(texts)), \
             f"duplicate candidates for {buf}: {texts[:16]}"
@@ -743,19 +769,22 @@ def run(engine, cases, label, learn_sim=False):
         a[2] += rank < 3
         a[3] += rank < 5
         a[4] += rank < 16
+        a[5] += bool(cands) and cands[0][2] < len(buf)
     if learn_sim:
         engine.learning = {}
     elapsed = time.time() - start
-    tot = [0] * 5
+    tot = [0] * 6
     print(f"[{label}] n={len(cases)} {elapsed:.1f}s")
     for key in sorted(agg):
         a = agg[key]
         print(f"  {key}: n={a[0]} top1={a[1]} top3={a[2]} "
-              f"top5={a[3]} top16={a[4]}")
+              f"top5={a[3]} top16={a[4]} "
+              f"partialTop1={a[5]}")
         for j in range(5):
             tot[j] += a[j]
     print(f"  TOTAL: n={tot[0]} top1={tot[1]} top3={tot[2]} "
-          f"top5={tot[3]} top16={tot[4]}")
+          f"top5={tot[3]} top16={tot[4]} "
+          f"partialTop1={tot[5]}")
     return tot
 
 
@@ -867,12 +896,12 @@ def main():
             continue
         if half in ("fit", "all"):
             run(engine, fit, f"{name} fit")
-            if name == "exact-vs-prefix":
+            if name in ("exact-vs-prefix", "full-vs-partial"):
                 run(engine, fit, f"{name}+learned-char fit",
                     learn_sim=True)
         if half in ("test", "all"):
             run(engine, test, f"{name} test")
-            if name == "exact-vs-prefix":
+            if name in ("exact-vs-prefix", "full-vs-partial"):
                 run(engine, test, f"{name}+learned-char test",
                     learn_sim=True)
 

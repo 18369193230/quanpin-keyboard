@@ -2492,8 +2492,16 @@ class QuanpinEngine:
 
         # Learned phrases for the exact typed code merge
         # in even when the dictionary has no such word.
+        syllable_count = (len(known_seg) if known_seg
+                          else len((self.segmentations(buf)
+                                    or [[]])[0]) or 1)
         for word, count in self.learning.get(buf, {}).items():
-            if (word, n) not in best:
+            # Coverage discipline (Swift mirror): a
+            # learned text shorter than the syllable
+            # count is partial coverage, never offered
+            # as a full-consumed phrase.
+            if len(word) >= syllable_count \
+                    and (word, n) not in best:
                 offer(word, 3000 + min(900, count * 300), n)
 
         def boost(text, consumed):

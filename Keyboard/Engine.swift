@@ -267,6 +267,31 @@ final class Engine {
     /// thread boundary: every public method that touches db, caches
     /// or learning state takes it. Internal helpers assume it is held.
     private let accessLock = NSLock()
+    /// Cold-start substrate (overlay index + wordfreq
+    /// index) build completion, guarded by its own
+    /// lock: the model prewarm gates on it so the two
+    /// cold transients (addon-state JSON decode /
+    /// wordfreq rebuild scan, MLModel specialization)
+    /// never stack. A fixed 1.5s stagger was not a
+    /// gate: on a fingerprint-mismatch launch the
+    /// substrate decode outlasts the delay and the
+    /// load transient lands on top of it (1.0.16 cold
+    /// log: mem 50.5, blocksInUse 529225, model
+    /// ane-loading[], no typing yet).
+    private let substrateLock = NSLock()
+    private var substrateReadyValue = false
+    var substrateReady: Bool {
+        substrateLock.lock()
+        defer { substrateLock.unlock() }
+        return substrateReadyValue
+    }
+    private func markSubstrateReady(
+        _ ready: Bool = true
+    ) {
+        substrateLock.lock()
+        substrateReadyValue = ready
+        substrateLock.unlock()
+    }
     /// Phrases the user actually picked for an exact code
     /// (code -> text -> count). A picked sentence like 午安安 for
     /// wuanan is not a dictionary entry: learn() recorded the whole
@@ -595,6 +620,8 @@ final class Engine {
                         name: .dictionaryOverlayLoaded, object: nil)
                 }
             }
+        } else {
+            markSubstrateReady()
         }
     }
 
@@ -1117,24 +1144,32 @@ final class Engine {
             ?? []
         for file in stateFiles
         where file.lastPathComponent.hasSuffix(".addon.json") {
-            let id = String(file.lastPathComponent
-                .dropLast(".addon.json".count))
-            guard let state = loadAddonState(id: id) else {
-                continue
-            }
-            guard state.baseID == active,
-                  addonStateIsConsistent(state, versions: versions)
-            else { continue }
-            let shadow = Self.rowDict(state.shadow) ?? [:]
-            for row in state.rows where row.count >= 2 {
-                let key = Self.rowKey(row[0], row[1])
-                let hash = Self.stableHash(key)
-                hashes.insert(hash)
-                if let base = shadow[key], base.count >= 3,
-                   let score = Int(base[2]),
-                   row[0].count <= 2
-                       || score <= EngineConstants.dailyScoreCeiling {
-                    frequency[hash] = score
+            // One pool per state file: JSON decode of
+            // ~50-180k string-array rows autoreleases
+            // Foundation objects that otherwise stay
+            // live until the whole substrate block ends,
+            // stacking on the model-load transient.
+            autoreleasepool {
+                let id = String(file.lastPathComponent
+                    .dropLast(".addon.json".count))
+                guard let state = loadAddonState(id: id),
+                      state.baseID == active,
+                      addonStateIsConsistent(
+                          state, versions: versions)
+                else { return }
+                let shadow = Self.rowDict(state.shadow) ?? [:]
+                for row in state.rows where row.count >= 2 {
+                    let key = Self.rowKey(row[0], row[1])
+                    let hash = Self.stableHash(key)
+                    hashes.insert(hash)
+                    if let base = shadow[key], base.count >= 3,
+                       let score = Int(base[2]),
+                       row[0].count <= 2
+                           || score
+                               <= EngineConstants
+                                   .dailyScoreCeiling {
+                        frequency[hash] = score
+                    }
                 }
             }
         }
@@ -2589,11 +2624,20 @@ final class Engine {
     /// and the dictionary swap do; openDictionaryUnlocked's
     /// callers do): the overlay snapshot below is taken under
     /// that lock, so the background build never races a reload.
-    private func buildWordFreqIndex(path: String, generation: Int) {
+    private func buildWordFreqIndex(
+        path: String, generation: Int
+    ) {
+        // Every build (cold start, swap, reopen)
+        // re-arms the prewarm gate until its
+        // transient is done.
+        markSubstrateReady(false)
         wordFreqData = nil
         wordFreqCount = 0
         let fingerprint = overlayFingerprint()
-        if loadWordFreqIndex(fingerprint: fingerprint) { return }
+        if loadWordFreqIndex(fingerprint: fingerprint) {
+            markSubstrateReady()
+            return
+        }
         // Snapshot the overlay index (mapped Data is
         // copy-on-write shared; the fallback collections
         // are value copies) for the background build.
@@ -2603,12 +2647,18 @@ final class Engine {
             var handle: OpaquePointer?
             guard sqlite3_open_v2(path, &handle,
                                   SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
-                  let handle else { return }
+                  let handle else {
+                self?.markSubstrateReady()
+                return
+            }
             defer { sqlite3_close(handle) }
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(
                 handle, "SELECT code, word, score FROM entries",
-                -1, &stmt, nil) == SQLITE_OK else { return }
+                -1, &stmt, nil) == SQLITE_OK else {
+                self?.markSubstrateReady()
+                return
+            }
             defer { sqlite3_finalize(stmt) }
             // One flat array sorted in place, not a 300k
             // dictionary plus a sorted tuple copy plus the
@@ -2674,6 +2724,7 @@ final class Engine {
             try? data.write(to: outURL, options: .atomic)
             data = Data()
             ArenaRelief.boundary()
+            self?.markSubstrateReady()
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.accessLock.lock()

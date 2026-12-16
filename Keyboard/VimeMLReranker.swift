@@ -223,12 +223,40 @@ final class VimeMLReranker {
         // no function waits on the delay. Hide or
         // pressure cancels via cancelPendingPrewarm.
         let generation = currentPrewarmGeneration()
-        queue.asyncAfter(deadline: .now() + 1.5) {
+        schedulePrewarm(generation: generation,
+                        delay: 1.5, attempt: 0)
+    }
+
+    /// Prewarm body, gated on the dictionary
+    /// substrate build (Engine.substrateReady): the
+    /// fixed stagger alone let the MLModel
+    /// specialization transient stack on the
+    /// addon-state decode / wordfreq rebuild when
+    /// those outlasted 1.5s (fingerprint-mismatch
+    /// launch; 1.0.16 cold log mem 50.5 mid-load).
+    /// Polls on the rerank queue with the same
+    /// generation cancel as hide/pressure; the
+    /// attempt cap is a fallback so a wedged
+    /// substrate build cannot defer the model
+    /// forever (lazy load on first rerank is
+    /// unaffected either way).
+    private func schedulePrewarm(
+        generation: Int, delay: TimeInterval,
+        attempt: Int
+    ) {
+        queue.asyncAfter(deadline: .now() + delay) {
             [weak self] in
             guard let self,
                   self.currentPrewarmGeneration()
                       == generation,
                   Settings.localRerank else { return }
+            if !Engine.shared.substrateReady,
+               attempt < 40 {
+                self.schedulePrewarm(
+                    generation: generation,
+                    delay: 0.5, attempt: attempt + 1)
+                return
+            }
             let memBefore = PerfLog.footprintMB()
             defer {
                 PerfLog.recordStageDelta(

@@ -330,6 +330,25 @@ final class KeyboardViewController: UIInputViewController {
         for phrase in Engine.shared
             .learnedPhrases(for: buffer).prefix(3)
             .reversed() {
+            // Coverage discipline: a learned text the
+            // engine already ranks as a partial-coverage
+            // candidate (single char / prefix word under
+            // this code, e.g. legacy phrase rows learned
+            // under the full buffer) keeps its engine
+            // position -- the phrase pin must not lift
+            // partial coverage over the full-coverage
+            // word the user typed whole. A phrase the
+            // engine does not rank at all is a personal
+            // full-code phrase and pins as before.
+            if let existing = result.first(where: {
+                $0.text == phrase.text
+            }), existing.consumed < buffer.count,
+               result.contains(where: {
+                   $0.consumed == buffer.count
+                       && !$0.source.isCorrection
+               }) {
+                continue
+            }
             result.removeAll { $0.text == phrase.text }
             result.insert(
                 Candidate(text: phrase.text,
@@ -5820,6 +5839,18 @@ private var rerankWork: DispatchWorkItem?
             }
             .sorted { $0.score > $1.score }
         var insertAt = min(1, list.count)
+        // Coverage discipline: a partial-coverage
+        // cloud word merges below the best
+        // full-coverage exact / clean local candidate,
+        // never above it.
+        if gated.first.map({ $0.consumed < buffer.count })
+            == true,
+           let fullAt = list.firstIndex(where: {
+               $0.consumed == buffer.count
+                   && !$0.source.isCorrection
+           }), fullAt >= insertAt {
+            insertAt = fullAt + 1
+        }
         if let best = gated.first,
            best.consumed == buffer.count,
            best.score >= 4500,
@@ -6283,12 +6314,32 @@ private var rerankWork: DispatchWorkItem?
                 }
             }
             // Pin learned words into the top 3, keeping their
-            // relative reranked order.
+            // relative reranked order. Coverage
+            // discipline: a partial-coverage pin never
+            // jumps over the best full-coverage exact /
+            // clean candidate -- typing a whole phrase
+            // must not surface a single char first.
+            let bestFullAt = order.firstIndex { text in
+                head.first(where: { $0.text == text })
+                    .map {
+                        $0.consumed == snapshot.count
+                            && !$0.source.isCorrection
+                    } ?? false
+            }
             for word in pinned.reversed() {
                 guard let at = order.firstIndex(of: word),
                       at >= 3 else { continue }
+                let pinConsumed = head.first(
+                    where: { $0.text == word })?.consumed
+                    ?? snapshot.count
+                var target = 2
+                if pinConsumed < snapshot.count,
+                   let bestFullAt, bestFullAt >= target {
+                    target = bestFullAt + 1
+                }
+                guard at > target else { continue }
                 order.remove(at: at)
-                order.insert(word, at: 2)
+                order.insert(word, at: target)
             }
             PerfLog.recordRerankDetail(Self.rerankDetailText(
                 buffer: snapshot, context: context, meta: meta,
