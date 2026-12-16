@@ -70,8 +70,8 @@ enum CatPawStyle: String, CaseIterable {
 /// the paw still lands on the key center. Second/
 /// third/bottom row presses turn it back to front.
 /// Idle: 1.2s after the last press the cat sinks
-/// behind G behind a FIXED clip line just below
-/// the body, ears peeking over G; the clip
+/// behind G behind a FIXED clip line exactly at
+/// G's top edge, ears peeking over G; the clip
 /// height must NOT animate (shrinking it made the
 /// body vanish in one jump, user video). Arms fade
 /// with the sink. The next press wakes it and the
@@ -253,25 +253,25 @@ final class CatPawView: UIView {
     /// views and the tilt on the head layer, so they
     /// cannot fight).
     private let maxHeadTilt: CGFloat = 0.22
-    /// Ducked: clip keeps only above the body's
-    /// bottom edge visible. Body bottom now sits on
-    /// G's top edge (secondRowTop), layer bottom
-    /// 0.25pt below it, so the clip at layer bottom
-    /// +2 (secondRowTop +2.25) shows the whole cat
-    /// while up; ducking sinks it through instead.
-    /// (The pre-2026-12-16 clip at secondRowTop -2
-    /// cut the then-lower body clean off.)
+    /// Ducked: the clip line is exactly G's top
+    /// edge (secondRowTop, user 2026-12-16: the
+    /// ducked look is right, its flush line must
+    /// be G's top). Body bottom sits on that same
+    /// edge while up, so the whole cat shows;
+    /// ducking sinks it through the line instead.
     private var duckMaskHeight: CGFloat {
-        catYOffset + catHeight + 2
+        secondRowTop
     }
     /// Sink so eyes (secondRowTop -23.0 while up)
-    /// cross below the clip line (secondRowTop
-    /// +2.25) while ear tips and forehead (top at
-    /// secondRowTop -49.6) still peek over G:
-    /// 34pt leaves ~17.8pt of ears/forehead above
-    /// the clip (15.6pt over G's top edge) and the
-    /// eyes ~8.7pt under the line.
-    private let duckSink: CGFloat = 34
+    /// cross below the clip line while ear tips
+    /// and forehead (top at secondRowTop -49.6)
+    /// still peek over G. The clip moved up 2.25pt
+    /// from secondRowTop +2.25, so the sink drops
+    /// by the same 2.25 (34 -> 31.75) and the
+    /// amount showing above the line is unchanged:
+    /// ~17.8pt of ears/forehead, eyes ~8.7pt
+    /// under the line.
+    private let duckSink: CGFloat = 31.75
     private let idleDelay: TimeInterval = 1.2
 
     private func shoulder(side: CGFloat) -> CGPoint {
