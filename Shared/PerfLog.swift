@@ -161,6 +161,16 @@ enum PerfLog {
         get { lock.lock(); defer { lock.unlock() }; return _tierSwitchLine }
         set { lock.lock(); _tierSwitchLine = newValue; lock.unlock() }
     }
+    /// Diagnose/copy-click footprint attribution: the
+    /// settings-panel growth suspect is the copy-log
+    /// MLComputePlan transient, not the panel itself;
+    /// these stamps separate click, diagnose start
+    /// and diagnose end footprints in the next log.
+    private static var _diagnoseLine: String = ""
+    static var diagnoseLine: String {
+        get { lock.lock(); defer { lock.unlock() }; return _diagnoseLine }
+        set { lock.lock(); _diagnoseLine = newValue; lock.unlock() }
+    }
     private static var _diagnoseCount: Int = 0
     static var diagnoseCount: Int {
         get { lock.lock(); defer { lock.unlock() }; return _diagnoseCount }
@@ -617,6 +627,8 @@ enum PerfLog {
                     + " viewsNow=\(currentViewCount)"
                     + " vcDeinit=\(controllerDeinitCount)",
                 aneLine.isEmpty ? "ane: n/a" : aneLine,
+                diagnoseLine.isEmpty
+                    ? "diagnose: n/a" : diagnoseLine,
                 phraseLine.isEmpty ? "phrase: n/a" : phraseLine,
                 gramLine.isEmpty ? "gram: n/a" : gramLine,
                 String(format: "rerankErr: n=%d last=%@",

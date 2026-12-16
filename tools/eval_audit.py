@@ -82,6 +82,20 @@ def dict_words(db, syllables, min_score, cap, rng):
     return rows[:cap]
 
 
+def dict_words_band(db, syllables, lo, hi, cap, rng):
+    rows = db.execute(
+        "SELECT pinyin, initials, word, score FROM entries "
+        "WHERE pinyin IS NOT NULL AND initials IS NOT NULL "
+        "AND score BETWEEN ? AND ? "
+        "AND length(word) = ? ORDER BY score DESC",
+        (lo, hi, syllables)).fetchall()
+    rows = [r for r in rows
+            if len(r[0].split()) == syllables
+            and len(r[1]) == syllables]
+    rng.shuffle(rows)
+    return rows[:cap]
+
+
 def build(db_path):
     db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
     rng = random.Random(20261215)
@@ -209,7 +223,49 @@ def build(db_path):
                 break
         if len(cases) >= 240:
             break
-    sets["typo-vowel"] = cases
+    # Final-equivalence typo stratum: one syllable's
+    # final swapped for its confusable partner
+    # (un/uan, in/ing, an/ang, en/eng, ian/iang,
+    # uan/uang, ong/iong). The typed buffer changes
+    # length for the un/uan class, so one-letter-edit
+    # generators cannot reach the intended reading.
+    # Separate rng; vowel-sub stratum unchanged.
+    rng2b = random.Random(20261220)
+    finals = [("uan", "un"), ("un", "uan"),
+              ("iang", "ian"), ("ian", "iang"),
+              ("uang", "uan"), ("uan", "uang"),
+              ("iong", "ong"), ("ong", "iong"),
+              ("ang", "an"), ("an", "ang"),
+              ("eng", "en"), ("en", "eng"),
+              ("ing", "in"), ("in", "ing")]
+    pool = []
+    for syl in (2, 3):
+        pool += dict_words(db, syl, 4500, 800, rng2b)
+    rng2b.shuffle(pool)
+    final_cases = []
+    for pinyin, _i, word, _s in pool:
+        parts = pinyin.split()
+        done = False
+        order = list(range(len(parts)))
+        rng2b.shuffle(order)
+        for idx in order:
+            syl = parts[idx]
+            for src, dst in finals:
+                if syl.endswith(src) and len(syl) > len(src):
+                    swapped = syl[:-len(src)] + dst
+                    if swapped in syllables:
+                        typed_parts = list(parts)
+                        typed_parts[idx] = swapped
+                        final_cases.append(
+                            ("".join(typed_parts), word,
+                             "final-swap"))
+                        done = True
+                        break
+            if done:
+                break
+        if len(final_cases) >= 240:
+            break
+    sets["typo-vowel"] = cases + final_cases
 
     # Jianpin initial-unit class (rsh device,
     # 2026-12-15): zh/ch/sh typed as a whole initial
@@ -362,6 +418,65 @@ def build(db_path):
             break
     sets["addon-vs-common"] = common_cases
     sets["addon-exact"] = exact_cases
+
+    # Low-frequency band (2026-12-16 foundation audit):
+    # the fitting sets sampled score >= 4200-4500, but
+    # the dictionary body sits at 3300-4200 (158780 of
+    # 268503 rows) and was never fitted. Same
+    # construction as the classes above, band-restricted
+    # deterministic sampling from the dictionary's own
+    # rows; separate rng, sets above unchanged.
+    rng6 = random.Random(20261221)
+    cases = []
+    for syl, cap in ((2, 160), (3, 160)):
+        for _py, initials, word, _s in dict_words_band(
+                db, syl, 3300, 4200, cap, rng6):
+            cases.append((initials, word, f"low-init{syl}"))
+    for syl, cap in ((2, 120), (3, 120)):
+        for pinyin, _i, word, _s in dict_words_band(
+                db, syl, 3300, 4200, cap, rng6):
+            cases.append(("".join(pinyin.split()), word,
+                          f"low-exact{syl}"))
+    for pinyin, _i, word, _s in dict_words_band(
+            db, 2, 3300, 4200, 160, rng6):
+        syl = pinyin.split()
+        cases.append((syl[0][0] + syl[1], word,
+                      "low-mixed"))
+    sets["lowfreq"] = cases
+
+    # Composition class: cleanly segmentable buffer
+    # with no exact whole-word entry, intended reading
+    # is a two-word composition of dictionary rows
+    # (the segBeamIntercept / beam-normalisation
+    # intent class). Strata by word syllable counts;
+    # the single-syllable tail stratum exercises
+    # beam endings. Separate rng.
+    rng7 = random.Random(20261222)
+    cases = []
+    words2 = dict_words_band(db, 2, 4200, 7000, 900, rng7)
+    words1 = dict_words_band(db, 1, 5000, 7000, 300, rng7)
+    words3 = dict_words_band(db, 3, 4200, 7000, 600, rng7)
+    for label, left, right, cap in (
+            ("comp-2+2", words2, words2, 160),
+            ("comp-2+1", words2, words1, 120),
+            ("comp-1+2", words1, words2, 120),
+            ("comp-3+2", words3, words2, 120)):
+        got = 0
+        tries = 0
+        while got < cap and tries < cap * 30:
+            tries += 1
+            a = left[rng7.randrange(len(left))]
+            b = right[rng7.randrange(len(right))]
+            if a[2] == b[2]:
+                continue
+            full = a[0] + " " + b[0]
+            if full in exact_py:
+                continue
+            cases.append(("".join(full.split()),
+                          a[2] + b[2], label))
+            got += 1
+    sets["composition"] = cases
+
     return sets
 
 

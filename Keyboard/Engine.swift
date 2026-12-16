@@ -455,6 +455,29 @@ final class Engine {
     private let snapshotLock = NSLock()
     private var snapshotHasDictionary = false
     private var snapshotGeneration = 0
+    /// Published overlay snapshot for lock-free readers
+    /// outside accessLock (quanpin Row.freq probes on
+    /// its own lock while a reload rebuilds the index
+    /// under accessLock). OverlayIndex is a value type
+    /// over immutable mapped data / COW collections;
+    /// publishing swaps the whole value under
+    /// snapshotLock and readers copy it out, so no
+    /// reader ever sees a half-rebuilt index.
+    private var overlaySnapshot = OverlayIndex()
+
+    /// Caller must hold accessLock (init excepted).
+    private func publishOverlay(_ index: OverlayIndex) {
+        overlay = index
+        snapshotLock.lock()
+        overlaySnapshot = index
+        snapshotLock.unlock()
+    }
+
+    private func currentOverlay() -> OverlayIndex {
+        snapshotLock.lock()
+        defer { snapshotLock.unlock() }
+        return overlaySnapshot
+    }
 
     /// Caller must hold accessLock (init excepted).
     private func publishDictionarySnapshot() {
@@ -1184,7 +1207,7 @@ final class Engine {
         let fingerprint = overlayFingerprint()
         if let mapped = loadOverlayIndex(
             fingerprint: fingerprint) {
-            overlay = mapped
+            publishOverlay(mapped)
             return
         }
         let versions = Settings.defaults
@@ -1229,16 +1252,16 @@ final class Engine {
             fingerprint: fingerprint) {
             // Resident shape is the mapping; drop the heap
             // rebuild copies before asking for pages back.
-            overlay = mapped
+            publishOverlay(mapped)
             hashes = []
             frequency = [:]
         } else {
             // Index file unwritable/unmappable: keep the
             // heap copy rather than lose overlay layering.
-            overlay = OverlayIndex(
+            publishOverlay(OverlayIndex(
                 frequencyCount: frequency.count,
                 fallbackHashes: hashes,
-                fallbackFrequency: frequency)
+                fallbackFrequency: frequency))
         }
         // The JSON decode peak is dead now; hand its pages
         // back instead of sitting at the peak footprint.
@@ -1260,6 +1283,7 @@ final class Engine {
                                   _ word: String,
                                   _ stored: Int) -> Bool {
         let hash = rowHash(code, word)
+        let overlay = currentOverlay()
         guard overlay.contains(hash) else {
             return code.count > 2
                 && stored > EngineConstants.dailyScoreCeiling
@@ -1274,6 +1298,7 @@ final class Engine {
 
     func frequencyScore(_ code: String, _ word: String, _ stored: Int) -> Int {
         let hash = rowHash(code, word)
+        let overlay = currentOverlay()
         guard overlay.contains(hash) else {
             // Stored score above the daily ceiling on a
             // multi-syllable code is addon source priority
@@ -3985,18 +4010,6 @@ final class Engine {
     /// Beam-search segmentation: keep several paths per position so
     /// a slightly lower-frequency word can still win in context
     /// (白日依山尽 beats 百日一闪进 only as a whole).
-    /// Is `word` a dictionary entry? Beam context bonus asks this
-    /// for adjacent word pairs -- up to ~1000 pair checks per
-    /// keystroke across beam paths; answered by the mapped
-    /// word-frequency index, not SQL.
-    /// Internal (not private): the association merge in
-    /// the controller gates model phrases on this.
-    func isDictionaryWord(_ word: String) -> Bool {
-        accessLock.lock()
-        defer { accessLock.unlock() }
-        return dictionaryFrequency(word) > 0
-    }
-
     /// Frequency-lane score for the association gate:
     /// model phrases must be real words AND common
     /// enough to tap (词霸 3596 passed the bare
@@ -4998,15 +5011,6 @@ final class Engine {
         }
         let factor = ageDays < 7 ? 1.0 : (ageDays < 30 ? 0.6 : 0.3)
         return Int(Double(base) * factor)
-    }
-
-    /// Personal boost of a word under a code, for callers that
-    /// must not override strong learning (local model rerank
-    /// pins these into the top 3).
-    func learnedBoost(code: String, word: String) -> Int {
-        accessLock.lock()
-        defer { accessLock.unlock() }
-        return codeBoost(code, word)
     }
 
     /// Batch learnedBoost under one lock acquisition, for the

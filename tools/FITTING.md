@@ -734,3 +734,81 @@ Device verification still owed: long-sentence
 first-choice in both modes, compute p95 (extra
 fragment probes are fragment-cache hits after first
 touch), corr pollution feel in shuangpin.
+
+## Foundation audit batch (2026-12-16)
+
+Root cause: every audit class sampled at score >= 4200,
+so the dictionary's 3300-4200 body (158780 of 268503
+rows) was never fitted; fixed beam intercepts fitted on
+common words systematically buried low-frequency exact
+readings. New audit classes (dictionary rows only,
+deterministic, fit/test split by the same rule):
+lowfreq (3300-4200 band: init2/3, exact2/3, mixed),
+composition (two-word segmentable buffers, no exact
+whole entry), typo-vowel final-swap stratum (one
+syllable's final swapped to its confusable partner).
+A random-pairing jianpin-composition class was tried
+and dropped: random word pairs carry no collocation
+signal and are unrecoverable by construction (0/200);
+the corpus strata of short-jianpin cover real-phrase
+jianpin composition.
+
+Features/constants fitted on fit halves only, Python
+mirror and Swift in lockstep:
+- Beam intercept scales continuously with best exact
+  evidence: pct = clamp(25, (bestExact-2800)*100/1200,
+  100). interceptBase 2600 -> 2200.
+- Initials ambiguity: whole-buffer exact lane shifts
+  by -80*(log2(rows sharing the key) - 6); beam edges
+  exempt (composition sub-spans must not be taxed).
+- Two-letter initials keys: banded 3300-4200 page
+  (limit 120) + 24 reserved span-result slots. Top16
+  unchanged by construction (hundreds of same-key
+  higher rows outrank any band word); the band top is
+  now reachable in expansion instead of absent.
+- Beam initials spans 5-8 letters admitted above
+  score floor 4800 (10072 rows); measured no audit
+  change, kept for reachability. Beam mid groupCap
+  12 -> 24 (composition +1); perPrefix/keep caps
+  re-swept, unchanged.
+- Final-equivalence typo probe (swap table through
+  the fuzzyVariants mechanism, correction intent):
+  penalty 600/syllable, same admission margin;
+  typoSegPenalty 1200 -> 900 jointly.
+- segBeamIntercept 2000 -> 2600 (knee; 3200+ buries
+  typo corrections). Diversity 45 -> 25; beam
+  last-edge multi-syllable term fitted to 0.
+- Probe beam penalty mirror fixed: Swift paid 200,
+  the fitted mirror pays 1200.
+
+Audit fit/test top1/top5/top16, baseline -> after:
+short-jianpin 39/75/104 -> 43/81/106,
+28/81/100 -> 33/88/105; mixed unchanged 44/114/195,
+58/134/210; exact-vs-prefix unchanged; typo
+174/194/216 -> 170/195/215, 191/212/222 ->
+188/214/222 (top1 -3/-4 traded for typo-vowel and
+tail/composition gains); typo-vowel (n=240 with the
+new stratum) fit 125/139/152 -> 158/177/190, test
+118/128/136 -> 150/168/176, final-swap stratum test
+38/41/48 -> 72/78/85; jianpin-units 34/64/84 ->
+32/67/86, 21/68/88 -> 21/68/91; tail-complete
+84/116/151 -> 85/133/164, 96/135/166 -> 97/146/171;
+lowfreq fit 90/126/186 -> 100/153/229, test
+88/118/181 -> 94/140/223; composition fit
+88/170/204 -> 89/178/209, test 97/164/196 ->
+97/175/216; long-jianpin fit 2/3/4, test 2/3/3
+unchanged (initials-only long composition ambiguity
+is not moved by any feature here). Shuangpin
+eval_rank 186/238 top1, 220/238 top5 held.
+eval_quanpin sentences 25/33, 30/33 held; one named
+guard regressed (3-letter jianpin composition rank
+4 -> 16): ambiguity + intercept scale move exact
+intent up at composition intent's expense; restoring
+it (interceptBase 2600, ambiguity 0) costs lowfreq
+fit top1 100 -> 93 and top16 229 -> 189, rejected.
+Cost (1040 audit buffers, Python): rows fetched
+207 -> 323/case (low page, cached per key on
+device), gram probes +0.7%, ms/case unchanged
+within noise. Device verification owed: candidate
+feel, compute p95, model prewarm loadMs, diagnose
+footprint attribution.

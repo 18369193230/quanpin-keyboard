@@ -1074,6 +1074,13 @@ private var rerankWork: DispatchWorkItem?
         }
         updateToggleTitles()
         VimeMLReranker.shared.reloadIfModelChanged()
+        // Tier prewarm behind the lazy path's gates
+        // (localRerank + Full Access here, avail inside):
+        // first rerank/association no longer pays the
+        // serial score+prefix+step load. Tight memory
+        // skips prewarm and lazy-loads as before.
+        VimeMLReranker.shared.prewarmTier(
+            hasFullAccess: hasFullAccess)
         GramModel.shared.reloadIfChanged()
         // Readahead the gram table before the first
         // keystroke's beam probes fault its pages one
@@ -2049,7 +2056,12 @@ private var rerankWork: DispatchWorkItem?
         // refreshTopBar must not resurrect it over them.
         let topHidden = show || panel == .emoji || panel == .clipboard
         if topBar.isHidden != topHidden { topBar.isHidden = topHidden }
-        leavesView.setPaused(show)
+        // Leaves also pause under heavy panels
+        // (settings/clipboard/emoji/symbols): nothing
+        // animates or recomposites glass unseen there.
+        leavesView.setPaused(
+            show || !(panel == .letters
+                      || panel == .numbers))
         // Expanded grid must be frontmost on EVERY refresh, not
         // only when the signature changes: the expand marker was
         // brought to front above, and leaving it over the collapse
@@ -4448,29 +4460,6 @@ private var rerankWork: DispatchWorkItem?
         return outer
     }
 
-    private func buildPanelWithBottomBar(panelView: UIView) -> UIView {
-        let back = functionKey("返回") { [weak self] in self?.showPanel(.letters) }
-        back.firesOnTouchDown = true
-        back.widthAnchor.constraint(equalToConstant: 72).isActive = true
-        let space = makeSpaceKey(title: "空格")
-        let deleteKey = makeDeleteKey()
-        deleteKey.widthAnchor.constraint(equalToConstant: 72).isActive = true
-        // Touch-up on purpose (send + long-press newline).
-        let returnKey = functionKey("发送") { [weak self] in self?.returnTapped() }
-        returnKey.onLongPress = { [weak self] in self?.newlineTapped() }
-        returnKey.widthAnchor.constraint(equalToConstant: 84).isActive = true
-        returnButton = returnKey
-        let bottom = rowStack([back, space, deleteKey, returnKey])
-        bottom.heightAnchor.constraint(equalToConstant: 54).isActive = true
-
-        let stack = UIStackView(arrangedSubviews: [panelView, bottom])
-        stack.axis = .vertical
-        stack.spacing = 8
-        stack.isLayoutMarginsRelativeArrangement = true
-        stack.layoutMargins = UIEdgeInsets(top: 2, left: 6, bottom: 6, right: 6)
-        return stack
-    }
-
     private func makeEmojiPanel() -> UIView {
         let panelView = EmojiPanelView()
         panelView.onBack = { [weak self] in
@@ -4691,10 +4680,13 @@ private var rerankWork: DispatchWorkItem?
     private func runPendingRequests() {
         if Settings.pendingModelDownload {
             Settings.pendingModelDownload = false
-            VimeMLReranker.shared.refreshState()
-            if VimeMLReranker.shared.state == .notDownloaded
-                || VimeMLReranker.shared.state == .updateAvailable {
-                VimeMLReranker.shared.downloadModel()
+            // Fresh state arrives via completion; reading
+            // `state` here would see the previous value.
+            VimeMLReranker.shared.refreshState { fresh in
+                if fresh == .notDownloaded
+                    || fresh == .updateAvailable {
+                    VimeMLReranker.shared.downloadModel()
+                }
             }
         }
         let bulk = Settings.pendingBulkImport
@@ -4742,6 +4734,12 @@ private var rerankWork: DispatchWorkItem?
     private func makeSettingsPanel() -> UIView {
         let panelView = SettingsPanelView(intensity: hapticIntensity, hasFullAccess: hasFullAccess)
         panelView.onCopyPerfLog = { [weak self] in
+            // Copy-click footprint stamp: separates the
+            // panel's own residency from the diagnose
+            // transient it triggers (diagnoseLine).
+            PerfLog.diagnoseLine = String(
+                format: "diagnose: copyClick mem=%.1fMB",
+                PerfLog.footprintMB())
             self?.publishSubsystemStats()
             VimeMLReranker.shared.diagnoseOnDemand()
         }

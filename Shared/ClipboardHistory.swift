@@ -13,39 +13,32 @@ struct ClipboardItem: Codable {
 /// in the keyboard (UIPasteboard is readable there while the
 /// keyboard is on screen with Full Access; the host app cannot
 /// read it in the background and the user will not switch apps
-/// to copy). Everything else -- storage, cleanup/compaction,
-/// stats -- lives here so the host app can manage the history
-/// and the keyboard only appends captures and reads the file
-/// when its panel opens.
+/// to copy). Storage lives here; the keyboard appends
+/// captures and reads the file when its panel opens.
 ///
 /// Captures made while the history is not decoded in the
 /// keyboard go to a small append-only journal
 /// (clipboard_journal.jsonl, one JSON item per line) instead
 /// of decoding + re-encoding the whole history; the journal
-/// is merged into the history on the next panel open (or by
-/// the host app's compaction). History rewrites stream item
+/// is merged into the history on the next panel open.
+/// History rewrites stream item
 /// by item to a temp file, so the write peak is the largest
 /// single item, not the whole file.
 enum ClipboardHistory {
-    struct Stats {
-        var count: Int
-        var textBytes: Int
-        var fileBytes: Int
-    }
 
     private static let revisionKey = "clipboard_revision"
     private static let clearedAtKey = "clipboard_cleared_at"
 
-    /// Bumped by whichever side rewrites the history file
-    /// (keyboard save, app compaction/clear) so the other side
-    /// can tell its in-memory copy is stale.
+    /// Bumped whenever the history file is rewritten
+    /// so a holder of the in-memory copy can tell it
+    /// is stale.
     static var revision: Int {
         get { Settings.defaults.integer(forKey: revisionKey) }
         set { Settings.defaults.set(newValue, forKey: revisionKey) }
     }
 
     /// Journal entries captured at or before this moment were
-    /// wiped by a host-app clear and must not resurrect on
+    /// wiped by a clear and must not resurrect on
     /// merge. Seconds since reference date; 0 = never cleared.
     static var clearedAt: TimeInterval {
         get { Settings.defaults.double(forKey: clearedAtKey) }
@@ -272,69 +265,10 @@ enum ClipboardHistory {
         }
     }
 
-    // MARK: - Host-app management
-
-    static func stats() -> Stats {
-        let items = load()
-        let merged = merging(
-            journal: loadJournal(), into: items,
-            maxItems: Int.max).items
-        return Stats(
-            count: merged.count,
-            textBytes: merged.reduce(0) {
-                $0 + $1.text.utf8.count
-            },
-            fileBytes: fileSize)
-    }
-
     static var fileSize: Int {
         let attrs = try? FileManager.default.attributesOfItem(
             atPath: fileURL.path)
         return (attrs?[.size] as? Int) ?? 0
     }
 
-    /// Host-app cleanup: merge the journal, drop duplicate
-    /// texts (newest wins) and any exported LLM config an old
-    /// version captured, rewrite the file compactly. Item
-    /// cap and contents are otherwise untouched.
-    @discardableResult
-    static func compact(maxItems: Int) -> Stats {
-        let merged = merging(
-            journal: loadJournal(), into: load(),
-            maxItems: maxItems).items
-        var seen = Set<String>()
-        var cleaned: [ClipboardItem] = []
-        for item in merged
-        where !LLMConfig.isExportedConfig(item.text)
-            && seen.insert(item.text).inserted {
-            cleaned.append(item)
-        }
-        if cleaned.count > maxItems {
-            cleaned = Array(cleaned.prefix(maxItems))
-        }
-        if write(cleaned) {
-            clearJournal()
-            revision += 1
-        }
-        return Stats(
-            count: cleaned.count,
-            textBytes: cleaned.reduce(0) {
-                $0 + $1.text.utf8.count
-            },
-            fileBytes: fileSize)
-    }
-
-    /// Host-app clear: empty history + journal, stamp the
-    /// clear so in-flight journal captures from before it do
-    /// not resurrect, bump the revision so a keyboard holding
-    /// the old history in memory drops it.
-    @discardableResult
-    static func clearAll() -> Stats {
-        clearedAt = Date().timeIntervalSinceReferenceDate
-        clearJournal()
-        if write([]) {
-            revision += 1
-        }
-        return Stats(count: 0, textBytes: 0, fileBytes: fileSize)
-    }
 }

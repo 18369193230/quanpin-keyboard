@@ -8,17 +8,20 @@ import Foundation
 final class EnglishWordList {
     static let shared = EnglishWordList()
 
-    private var data: Data?
-    /// Byte offset of each line start.
-    private var lineStarts: [Int32] = []
-    private var loaded = false
-
-    private func load() {
-        loaded = true
+    /// Loaded once via static let (thread-safe lazy
+    /// initialisation): lookup runs on candidate and
+    /// main queues, and the old unsynchronised lazy
+    /// vars raced on first use from both.
+    private struct Loaded {
+        let data: Data?
+        /// Byte offset of each line start.
+        let lineStarts: [Int32]
+    }
+    private static let loaded: Loaded = {
         guard let url = Bundle(for: EnglishWordList.self)
                 .url(forResource: "en_words", withExtension: "txt"),
               let mapped = try? Data(contentsOf: url, options: .alwaysMapped)
-        else { return }
+        else { return Loaded(data: nil, lineStarts: []) }
         var starts: [Int32] = []
         starts.reserveCapacity(22_000)
         mapped.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
@@ -29,17 +32,16 @@ final class EnglishWordList {
             }
             if lineStart < raw.count { starts.append(Int32(lineStart)) }
         }
-        data = mapped
-        lineStarts = starts
-    }
+        return Loaded(data: mapped, lineStarts: starts)
+    }()
 
     /// The list's spelling of a word, if the lowercase ASCII string is
     /// exactly one of its words (nice -> nice, wifi -> WiFi).
     func lookup(_ lowercased: String) -> String? {
-        if !loaded { load() }
-        guard let data, !lineStarts.isEmpty else { return nil }
+        guard let data = Self.loaded.data,
+              !Self.loaded.lineStarts.isEmpty else { return nil }
         let key = Array(lowercased.utf8)
-        let starts = lineStarts
+        let starts = Self.loaded.lineStarts
         return data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> String? in
             func lineEnd(_ start: Int) -> Int {
                 var end = start

@@ -15,12 +15,10 @@ import Foundation
 /// and writes here; the keyboard only reads (plus its own
 /// learning tables and the overlay index cache).
 ///
-/// Migration policy (user decision 2026-12-13): copy only,
-/// never delete the legacy files in this round. The legacy
-/// copies stay until the shared-container build is verified
-/// on device; deleteLegacyFiles() below is the prepared
-/// entry point for that later cleanup and is deliberately
-/// not called anywhere yet.
+/// Migration policy (user decision 2026-12-13): copy only
+/// during migration. deleteLegacyFiles() below is called
+/// on keyboard appear (utility queue) and refuses until
+/// every category exists in the shared container.
 ///
 /// Resolution per category, evaluated once per process:
 /// - group unavailable: legacy directory (old behaviour).
@@ -99,6 +97,10 @@ enum SharedContainer {
         // them when the group appears.
         "user_context_counts.json",
         "user_context_count_times.json",
+        // Quanpin learning table (QuanpinEngine); without
+        // it a legacy-resolution launch never copies it
+        // when the group appears.
+        "qp_learning.json",
     ]
 
     /// Everything the post-verification cleanup should remove
@@ -118,11 +120,10 @@ enum SharedContainer {
             }
     }
 
-    /// Prepared cleanup entry point. NOT called in this
-    /// round: the user wants the shared-container build
-    /// verified on device first. When that is done, call
-    /// this once from the keyboard (only it can reach these
-    /// paths) after confirming the shared copies exist.
+    /// Cleanup entry point, called on keyboard appear
+    /// on a utility queue (only the keyboard can reach
+    /// these paths); refuses until the shared copies
+    /// of every category exist.
     static func deleteLegacyFiles() {
         guard isKeyboardProcess, isAvailable else { return }
         // Refuse to delete unless every category really is
@@ -270,16 +271,31 @@ enum SharedContainer {
         return legacy
     }
 
-    static func dictsDirectory() -> URL {
+    // Directory resolution is once per process: the
+    // two engines resolving independently could split
+    // across legacy/shared when a migration landed
+    // between their calls. static let is the
+    // once-only mechanism; the header comment's
+    // "evaluated once per process" is now literal.
+    private static let resolvedDictsDirectory: URL =
         resolve(name: "dicts", legacy: legacyDictsURL,
                 flagKey: "shared_dicts_migrated",
                 populated: dictsPopulated)
-    }
 
-    static func modelDirectory() -> URL {
+    private static let resolvedModelDirectory: URL =
         resolve(name: "model", legacy: legacyModelURL,
                 flagKey: "shared_model_migrated",
                 populated: modelPopulated)
+
+    private static let resolvedLearningDirectory: URL =
+        resolveLearningDirectory()
+
+    static func dictsDirectory() -> URL {
+        resolvedDictsDirectory
+    }
+
+    static func modelDirectory() -> URL {
+        resolvedModelDirectory
     }
 
     /// Learning tables: small JSON, copied synchronously
@@ -288,6 +304,10 @@ enum SharedContainer {
     /// and no later legacy write can be lost. Only the
     /// keyboard process can see the legacy files.
     static func learningDirectory() -> URL {
+        resolvedLearningDirectory
+    }
+
+    private static func resolveLearningDirectory() -> URL {
         guard let shared = sharedURL("learning") else {
             return legacyDocuments
         }

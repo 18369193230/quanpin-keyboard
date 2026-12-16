@@ -46,7 +46,7 @@ enum KeyStyle {
 }
 
 /// A keyboard key: tap fires `onTap`, swipe up fires `onAlternate`,
-/// long press fires `onLongPress` when set. Shows a popup preview while touched.
+/// long press fires `onLongPress` when set.
 final class KeyButton: UIControl {
     /// Decoration hook (cat paw pat): notified on every
     /// key press, including extra-finger repeats and the
@@ -105,7 +105,6 @@ final class KeyButton: UIControl {
     private let mainLabel = UILabel()
     private let altLabel = UILabel()
     private let hintLabel = UILabel()
-    private var popup: UILabel?
     private var startPoint: CGPoint = .zero
     private var alternateFired = false
     private var touchDownFired = false
@@ -246,35 +245,6 @@ final class KeyButton: UIControl {
             ? CGAffineTransform(scaleX: 0.96, y: 0.94) : .identity
     }
 
-    private func showPopup() {
-        guard let window, let title = mainLabel.text, title.count == 1 else { return }
-        // Reuse one popup label per key instead of allocating and
-        // re-rendering a fresh label on every touch-down.
-        let label: UILabel
-        if let popup {
-            label = popup
-        } else {
-            label = UILabel()
-            label.font = .systemFont(ofSize: 34)
-            label.textAlignment = .center
-            label.layer.cornerRadius = 10
-            label.layer.masksToBounds = true
-            label.layer.borderColor = UIColor.systemGray4.cgColor
-            label.layer.borderWidth = 0.5
-            popup = label
-        }
-        label.text = title
-        label.backgroundColor = keyBackground
-        let frameInWindow = convert(bounds, to: window)
-        label.frame = CGRect(x: frameInWindow.midX - 28, y: frameInWindow.minY - 58,
-                             width: 56, height: 56)
-        window.addSubview(label)
-    }
-
-    private func hidePopup() {
-        popup?.removeFromSuperview()
-    }
-
     private func showOptions() {
         guard let window else { return }
         hideOptions()
@@ -337,7 +307,6 @@ final class KeyButton: UIControl {
     func resetTransientState() {
         longPressTimer?.invalidate()
         longPressTimer = nil
-        hidePopup()
         hideOptions()
     }
 
@@ -427,7 +396,6 @@ final class KeyButton: UIControl {
         }
         longPressFired = true
         dragArmed = false
-        hidePopup()
         if touchDownFired {
             touchDownFired = false
             touchDownUndoneByLongPress = true
@@ -497,7 +465,6 @@ final class KeyButton: UIControl {
                     startPoint = point
                     translation = .zero
                     longPressTimer?.invalidate()
-                    hidePopup()
                     if touchDownFired {
                         touchDownFired = false
                         onUndoTouchDown?()
@@ -515,7 +482,6 @@ final class KeyButton: UIControl {
         if dy < -55, abs(dy) > abs(dx) * 2, onAlternate != nil {
             alternateFired = true
             longPressTimer?.invalidate()
-            hidePopup()
             if touchDownFired {
                 touchDownFired = false
                 onUndoTouchDown?()
@@ -538,7 +504,6 @@ final class KeyButton: UIControl {
         self.activeTouch = nil
         longPressTimer?.invalidate()
         setHighlighted(false)
-        hidePopup()
         if optionsView != nil, activeTouch.timestamp - touchBeganAt < 0.36 {
             // The touch's own timestamps say it lifted before the
             // long-press delay: the timer only won because the main
@@ -589,7 +554,6 @@ final class KeyButton: UIControl {
         longPressTimer?.invalidate()
         dragArmed = false
         setHighlighted(false)
-        hidePopup()
         hideOptions()
         if dragging {
             dragging = false

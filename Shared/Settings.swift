@@ -88,6 +88,12 @@ enum Settings {
 
     private static var cache: [String: Any] = [:]
     private static var cacheLoaded = false
+    /// Cache is read on candidate/background queues and
+    /// written on the main thread (panel sliders, host
+    /// app); every access takes this lock. Held only
+    /// for dictionary reads/writes, never across suite
+    /// IO except the refresh snapshot swap.
+    private static let cacheLock = NSLock()
 
     /// Keys the keyboard reads through the cache. The rest
     /// of migratedKeys (dict_versions, ...) are read
@@ -115,19 +121,32 @@ enum Settings {
                 fresh[key] = value
             }
         }
+        cacheLock.lock()
         cache = fresh
         cacheLoaded = true
+        cacheLock.unlock()
     }
 
     private static func cached(_ key: String) -> Any? {
-        if !cacheLoaded { refresh() }
-        return cache[key]
+        cacheLock.lock()
+        let loaded = cacheLoaded
+        let value = cache[key]
+        cacheLock.unlock()
+        if !loaded {
+            refresh()
+            cacheLock.lock()
+            defer { cacheLock.unlock() }
+            return cache[key]
+        }
+        return value
     }
 
     private static func write(_ value: Any, _ key: String) {
         defaults.set(value, forKey: key)
+        cacheLock.lock()
         cache[key] = value
         cacheLoaded = true
+        cacheLock.unlock()
     }
 
     /// Input method: "shuangpin" （双拼） or "quanpin"
@@ -223,8 +242,10 @@ enum Settings {
             write(value, key)
         } else {
             defaults.removeObject(forKey: key)
+            cacheLock.lock()
             cache[key] = nil
             cacheLoaded = true
+            cacheLock.unlock()
         }
     }
 

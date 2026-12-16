@@ -88,31 +88,54 @@ enum LearningStore {
     }
 }
 /// Shared debounced persist, total defer capped.
+/// Internally locked: schedule/cancel come from engine
+/// locks on several queues while the timer fires on
+/// `queue`; a generation token keeps a stale item
+/// from clearing a newer schedule's start time.
 final class DebouncedPersist {
     private let queue: DispatchQueue
     private let debounce: TimeInterval
+    private let lock = NSLock()
     private var work: DispatchWorkItem?
     private var firstScheduledAt: Date?
+    private var generation = 0
     init(queue: DispatchQueue, debounce: TimeInterval) {
         self.queue = queue
         self.debounce = debounce
     }
     func schedule(_ action: @escaping () -> Void) {
+        lock.lock()
         if firstScheduledAt == nil { firstScheduledAt = Date() }
         let waited = Date().timeIntervalSince(firstScheduledAt ?? Date())
         let delay = max(0.5, min(debounce, 10.0 - waited))
         work?.cancel()
+        generation &+= 1
+        let token = generation
         let item = DispatchWorkItem { [weak self] in
-            self?.firstScheduledAt = nil
+            guard let self else { return }
+            self.lock.lock()
+            if self.generation == token {
+                self.firstScheduledAt = nil
+                self.work = nil
+            }
+            self.lock.unlock()
             action()
         }
         work = item
+        lock.unlock()
         queue.asyncAfter(deadline: .now() + delay, execute: item)
     }
-    var isPending: Bool { work != nil }
+    var isPending: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return work != nil
+    }
     func cancel() {
+        lock.lock()
         work?.cancel()
         work = nil
         firstScheduledAt = nil
+        generation &+= 1
+        lock.unlock()
     }
 }

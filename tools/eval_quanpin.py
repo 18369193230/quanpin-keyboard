@@ -197,7 +197,7 @@ LONG_MIN = _param("QP_LONG_MIN", 6)
 # candidate pays per shared neighbour, capped. Breaks
 # X数据/常见X/X还有 variant strings without touching
 # scores inside the model.
-DIVERSITY_PENALTY = _param("QP_DIVERSITY", 45)
+DIVERSITY_PENALTY = _param("QP_DIVERSITY", 25)
 DIVERSITY_CAP = _param("QP_DIVERSITY_CAP", 480)
 DIVERSITY_FREE = _param("QP_DIVERSITY_FREE", 1)
 # Beam admission window: beam compositions further than
@@ -217,7 +217,7 @@ TYPO_EXACT_ONLY = os.environ.get("QP_TYPO_EXACT", "1") == "1"
 BEAM_EDGE_KEEP = _param("QP_BEAM_EDGE_KEEP", 12)
 SINGLE_KEEP = _param("QP_SINGLE_KEEP", 6)
 BEAM_MID_KEEP = _param("QP_BEAM_MID_KEEP", 32)
-BEAM_MID_GROUP = _param("QP_BEAM_MID_GROUP", 12)
+BEAM_MID_GROUP = _param("QP_BEAM_MID_GROUP", 24)
 BEAM_MID_PREFIX = _param("QP_BEAM_MID_PREFIX", 3)
 TAIL_EXACT_EXTRA = _param("QP_TAIL_EXACT_EXTRA", 600)
 # 2026-12-15 short-jianpin/typo/learning batch knobs
@@ -236,7 +236,7 @@ BOOST_BEFORE_CAP = os.environ.get(
 TYPO_GATE_NEW = os.environ.get("QP_TYPO_GATE", "new") == "new"
 TYPO_TAIL = os.environ.get("QP_TYPO_TAIL", "1") == "1"
 TYPO_BEAM_EXTRA = _param("QP_TYPO_BEAM_EXTRA", -1000)
-INT_A = os.environ.get("QP_INT_A", "2600")
+INT_A = os.environ.get("QP_INT_A", "2200")
 INT_B = os.environ.get("QP_INT_B", "100")
 BEAM_MIN_LOWCOV = _param("QP_BEAM_MIN_LOWCOV", 3)
 # Guessed-lane penalty on segmentable spans: a buffer
@@ -257,7 +257,7 @@ TYPO_GUARD_TAIL_MIN = _param("QP_TYPO_GUARD_TAIL_MIN", 2000)
 TYPO_SEG_BEAM_CAP = _param("QP_TYPO_SEG_BEAM_CAP", 2)
 TYPO_SEG_MARGIN = _param("QP_TYPO_SEG_MARGIN", 500)
 TYPO_SEG_PROBE = _param("QP_TYPO_SEG_PROBE", 1)
-TYPO_SEG_PENALTY = _param("QP_TYPO_SEG_PENALTY", 1200)
+TYPO_SEG_PENALTY = _param("QP_TYPO_SEG_PENALTY", 900)
 TYPO_SEG_MAXN = _param("QP_TYPO_SEG_MAXN", 12)
 TYPO_VARIANT_CAP = _param("QP_TYPO_VARIANT_CAP", 16)
 TYPO_TAIL_CAP = _param("QP_TYPO_TAIL_CAP", 8)
@@ -296,7 +296,48 @@ TAIL_COMPLETE_EXTRA = _param("QP_TAIL_COMPLETE_EXTRA", 2400)
 # normal mid-word state, ha -> hao completion must
 # stay; zheshisha (2-syllable head) reads finished.
 TAIL_COMPLETE_HEAD1 = _param("QP_TAIL_COMPLETE_HEAD1", 0)
-SEG_BEAM_INT = _param("QP_SEG_BEAM_INT", 2000)
+SEG_BEAM_INT = _param("QP_SEG_BEAM_INT", 2600)
+# 2026-12-16 foundation audit batch (fitted on the
+# lowfreq/composition audit classes + long-jianpin
+# fit; tools/FITTING.md). Exact-evidence features:
+# - INIT_AMBIG_W: initials-lane score shifts by
+#   -W*(log2(rows sharing the initials key) - 6); a
+#   key with few rows is strong evidence for its
+#   words, a key with hundreds is weak. Uniform
+#   within one buffer, so it moves the exact lane
+#   against beam/prefix, never reorders the lane.
+# - INT_EXACT_*: beam intercept scales continuously
+#   with the best exact-evidence score instead of a
+#   binary jianpin gate: scale pct =
+#   clamp(MIN, (bestExact - FLOOR)*100/SPAN, 100).
+#   A low-frequency exact reading is no longer
+#   buried under a full-strength composition
+#   intercept fitted on common words.
+# - INIT_LOW_LIMIT / LOW_RESERVE: two-letter
+#   initials keys hold up to ~790 rows; the score-
+#   ordered fetch page never reaches the 3300-4200
+#   band. A banded low page plus reserved result
+#   slots keep those rows reachable.
+# - BEAM_INIT_MAXLEN/FLOOR: initials spans of 5-8
+#   letters (10072 dictionary rows) never entered
+#   beam as edges; admitted above a score floor.
+# - TYPO_FINAL_PENALTY: final-equivalence probe
+#   (un/uan, in/ing class) per swapped syllable,
+#   same admission margin as the segmentable probe.
+# - BEAM_LAST_MULTI: beam normalised-score term
+#   when the final edge is a multi-syllable word
+#   (single-char endings were over/under-valued).
+INIT_AMBIG_W = _param("QP_INIT_AMBIG_W", 80)
+INT_EXACT_FLOOR = _param("QP_INT_EXACT_FLOOR", 2800)
+INT_EXACT_SPAN = _param("QP_INT_EXACT_SPAN", 1200)
+INT_EXACT_MIN = _param("QP_INT_EXACT_MIN", 25)
+INIT_LOW_LIMIT = _param("QP_INIT_LOW_LIMIT", 120)
+LOW_RESERVE = _param("QP_LOW_RESERVE", 24)
+LOW_RESERVE_MAX = _param("QP_LOW_RESERVE_MAX", 4000)
+BEAM_INIT_MAXLEN = _param("QP_BEAM_INIT_MAXLEN", 8)
+BEAM_INIT_FLOOR = _param("QP_BEAM_INIT_FLOOR", 4800)
+TYPO_FINAL_PENALTY = _param("QP_TYPO_FINAL_PENALTY", 600)
+BEAM_LAST_MULTI = _param("QP_BEAM_LAST_MULTI", 0)
 
 
 class Gram:
@@ -522,7 +563,32 @@ class QuanpinEngine:
                 " ORDER BY score DESC LIMIT 20",
                 (initials,),
             ).fetchall()
-            self.query_cache[key] = daily + addon
+            rows = daily + addon
+            if INIT_LOW_LIMIT and len(initials) == 2 \
+                    and limit >= 120:
+                # Banded low page: the daily page is
+                # score-ordered and a two-letter key's
+                # 3300-4200 band sits below it.
+                rows += self.db.execute(
+                    "SELECT pinyin, word, score FROM entries "
+                    "WHERE initials = ? "
+                    "AND score BETWEEN 3300 AND 4200"
+                    + filt +
+                    " ORDER BY score DESC LIMIT ?",
+                    (initials, INIT_LOW_LIMIT),
+                ).fetchall()
+            self.query_cache[key] = rows
+        return self.query_cache[key]
+
+    def initials_row_count(self, initials):
+        key = ("c", initials)
+        if key not in self.query_cache:
+            self.query_cache[key] = self.db.execute(
+                "SELECT count(*) FROM entries "
+                "WHERE initials = ? AND length(pinyin)"
+                " - length(replace(pinyin, ' ', '')) = ?",
+                (initials, len(initials) - 1),
+            ).fetchone()[0]
         return self.query_cache[key]
 
     def by_pinyin_prefix(self, prefix, limit, want=None):
@@ -871,14 +937,26 @@ class QuanpinEngine:
                           + OFF_FUZZY * subs, len(seg),
                           len(span),
                           self.freq_is_neutral(score, word))
-        if allow_initials and 2 <= len(span) <= (4 if for_beam else 10):
+        init_max = BEAM_INIT_MAXLEN if for_beam else 10
+        if allow_initials and 2 <= len(span) <= init_max:
+            ambig = 0
+            if INIT_AMBIG_W and not for_beam:
+                import math
+                count = max(1, self.initials_row_count(span))
+                ambig = -int(INIT_AMBIG_W
+                             * (math.log2(count) - 6))
             for pinyin, word, score in self.by_initials(
                     span, 120, syllables=len(span)):
-                if len(pinyin.split()) == len(span):
-                    offer(word, daily(score, word)
-                          + self.composition_bonus(word, daily(score, word), CHAR_BLEND_INIT)
-                          + OFF_INITIALS
-                          + (BEAM_INITIALS_EXTRA if for_beam else 0), len(span))
+                if len(pinyin.split()) != len(span):
+                    continue
+                if for_beam and len(span) >= 5 \
+                        and daily(score, word) \
+                        < BEAM_INIT_FLOOR:
+                    continue
+                offer(word, daily(score, word)
+                      + self.composition_bonus(word, daily(score, word), CHAR_BLEND_INIT)
+                      + OFF_INITIALS + ambig
+                      + (BEAM_INITIALS_EXTRA if for_beam else 0), len(span))
         if allow_initials and len(span) <= (16 if for_beam else 20):
             seen = set()
             for tokens in self.tokenizations(
@@ -929,7 +1007,21 @@ class QuanpinEngine:
         result = [(w, s, n, cov, low)
                   for w, (s, n, cov, low) in best.items()]
         result.sort(key=lambda r: -r[1])
-        result = result[:24 if for_beam else 120]
+        cap = 24 if for_beam else 120
+        if LOW_RESERVE and not for_beam \
+                and len(result) > cap:
+            head = result[:cap - LOW_RESERVE]
+            tail = result[cap - LOW_RESERVE:]
+            low = [r for r in tail
+                   if r[1] <= LOW_RESERVE_MAX]
+            chosen = low[:LOW_RESERVE]
+            if len(chosen) < LOW_RESERVE:
+                chosen += [r for r in tail
+                           if r not in chosen][
+                               :LOW_RESERVE - len(chosen)]
+            result = head + chosen
+        else:
+            result = result[:cap]
         if for_beam:
             if len(self.edge_cache) > 1024:
                 self.edge_cache.clear()
@@ -958,7 +1050,7 @@ class QuanpinEngine:
             os.environ.get("QP_GRAM_BUDGET", "500"))
         # states[pos] = [(total, text, words, syllables,
         # last_word, gram_bonus_taken)]
-        states = {0: [(0, "", 0, 0, previous, 0)]}
+        states = {0: [(0, "", 0, 0, previous, 0, 0)]}
         for pos in range(n):
             current = states.get(pos)
             if not current:
@@ -972,7 +1064,7 @@ class QuanpinEngine:
                 if not edges:
                     continue
                 bucket = states.setdefault(end, [])
-                for total, text, words, syl, last, taken in current:
+                for total, text, words, syl, last, taken, _lw in current:
                     for word, score, wsyl, _cov, _low in edges[:BEAM_EDGE_KEEP]:
                         if wsyl >= 2:
                             capped = min(score, BEAM_EDGE_CAP)
@@ -1003,14 +1095,15 @@ class QuanpinEngine:
                         bucket.append((
                             total + eff + bonus, text + word,
                             words + 1, syl + wsyl, word,
-                            taken + bonus))
+                            taken + bonus, wsyl))
                 # Keep the bucket bounded: best 10 distinct.
                 # Prune by the final normalised score, not
                 # raw total: raw total always favours more
                 # single-char edges (more terms).
                 bucket.sort(key=lambda s: -(
                     (s[0] - BEAM_WORD_PENALTY * (s[2] - 1))
-                    / max(1, s[3]) - 350 * s[3]))
+                    / max(1, s[3]) - 350 * s[3]
+                    + (BEAM_LAST_MULTI if s[6] >= 2 else 0)))
                 # Diversity cap per (words, syllables):
                 # near-identical single-char variants must
                 # not flood out the word-edge path that
@@ -1041,7 +1134,8 @@ class QuanpinEngine:
             taken = state[5]
             return int((total - BEAM_WORD_PENALTY * (words - 1))
                        / max(1, syl)) - BEAM_SYL_PENALTY * syl \
-                + int(BEAM_GRAM_EXTRA * taken / 100)
+                + int(BEAM_GRAM_EXTRA * taken / 100) \
+                + (BEAM_LAST_MULTI if state[6] >= 2 else 0)
 
         full = []
         for state in states.get(n, []):
@@ -1194,10 +1288,15 @@ class QuanpinEngine:
                     offer(word, score, 1)
         else:
             full_exact_cov = False
+            best_exact_evidence = None
             for rank, (word, score, _s, _c, _low) in enumerate(
                     self.span_words(buf)):
                 if _c >= n:
                     full_exact_cov = True
+                if _c >= n or (_c == 0 and _s == n):
+                    if best_exact_evidence is None \
+                            or score > best_exact_evidence:
+                        best_exact_evidence = score
                 # Pair bonus only for the head: span_words
                 # returns up to 120 sorted words and every
                 # one probed the gram mmap (qp-span spike
@@ -1266,6 +1365,13 @@ class QuanpinEngine:
                     intercept = SEG_BEAM_INT
                 else:
                     intercept = 0
+                if intercept and INT_EXACT_MIN < 100 \
+                        and best_exact_evidence is not None:
+                    pct = (best_exact_evidence
+                           - INT_EXACT_FLOOR) * 100 \
+                        // max(1, INT_EXACT_SPAN)
+                    pct = max(INT_EXACT_MIN, min(100, pct))
+                    intercept = intercept * pct // 100
                 for text, score, consumed in full:
                     offer(text, score + intercept, consumed,
                           "beam")
@@ -1430,21 +1536,68 @@ class QuanpinEngine:
                                         if len(seg) >= 2 else 0)))
                 if rows:
                     scored.append((max(sc for _w, sc in rows),
-                                   variant, rows))
-            scored.sort(key=lambda r: -r[0])
+                                   variant, rows,
+                                   TYPO_SEG_PENALTY))
+            if TYPO_FINAL_PENALTY:
+                # Final-equivalence variants of the
+                # as-typed segmentation, one swapped
+                # syllable each (same swap-table shape
+                # as fuzzyVariants, correction intent
+                # instead of a user fuzzy option).
+                finals = [("uan", "un"), ("un", "uan"),
+                          ("iang", "ian"), ("ian", "iang"),
+                          ("uang", "uan"), ("uan", "uang"),
+                          ("iong", "ong"), ("ong", "iong"),
+                          ("ang", "an"), ("an", "ang"),
+                          ("eng", "en"), ("en", "eng"),
+                          ("ing", "in"), ("in", "ing")]
+                seen_var = {v for _b, v, _r, _p in scored}
+                for seg in self.segmentations(buf):
+                    for idx, syl in enumerate(seg):
+                        for src, dst in finals:
+                            if not syl.endswith(src) \
+                                    or len(syl) <= len(src):
+                                continue
+                            swapped = syl[:-len(src)] + dst
+                            if swapped not in SYLLABLES:
+                                continue
+                            var_seg = list(seg)
+                            var_seg[idx] = swapped
+                            variant = "".join(var_seg)
+                            if variant in seen_var:
+                                continue
+                            seen_var.add(variant)
+                            rows = []
+                            for _p, word, score in \
+                                    self.by_pinyin(
+                                        " ".join(var_seg),
+                                        TYPO_SEG_ROW_LIMIT):
+                                rows.append(
+                                    (word,
+                                     self.freq(score, word)
+                                     + (EXACT_MULTI_BONUS
+                                        if len(seg) >= 2
+                                        else 0)))
+                            if rows:
+                                scored.append((
+                                    max(sc for _w, sc
+                                        in rows),
+                                    variant, rows,
+                                    TYPO_FINAL_PENALTY))
+            scored.sort(key=lambda r: -(r[0] - r[3]))
             if TYPO_SEG_MARGIN > -99999 and scored:
                 best_full = max(_full_now) if _full_now else 0
-                if scored[0][0] - TYPO_SEG_PENALTY \
+                if scored[0][0] - scored[0][3] \
                         < best_full - TYPO_SEG_MARGIN:
                     scored = []
-            for _best_sc, variant, rows in scored[:6]:
+            for _best_sc, variant, rows, penalty in scored[:6]:
                 for word, score in sorted(
                         rows, key=lambda r: -r[1])[:3]:
-                    offer(word, score - TYPO_SEG_PENALTY,
+                    offer(word, score - penalty,
                           n, "fuzzy")
-            for _best_sc, variant, _rows in scored[:TYPO_SEG_BEAM_CAP]:
+            for _best_sc, variant, _rows, _pen in scored[:TYPO_SEG_BEAM_CAP]:
                 full, _pfx = self.beam(variant, previous)
-                for text, score, _c in full[:6]:
+                for text, score, _ in full[:6]:
                     offer(text, score - 200 + 0 * TYPO_BEAM_EXTRA
                           - 1000, n, "fuzzy")
         if not best:

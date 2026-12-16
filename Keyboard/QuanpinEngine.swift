@@ -206,7 +206,7 @@ final class QuanpinEngine {
     /// words (mkm beam row 4216..3802 over exact 木卡姆
     /// 3871), and 4-5 letter initials strings with no
     /// exact initials word got no intercept at all.
-    private static let interceptBase = 2600
+    private static let interceptBase = 2200
     private static let interceptPerLetter = 100
     /// Mixed-lane penalty per bare-initial token when
     /// the span segmentable as full pinyin (shuozhe).
@@ -271,7 +271,7 @@ final class QuanpinEngine {
     /// （候选词/存在感 ranks) unchanged; 60+ buried
     /// 候选词. Head-bounded so the greedy pass stays
     /// off the per-key cost curve.
-    private static let diversityPenalty = 45
+    private static let diversityPenalty = 25
     private static let diversityCap = 480
     private static let diversityFree = 1
     private static let diversityHead = 48
@@ -302,11 +302,11 @@ final class QuanpinEngine {
     /// 171 -> 189: later variants only flood garbage).
     private static let typoVariantCap = 16
     private static let typoTailCap = 8
-    /// Segmentable-buffer typo probe penalty: same
-    /// 1200 correction penalty as the illegal-segment
-    /// lane (swept 1200/1800/2400 on the vowel audit:
-    /// 1200 recovers most, sentence guards unchanged).
-    private static let typoSegPenalty = 1200
+    /// Segmentable-buffer typo probe penalty: 900,
+    /// refitted jointly with the final-equivalence
+    /// probe (600) on the typo-vowel audit including
+    /// the final-swap stratum (tools/FITTING.md).
+    private static let typoSegPenalty = 900
     private static let typoSegMaxLetters = 12
     private static let typoSegBeamCap = 2
     /// Probe admission margin: if the best variant
@@ -333,12 +333,13 @@ final class QuanpinEngine {
     /// - segBeamIntercept: a cleanly segmentable buffer
     ///   with no exact whole word is a composition
     ///   intent （这是啥 / 你看的）; beam compositions get
-    ///   an intercept onto the word scale. Knee at 2000:
-    ///   tail-complete fit top1 77->84, test 89->97,
-    ///   typo classes unchanged; 2400+ starts burying
-    ///   typo corrections.
+    ///   an intercept onto the word scale. Knee at 2000
+    ///   in that batch; refitted to 2600 in the
+    ///   foundation-audit batch with the exact-evidence
+    ///   intercept scaling (3200+ buries typo
+    ///   corrections; tools/FITTING.md).
     private static let tailCompleteExtra = 2400
-    private static let segBeamIntercept = 2000
+    private static let segBeamIntercept = 2600
     /// Prefix-cap anchor evidence (2026-12-16 addon-name
     /// batch, mirror eval_quanpin.py): a full-coverage
     /// candidate whose frequency is the addon neutral
@@ -363,6 +364,40 @@ final class QuanpinEngine {
     /// tools/FITTING.md.
     private static let capAnchorFloor = 3000
     private static let capNeutralLead = 45
+    /// Foundation-audit batch (2026-12-16, fitted on
+    /// eval_audit lowfreq/composition + long-jianpin
+    /// fit halves; mirror eval_quanpin.py, FITTING.md):
+    /// - initials ambiguity: lane score shifts by
+    ///   -W*(log2(rows sharing the key) - 6); few rows
+    ///   is strong evidence, hundreds is weak. Uniform
+    ///   within a buffer: moves exact lane against
+    ///   beam/prefix, never reorders the lane.
+    /// - beam intercept scales continuously with the
+    ///   best exact-evidence score (pct clamped
+    ///   [min, 100] over [floor, floor+span]) instead
+    ///   of a binary jianpin gate fitted on common
+    ///   words burying low-frequency exact readings.
+    /// - two-letter initials keys hold up to ~790
+    ///   rows; a banded 3300-4200 page plus reserved
+    ///   span-result slots keep that band reachable.
+    /// - initials spans of 5-8 letters enter beam as
+    ///   edges above a score floor (10072 rows never
+    ///   could before).
+    /// - final-equivalence typo probe penalty per
+    ///   swapped syllable, same admission margin.
+    /// - beam normalised term for a multi-syllable
+    ///   final edge vs single-char ending.
+    private static let initialsAmbiguityWeight = 80
+    private static let interceptExactFloor = 2800
+    private static let interceptExactSpan = 1200
+    private static let interceptExactMinPercent = 25
+    private static let initialsLowBandLimit = 120
+    private static let lowBandReserve = 24
+    private static let lowBandReserveMaxScore = 4000
+    private static let beamInitialsMaxSpan = 8
+    private static let beamInitialsFloor = 4800
+    private static let typoFinalPenalty = 600
+    private static let beamLastMultiBonus = 0
 
     // MARK: - State
 
@@ -505,6 +540,13 @@ final class QuanpinEngine {
     private var charScoreCache = HalfEvictingCache<Character, Int>(
         limit: 512, byteLimit: 16_000,
         keyCost: { _ in 8 }, costOf: { _ in 16 })
+    /// Initials-key row counts for the ambiguity
+    /// feature; same cache mechanism/quota class.
+    private var initialsCountCache =
+        HalfEvictingCache<String, Int>(
+            limit: 512, byteLimit: 16_000,
+            keyCost: { 24 + $0.utf8.count },
+            costOf: { _ in 16 })
 
     /// Every quanpin cache, registered once; clear /
     /// trim / stats / mode-release walk the registry
@@ -541,6 +583,8 @@ final class QuanpinEngine {
         }
         registry.register("qpChar", owner: self,
             \.charScoreCache)
+        registry.register("qpAmbig", owner: self,
+            \.initialsCountCache)
         return registry
     }()
 
@@ -763,6 +807,7 @@ final class QuanpinEngine {
         condition: String, binds: [DictionaryDB.Bind],
         limit: Int, kindDaily: UInt8, kindAddon: UInt8,
         arg: String, keySyllables: Int,
+        lowBandLimit: Int = 0,
         _ body: (Row) -> Bool
     ) {
         let ceiling = EngineConstants.dailyScoreCeiling
@@ -782,6 +827,44 @@ final class QuanpinEngine {
                 kind: kindAddon, arg: arg, limit: 20,
                 syllables: keySyllables))
         where !body(row) { return }
+        // Banded low page (two-letter initials keys):
+        // the score-ordered daily page never reaches
+        // the 3300-4200 band on a crowded key.
+        if lowBandLimit > 0 {
+            for row in query(
+                condition: condition
+                    + " AND score BETWEEN 3300 AND 4200",
+                binds: binds, limit: lowBandLimit,
+                cacheKey: QueryKey(
+                    kind: 8, arg: arg,
+                    limit: lowBandLimit,
+                    syllables: keySyllables))
+            where !body(row) { return }
+        }
+    }
+
+    /// Rows sharing an initials key at its syllable
+    /// count (ambiguity feature), cached; one indexed
+    /// count per key, never per candidate.
+    private func initialsRowCount(_ initials: String) -> Int {
+        if let cached = initialsCountCache[initials] {
+            return cached
+        }
+        if !dbChecked { openDictionaryIfNeededLocked() }
+        let filter = syllableCondition(initials.count)
+        let counts: [Int] = DictionaryDB.shared.query(
+            sql: "SELECT count(*) FROM entries "
+                + "WHERE initials = ?" + filter.sql
+                + " LIMIT ?",
+            binds: [.text(initials)] + filter.binds
+                + [.int(1)]) { stmt in
+            Int(sqlite3_column_int(stmt, 0))
+        }
+        let count = counts.first ?? 0
+        if !cacheBypass {
+            initialsCountCache[initials] = count
+        }
+        return count
     }
 
     private func byPinyin(_ pinyin: String, limit: Int) -> [Row] {
@@ -809,7 +892,10 @@ final class QuanpinEngine {
         forEachBandedRow(
             condition: condition, binds: binds,
             limit: limit, kindDaily: 1, kindAddon: 2,
-            arg: initials, keySyllables: keySyllables) {
+            arg: initials, keySyllables: keySyllables,
+            lowBandLimit: initials.count == 2
+                && limit >= 120
+                ? Self.initialsLowBandLimit : 0) {
             rows.append($0)
             return true
         }
@@ -848,7 +934,10 @@ final class QuanpinEngine {
             condition: "initials = ?" + filter.sql,
             binds: [.text(initials)] + filter.binds,
             limit: limit, kindDaily: 1, kindAddon: 2,
-            arg: initials, keySyllables: syllables, body)
+            arg: initials, keySyllables: syllables,
+            lowBandLimit: initials.count == 2
+                && limit >= 120
+                ? Self.initialsLowBandLimit : 0, body)
     }
 
     private func byWord(_ word: String) -> [Row] {
@@ -1186,15 +1275,33 @@ final class QuanpinEngine {
         ("an_ang", "an", "ang"), ("en_eng", "en", "eng"),
         ("in_ing", "in", "ing"),
     ]
+    /// Final-equivalence swaps for the typo probe
+    /// (correction intent, not a user fuzzy option):
+    /// same swap-table mechanism, wider final set.
+    private static let typoFinalSwaps:
+        [(String, String, String)] = [
+        ("un_uan", "un", "uan"),
+        ("ian_iang", "ian", "iang"),
+        ("uan_uang", "uan", "uang"),
+        ("ong_iong", "ong", "iong"),
+        ("an_ang", "an", "ang"), ("en_eng", "en", "eng"),
+        ("in_ing", "in", "ing"),
+    ]
 
     /// One fuzzy-swap mechanism for every fuzzy
     /// lane (was three hand copies): one substitution
     /// step, first-wins dedupe, validation passed in.
     private func fuzzySwapVariants(
         _ text: String,
+        finalSwaps: [(String, String, String)]? = nil,
         validate: (String) -> Bool
     ) -> [String] {
-        guard !currentFuzzy.isEmpty, !text.isEmpty else {
+        // finalSwaps non-nil = typo-probe mode: swaps
+        // run regardless of the user's fuzzy options
+        // and need a non-empty stem (a bare final
+        // syllable swapping whole is not a typo).
+        guard finalSwaps != nil || !currentFuzzy.isEmpty,
+              !text.isEmpty else {
             return []
         }
         var out: [String] = []
@@ -1207,22 +1314,38 @@ final class QuanpinEngine {
             }
         }
         for (id, a, b) in Self.fuzzyInitialSwaps
-        where currentFuzzy.contains(id) {
+        where finalSwaps == nil
+            && currentFuzzy.contains(id) {
             if text.hasPrefix(a) {
                 add(b + text.dropFirst(a.count))
             } else if text.hasPrefix(b) {
                 add(a + text.dropFirst(b.count))
             }
         }
-        for (id, a, b) in Self.fuzzyFinalSwaps
-        where currentFuzzy.contains(id) {
-            if text.hasSuffix(b) {
+        for (id, a, b) in finalSwaps ?? Self.fuzzyFinalSwaps
+        where finalSwaps != nil
+            || currentFuzzy.contains(id) {
+            if text.hasSuffix(b),
+               finalSwaps == nil || text.count > b.count {
                 add(String(text.dropLast(b.count)) + a)
-            } else if text.hasSuffix(a) {
+            } else if text.hasSuffix(a),
+                      finalSwaps == nil
+                          || text.count > a.count {
                 add(String(text.dropLast(a.count)) + b)
             }
         }
         return out
+    }
+
+    /// Final-equivalence syllables for the typo probe,
+    /// legal only, one swap per syllable.
+    private func typoFinalVariants(
+        _ syllable: String
+    ) -> [String] {
+        fuzzySwapVariants(
+            syllable, finalSwaps: Self.typoFinalSwaps) {
+            Self.syllables.contains($0)
+        }
     }
 
     /// Fuzzy-equivalent syllables, legal only.
@@ -1489,17 +1612,37 @@ final class QuanpinEngine {
                 }
             }
         }
+        let initialsMaxSpan = forBeam
+            ? Self.beamInitialsMaxSpan : 10
         if allowInitials,
-           span.count >= 2, span.count <= (forBeam ? 4 : 10) {
+           span.count >= 2, span.count <= initialsMaxSpan {
+            let ambiguity: Int
+            // Whole-buffer exact lane only: beam
+            // composition edges must not be taxed
+            // for a crowded sub-span key.
+            if Self.initialsAmbiguityWeight != 0,
+               !forBeam {
+                let count = max(
+                    1, initialsRowCount(span))
+                ambiguity = -Int(
+                    Double(Self.initialsAmbiguityWeight)
+                        * (log2(Double(count)) - 6))
+            } else {
+                ambiguity = 0
+            }
             // forEach, not byInitials concat (~140 rows).
             forEachInitialsRow(span, limit: 120,
                                syllables: span.count) { row in
+                if forBeam, span.count >= 5,
+                   row.freq < Self.beamInitialsFloor {
+                    return true
+                }
                 offer(row.word, row.freq
                       + compositionBonus(
                           word: row.word,
                           dailyScore: row.freq,
                           percent: Self.charBlendInitials)
-                      + Self.offInitials,
+                      + Self.offInitials + ambiguity,
                       span.count)
                 return true
             }
@@ -1569,7 +1712,30 @@ final class QuanpinEngine {
         }
         var result = best.values
         result.sort { $0.score > $1.score }
-        result = Array(result.prefix(forBeam ? 24 : 120))
+        let resultCap = forBeam ? 24 : 120
+        if Self.lowBandReserve > 0, !forBeam,
+           result.count > resultCap {
+            // Reserved slots for the low band: fetched
+            // band rows still sat below the result cap
+            // on crowded two-letter keys.
+            let head = Array(result.prefix(
+                resultCap - Self.lowBandReserve))
+            let tail = Array(result.dropFirst(
+                resultCap - Self.lowBandReserve))
+            var chosen = Array(tail.filter {
+                $0.score <= Self.lowBandReserveMaxScore
+            }.prefix(Self.lowBandReserve))
+            if chosen.count < Self.lowBandReserve {
+                let chosenWords = Set(chosen.map(\.word))
+                chosen += tail.filter {
+                    !chosenWords.contains($0.word)
+                }.prefix(
+                    Self.lowBandReserve - chosen.count)
+            }
+            result = head + chosen
+        } else {
+            result = Array(result.prefix(resultCap))
+        }
         if !cacheBypass { edgeCache[cacheKey] = result }
         return result
     }
@@ -1631,6 +1797,9 @@ final class QuanpinEngine {
         let parentPos: Int
         let parentIdx: Int
         let word: String
+        /// Syllables in the final edge (beam norm
+        /// last-edge feature).
+        let lastSyllables: Int
         let textCount: Int
         let prefix2: String
         /// FNV-1a over composed text, continued from
@@ -1651,7 +1820,7 @@ final class QuanpinEngine {
 
     private static func beamNormalised(
         total: Int, words: Int, syllables: Int,
-        bonusTaken: Int
+        bonusTaken: Int, lastSyllables: Int = 0
     ) -> Int {
         // Syllable-count prior: for the same typed string,
         // jin-tian beats jin-ti-an; without it
@@ -1668,6 +1837,8 @@ final class QuanpinEngine {
         (total - Self.beamWordPenalty * (words - 1))
             / max(1, syllables) - 350 * syllables
             + bonusTaken / 4
+            + (lastSyllables >= 2
+               ? Self.beamLastMultiBonus : 0)
     }
 
     /// DP over buffer positions; edges are spanWords.
@@ -1704,6 +1875,7 @@ final class QuanpinEngine {
                 total: 0, words: 0, syllables: 0,
                 bonusTaken: 0),
             parentPos: 0, parentIdx: 0, word: "",
+            lastSyllables: 0,
             textCount: 0, prefix2: "",
             textHash: 14_695_981_039_346_656_037)]
         func text(of state: BeamState) -> String {
@@ -1833,10 +2005,12 @@ final class QuanpinEngine {
                             norm: Self.beamNormalised(
                                 total: total, words: words,
                                 syllables: syllables,
-                                bonusTaken: bonusTaken),
+                                bonusTaken: bonusTaken,
+                                lastSyllables: edge.syllables),
                             parentPos: pos,
                             parentIdx: parentIdx,
                             word: edge.word,
+                            lastSyllables: edge.syllables,
                             textCount: state.textCount
                                 + edge.word.count,
                             prefix2: prefix2,
@@ -1866,7 +2040,7 @@ final class QuanpinEngine {
                 // prefix: the prune built a "\(words)-
                 // \(syllables)" string and a 2-char String
                 // per bucket state per (pos, end).
-                let groupCap = end == n ? 48 : 12
+                let groupCap = end == n ? 48 : 24
                 // Mid keep 32 (was 48): audit-identical
                 // on fit, expansions per key drop ~1/3.
                 let keepCap = end == n ? 96 : 32
@@ -2117,6 +2291,7 @@ final class QuanpinEngine {
         // as exact-full, blocking typo correction of
         // the buffer that produced them (haowjd).
         var fullExactCoverage = false
+        var bestExactEvidence: Int?
 
         // Stage attribution (qp- prefix): this engine had
         // zero stage samples while compute counted every
@@ -2149,6 +2324,15 @@ final class QuanpinEngine {
                 allowInitials: true).enumerated() {
                 if word.coverage >= n {
                     fullExactCoverage = true
+                }
+                if word.coverage >= n
+                    || (word.coverage == 0
+                        && word.syllables == n) {
+                    if bestExactEvidence == nil
+                        || word.score
+                            > bestExactEvidence! {
+                        bestExactEvidence = word.score
+                    }
                 }
                 // Pair bonus only for the head:
                 // spanWords returns up to 120 sorted
@@ -2240,9 +2424,28 @@ final class QuanpinEngine {
                 } else {
                     intercept = 0
                 }
+                // Continuous exact-evidence scaling: a
+                // low-frequency exact reading keeps most
+                // of the intercept off its back; a
+                // common exact reading leaves the full
+                // composition intercept in place.
+                let scaledIntercept: Int
+                if intercept != 0,
+                   let bestExactEvidence {
+                    let pct = max(
+                        Self.interceptExactMinPercent,
+                        min(100,
+                            (bestExactEvidence
+                             - Self.interceptExactFloor)
+                                * 100
+                                / Self.interceptExactSpan))
+                    scaledIntercept = intercept * pct / 100
+                } else {
+                    scaledIntercept = intercept
+                }
                 for (text, score, consumed) in full {
-                    offer(text, score + intercept, consumed,
-                          .beamClean)
+                    offer(text, score + scaledIntercept,
+                          consumed, .beamClean)
                 }
                 for (text, score, consumed) in prefix {
                     offer(text, score, consumed, .beamClean)
@@ -2410,8 +2613,14 @@ final class QuanpinEngine {
                     let (full, _) = beam(
                         variant, previous: previousWord)
                     for (text, score, _) in full.prefix(6) {
+                        // Probe beam pays the full
+                        // correction penalty (mirror
+                        // eval_quanpin.py -1200); the
+                        // illegal-segment lane above
+                        // pays typoBeamPenalty only.
                         offer(text,
-                              score - Self.typoBeamPenalty,
+                              score - Self.typoBeamPenalty
+                                  - 1000,
                               n, .fuzzy)
                     }
                 }
@@ -2432,7 +2641,8 @@ final class QuanpinEngine {
             // compositions （好玩的） untouched.
             cacheBypass = true
             var scored: [(best: Int, variant: String,
-                          rows: [(String, Int, Bool)])] = []
+                          rows: [(String, Int, Bool)],
+                          penalty: Int)] = []
             for variant in typoVariants(buf)
             where isSegmentable(variant) {
                 var rows: [(String, Int, Bool)] = []
@@ -2452,20 +2662,65 @@ final class QuanpinEngine {
                     }
                 }
                 if let bestRow = rows.map(\.1).max() {
-                    scored.append((bestRow, variant, rows))
+                    scored.append((bestRow, variant, rows,
+                                   Self.typoSegPenalty))
                 }
             }
-            scored.sort { $0.best > $1.best }
+            if Self.typoFinalPenalty > 0 {
+                // Final-equivalence variants of the
+                // as-typed segmentation, one swapped
+                // syllable each; same admission margin
+                // and beam budget as the probe above.
+                var seenVariants = Set(
+                    scored.map(\.variant))
+                for seg in segmentations(buf) {
+                    for index in seg.indices {
+                        for swapped in typoFinalVariants(
+                            seg[index]) {
+                            var variantSeg = seg
+                            variantSeg[index] = swapped
+                            let variant = variantSeg.joined()
+                            guard seenVariants.insert(
+                                variant).inserted
+                            else { continue }
+                            var rows: [(String, Int, Bool)]
+                                = []
+                            for row in byPinyin(
+                                variantSeg.joined(
+                                    separator: " "),
+                                limit: 4) {
+                                rows.append((
+                                    row.word, row.freq
+                                        + (seg.count >= 2
+                                           ? Self
+                                               .exactMultiBonus
+                                           : 0),
+                                    row.freqIsNeutral))
+                            }
+                            if let bestRow = rows.map(\.1)
+                                .max() {
+                                scored.append((
+                                    bestRow, variant, rows,
+                                    Self.typoFinalPenalty))
+                            }
+                        }
+                    }
+                }
+            }
+            scored.sort {
+                $0.best - $0.penalty
+                    > $1.best - $1.penalty
+            }
             let bestFull = fullNow.max() ?? 0
             if let top = scored.first,
-               top.best - Self.typoSegPenalty
+               top.best - top.penalty
                    >= bestFull - Self.typoSegMargin {
                 for entry in scored.prefix(6) {
                     for (word, score, low) in entry.rows
                         .sorted(by: { $0.1 > $1.1 })
                         .prefix(3) {
                         offer(word,
-                              score - Self.typoSegPenalty,
+                              score - entry.penalty,
                               n, .fuzzy, low)
                     }
                 }
@@ -2835,6 +3090,16 @@ final class QuanpinEngine {
         }
     }
 
+    /// Serialises flush writes in snapshot order: two
+    /// concurrent flushes (debounce queue + disappear)
+    /// could land the older snapshot last and resurrect
+    /// stale learning. Generation is taken under
+    /// `lock`; the write lock is held across the file
+    /// write so writes land in generation order.
+    private let learningWriteLock = NSLock()
+    private var learningGeneration = 0
+    private var learningWrittenGeneration = 0
+
     func flushLearning() {
         lock.lock()
         guard learningDirty else {
@@ -2842,10 +3107,21 @@ final class QuanpinEngine {
             return
         }
         learningDirty = false
+        learningGeneration &+= 1
+        let generation = learningGeneration
         let snapshot = learning
         let url = learningURL()
         lock.unlock()
-        if !LearningStore.write(snapshot, url: url) {
+        learningWriteLock.lock()
+        let alreadyNewer = generation
+            < learningWrittenGeneration
+        let written = alreadyNewer
+            || LearningStore.write(snapshot, url: url)
+        if written, generation > learningWrittenGeneration {
+            learningWrittenGeneration = generation
+        }
+        learningWriteLock.unlock()
+        if !written {
             lock.lock()
             learningDirty = true
             lock.unlock()

@@ -7,9 +7,9 @@ import UIKit
 /// Capture must stay here: iOS only lets the keyboard read
 /// the pasteboard while it is on screen (and only with Full
 /// Access); the host app cannot capture in the background.
-/// Storage and management moved to the App Group shared
-/// container (ClipboardHistory) so the host app can clean /
-/// compact / clear the history and the keyboard only reads.
+/// Storage moved to the App Group shared container
+/// (ClipboardHistory); the keyboard reads it when the
+/// panel opens.
 ///
 /// Memory discipline (the panel-open footprint jump from
 /// ~50MB to ~77MB): the decoded history is NOT resident.
@@ -168,6 +168,9 @@ final class ClipboardStore {
         guard loadState != .notLoaded, pendingOps.isEmpty
         else { return }
         items = []
+        // Panel rows keyed by the old revision must not
+        // keep stale indices into the emptied list.
+        revision &+= 1
         loadState = .notLoaded
         pendingOps = []
         loadCompletions = []
@@ -175,7 +178,7 @@ final class ClipboardStore {
         malloc_zone_pressure_relief(nil, 0)
     }
 
-    /// The host app compacted/cleared the shared history:
+    /// The shared history was rewritten externally:
     /// any in-memory copy is stale. Drop it; the panel
     /// reloads on next open (or right away if open, via the
     /// caller's loadIfNeeded).
@@ -260,8 +263,9 @@ final class ClipboardStore {
         lastChangeCount = changeCount
         defaults.set(changeCount,
                      forKey: "clipboard_last_change_count")
-        // Host app may have compacted/cleared while this
-        // copy sat in memory; never save stale items over it.
+        // The shared history may have been rewritten
+        // while this copy sat in memory; never save
+        // stale items over it.
         checkExternalRevision()
         if loadState == .loaded {
             revision &+= 1

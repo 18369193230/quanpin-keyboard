@@ -353,7 +353,6 @@ final class GramModel {
         return (pairBonusCache.count,
                 pairBonusCache.totalCost)
     }
-    private var prewarmedVersion: Int?
     private var lastPrewarmAt = Date.distantPast
 
     private init() {}
@@ -385,7 +384,6 @@ final class GramModel {
                 self.loadKicked = false
                 self.fragmentCache.removeAll()
                 self.pairBonusCache.removeAll()
-                self.prewarmedVersion = nil
                 self.snapshotLock.unlock()
             }
         }
@@ -420,8 +418,6 @@ final class GramModel {
                   self.ensureLoaded(), let data = self.data
             else { return }
             self.lastPrewarmAt = Date()
-            self.prewarmedVersion =
-                GramInstaller.installedVersion
             data.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return }
                 madvise(UnsafeMutableRawPointer(
@@ -629,34 +625,6 @@ final class GramModel {
             loadFailedVersion = version
             return false
         }
-    }
-
-    /// Mean over candidate positions of the best fragment
-    /// ending at that position (see file header). Fragment
-    /// lengths 3/4/6/7 match the distilled filter; length 5
-    /// was dropped at distill time and is never queried.
-    private static func gramScore(
-        contextTail: [Character], candidate: [Character],
-        bytes: UnsafePointer<UInt8>, slotCount: UInt64
-    ) -> Double {
-        guard !candidate.isEmpty else { return 0 }
-        let combined = contextTail + candidate
-        var sum = 0.0
-        for position in contextTail.count..<combined.count {
-            var best = 0.0
-            for length in [3, 4, 6, 7] {
-                let start = position - length + 1
-                guard start >= 0 else { continue }
-                let fragment = combined[start...position]
-                if let value = lookup(
-                    fragment: fragment, bytes: bytes,
-                    slotCount: slotCount) {
-                    best = max(best, value - baseline(length))
-                }
-            }
-            sum += min(max(best, 0), 2)
-        }
-        return sum / Double(candidate.count)
     }
 
     /// Per-length value baselines: upstream values carry a

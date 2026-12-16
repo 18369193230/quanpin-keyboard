@@ -35,16 +35,48 @@ final class VimeMLReranker {
     }
 
     /// Current model state for the settings panel button.
-    /// Updated on the main queue; onStateChange fires there too.
-    private(set) var state: ModelState = .notDownloaded
+    /// Written under stateLock from any queue (refresh
+    /// computes on `queue`); onStateChange fires on main.
+    /// Readers outside this class use the locked getter
+    /// value, never a half-updated enum.
+    private let stateLock = NSLock()
+    private var stateValue: ModelState = .notDownloaded
+    var state: ModelState {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return stateValue
+    }
     var onStateChange: ((ModelState) -> Void)?
 
     private func setState(_ new: ModelState) {
+        stateLock.lock()
+        stateValue = new
+        stateLock.unlock()
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
-            self.state = new
             self.onStateChange?(new)
         }
+    }
+
+    /// Published debugState snapshot: aneModels/model
+    /// are queue-confined, but the log-copy path reads
+    /// debugState on the main thread. Queue-side load
+    /// paths republish after every residency change;
+    /// the main thread only copies the string out.
+    private var debugStateValue = "unloaded"
+    private func publishDebugState() {
+        let value: String
+        if aneMode {
+            value = aneModels.isEmpty ? "ane-ready"
+                : "loaded-ane["
+                    + aneModels.keys.sorted()
+                        .joined(separator: ",") + "]"
+        } else {
+            value = model != nil ? "loaded" : "unloaded"
+        }
+        stateLock.lock()
+        debugStateValue = value
+        stateLock.unlock()
     }
 
     /// Fallback manual download, kept only for the case
@@ -108,18 +140,91 @@ final class VimeMLReranker {
                 // A fresh install deserves a fresh try even
                 // if the old model was in failure backoff.
                 self.loadFailedUntil = .distantPast
+                self.publishDebugState()
             }
             self.refreshState()
         }
     }
 
-    func refreshState() {
-        if model != nil || aneMode { setState(.ready) }
-        else if isInstalled { setState(.ready) }
-        else if case .downloading = state { }
-        else if case .installing = state { }
-        else if hasModelFiles { setState(.updateAvailable) }
-        else { setState(.notDownloaded) }
+    /// Recompute panel state on `queue` (model/aneMode
+    /// are queue-confined; reading them on the main
+    /// thread raced load/release). Completion receives
+    /// the fresh state on the main queue -- callers
+    /// must not read `state` right after calling, it
+    /// is the previous value until the queue runs.
+    func refreshState(
+        completion: ((ModelState) -> Void)? = nil
+    ) {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let fresh: ModelState
+            if self.model != nil || self.aneMode {
+                fresh = .ready
+            } else if self.isInstalled {
+                fresh = .ready
+            } else if case .downloading = self.state {
+                fresh = self.state
+            } else if case .installing = self.state {
+                fresh = self.state
+            } else if self.hasModelFiles {
+                fresh = .updateAvailable
+            } else {
+                fresh = .notDownloaded
+            }
+            self.setState(fresh)
+            if let completion {
+                DispatchQueue.main.async {
+                    completion(fresh)
+                }
+            }
+        }
+    }
+
+    /// Appear-time tier prewarm: score+prefix (and the
+    /// association step function) used to load serially
+    /// on first rerank/association, the latest possible
+    /// trigger, stacking ~5s of load on the first
+    /// typed sentence. Prewarm moves that load to
+    /// appear, behind the same gates as the lazy path
+    /// (localRerank + Full Access from the caller,
+    /// avail > 28MB inside ensureANETier / checked
+    /// here for step and legacy): on a tight 13 Pro
+    /// Max nothing prewarms and first use lazy-loads
+    /// exactly as before -- no function is cut, and
+    /// loads stay serial (no parallel-load jetsam
+    /// risk). Enqueued after reloadIfModelChanged on
+    /// the same serial queue by the caller.
+    func prewarmTier(hasFullAccess: Bool) {
+        guard hasFullAccess, Settings.localRerank
+        else { return }
+        queue.async { [weak self] in
+            guard let self else { return }
+            let availMB = Double(
+                os_proc_available_memory()) / 1_048_576
+            guard availMB > 28 else { return }
+            guard self.ensureLoaded() else { return }
+            guard self.aneMode else {
+                self.publishDebugState()
+                return
+            }
+            switch self.ensureANETier(small: true) {
+            case .ready:
+                // Step joins the prewarm so the first
+                // association does not pay its load
+                // either; ensureStep records loadMs.
+                if ModelInstaller.hasStepModel {
+                    let availNow = Double(
+                        os_proc_available_memory())
+                        / 1_048_576
+                    if availNow > 28 {
+                        _ = self.ensureStep(small: true)
+                    }
+                }
+            case .memoryTight, .loadFailed, .backoff:
+                break
+            }
+            self.publishDebugState()
+        }
     }
 
     private static let bosID: Int32 = 2
@@ -307,16 +412,26 @@ final class VimeMLReranker {
         default: return false
         }
         if aneModels[name] != nil { return true }
-        let residentName = "step_b16_p32_s8"
-        if aneModels[residentName] != nil { return true }
         do {
             let config = MLModelConfiguration()
             config.computeUnits = .cpuAndNeuralEngine
-            config.functionName = residentName
-            aneModels[residentName] = try MLModel(
+            config.functionName = name
+            let memBefore = PerfLog.footprintMB()
+            let loadT0 = CFAbsoluteTimeGetCurrent()
+            aneModels[name] = try MLModel(
                 contentsOf: cacheDirectory.appendingPathComponent(
                     "model-ane.mlmodelc"),
                 configuration: config)
+            // Step load was invisible in loadMs; record
+            // it like the tier functions so the
+            // association first-touch cost is measured,
+            // not guessed.
+            recordLoadMs(
+                tier: "step",
+                ms: (CFAbsoluteTimeGetCurrent() - loadT0)
+                    * 1000,
+                memBefore: memBefore)
+            publishDebugState()
             malloc_zone_pressure_relief(nil, 0)
             return true
         } catch {
@@ -1016,17 +1131,15 @@ final class VimeMLReranker {
 
     var debugState: String {
         // Resident model names encode the tier
-        // (score_b16_t8_p32 = small, t16/p64 = large, plus
-        // step for assoc): the log must show which tier and
-        // how many models are resident, or footprint
-        // accounting guesses at the largest single item.
-        if aneMode {
-            return aneModels.isEmpty ? "ane-ready"
-                : "loaded-ane["
-                    + aneModels.keys.sorted().joined(separator: ",")
-                    + "]"
-        }
-        return model != nil ? "loaded" : "unloaded"
+        // (score_b16_t8_p32 = small, plus step for
+        // assoc): the log must show which tier and how
+        // many models are resident, or footprint
+        // accounting guesses at the largest single
+        // item. Snapshot published from `queue` (see
+        // publishDebugState); never reads queue state.
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return debugStateValue
     }
 
     func release(cooldown: TimeInterval = 0) {
@@ -1044,6 +1157,7 @@ final class VimeMLReranker {
             self?.phraseBoxPool = []
             self?.phraseStepScratch = nil
             self?.tokenizer = nil
+            self?.publishDebugState()
             malloc_zone_pressure_relief(nil, 0)
         }
     }
@@ -1107,6 +1221,10 @@ final class VimeMLReranker {
             }
             self.diagnosedTierSmall = small
             PerfLog.diagnoseCount += 1
+            PerfLog.diagnoseLine += String(
+                format: " start mem=%.1fMB "
+                    + "avail=%.0fMB",
+                PerfLog.footprintMB(), availMB)
             PerfLog.aneLine = "ane: diagnosing, copy again"
             self.diagnoseComputePlan(
                 compiled: self.cacheDirectory
@@ -1739,6 +1857,7 @@ final class VimeMLReranker {
                 prefixModel = nil
                 cachedPrefill = nil
                 loadedVersion = installedVersion
+                publishDebugState()
                 setState(.ready)
                 return true
             } catch {
@@ -1765,6 +1884,7 @@ final class VimeMLReranker {
             cachedPrefill = nil
             tokenizer = nil
             loadFailedUntil = Date().addingTimeInterval(300)
+            publishDebugState()
             setState(.failed(String(describing: error)))
             return false
         }
@@ -1860,6 +1980,7 @@ final class VimeMLReranker {
                 format: "ane: %@ tier loading mem %.1f->%.1fMB",
                 "small",
                 memBefore, PerfLog.footprintMB())
+            publishDebugState()
             return .ready
         } catch {
             PerfLog.recordRerankError(error)
@@ -1867,6 +1988,7 @@ final class VimeMLReranker {
             aneTierSmall = nil
                 aneLoadFailedUntil = Date()
                 .addingTimeInterval(300)
+            publishDebugState()
             malloc_zone_pressure_relief(nil, 0)
             return .loadFailed
         }
@@ -1921,6 +2043,7 @@ final class VimeMLReranker {
                      ms: (CFAbsoluteTimeGetCurrent()
                          - loadT0) * 1000,
                      memBefore: memBefore)
+        publishDebugState()
         setState(.ready)
         malloc_zone_pressure_relief(nil, 0)
     }
@@ -1974,6 +2097,9 @@ final class VimeMLReranker {
             let line = "ane: "
                 + parts.joined(separator: " | ")
             PerfLog.aneLine = line
+            PerfLog.diagnoseLine += String(
+                format: " end mem=%.1fMB",
+                PerfLog.footprintMB())
             // Persist for every future process (see
             // diagnoseOnDemand); only a complete summary
             // is cached, a failed plan retries next copy.
