@@ -3043,7 +3043,7 @@ final class QuanpinEngine {
                     allowInitials: segs.isEmpty,
                     corrected: corrIntent)
                 corrRows = corr
-                let intercept: Int
+                var intercept: Int
                 if jianpin || (segs.isEmpty
                                && coverage * 2 <= n) {
                     // Jianpin / low-coverage initials
