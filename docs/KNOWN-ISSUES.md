@@ -61,3 +61,10 @@
 - 归属机制：离线评测只测引擎排序，测不到展示层/学习数据/英文准入/图片释放；无 CI 门拦截。
 - 修复状态：ShuangpinTests target + CI test job 已在工作区改动中，覆盖基础行为类（展示序、英文准入、解码、长串边界、删图释放、预热门控）；test 红不出包。
 - 验收法：CI test job success 才打包交付；基础行为类用例全绿。
+
+## D9 冷启模型加载瞬时叠峰（1.0.18 冷启 mem 51.1）
+
+- 证据：冷启进 settings 复制 mem 51.1/inUse 54.1/allocated 82.2/blocks 548098，model ane-loading[]、stagedelta 无 prewarm（复制时预热未完）、settings after 18.0；1.0.17 冷启 settled 31.2。qp 缓存全 0、vc=1、thermal nominal。
+- 归属机制：substrateReady 门控未失效（基底与模型已串行），峰在模型三档（score/prefix/step）同一 work item 内加载、autorelease pool 只在 item 结束排空，特化瞬时叠加；基底常驻（wordFreq/overlay mmap、学习表）为底座。
+- 修复状态：MLModel 加载统一 loadModel 一处，逐函数 autoreleasepool 排空+relief（tier/step/legacy 全走）；stagedelta 补 substrate/wordfreqRebuild 归属。留本地待审推打包，真机未验。
+- 验收法：冷启进 settings 立即复制与等 10 秒复制对照 mem/blocks，stagedelta substrate/prewarm 分开看；打字 compute 不回退。

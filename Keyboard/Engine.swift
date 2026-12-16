@@ -603,6 +603,16 @@ final class Engine {
             // thread instead of spiking memory during launch.
             openDictionaryUnlocked(id: active, reloadOverlay: false)
             DispatchQueue.global(qos: .userInitiated).async { [self] in
+                // Cold-start attribution: substrate delta
+                // in stagedelta separates overlay/wordfreq
+                // build from the model-load transient the
+                // prewarm gate serializes behind it.
+                let substrateBeforeMB = PerfLog.footprintMB()
+                defer {
+                    PerfLog.recordStageDelta(
+                        "substrate",
+                        beforeMB: substrateBeforeMB)
+                }
                 accessLock.lock()
                 reloadAddonKeys()
                 // Every overlay-dependent cache: candidates may
@@ -2644,6 +2654,12 @@ final class Engine {
         let overlaySnapshot = overlay
         let outURL = wordFreqURL
         DispatchQueue.global(qos: .utility).async { [weak self] in
+            let rebuildBeforeMB = PerfLog.footprintMB()
+            defer {
+                PerfLog.recordStageDelta(
+                    "wordfreqRebuild",
+                    beforeMB: rebuildBeforeMB)
+            }
             var handle: OpaquePointer?
             guard sqlite3_open_v2(path, &handle,
                                   SQLITE_OPEN_READONLY, nil) == SQLITE_OK,

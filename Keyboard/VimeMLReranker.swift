@@ -499,15 +499,12 @@ final class VimeMLReranker {
         aneLoading = true
         publishDebugState()
         do {
-            let config = MLModelConfiguration()
-            config.computeUnits = .cpuAndNeuralEngine
-            config.functionName = name
             let memBefore = PerfLog.footprintMB()
             let loadT0 = CFAbsoluteTimeGetCurrent()
-            aneModels[name] = try MLModel(
-                contentsOf: cacheDirectory.appendingPathComponent(
+            aneModels[name] = try loadModel(
+                cacheDirectory.appendingPathComponent(
                     "model-ane.mlmodelc"),
-                configuration: config)
+                function: name)
             // Step load was invisible in loadMs; record
             // it like the tier functions so the
             // association first-touch cost is measured,
@@ -2016,6 +2013,30 @@ final class VimeMLReranker {
         case backoff
     }
 
+    /// One MLModel load, pool-drained: specialization
+    /// autoreleases many ObjC objects, and the rerank
+    /// queue's work-item pool only drains when the whole
+    /// prewarm item ends -- score+prefix+step loads in
+    /// one item stacked their transients (1.0.18 cold
+    /// log: mem 51.1 mid-load, ane-loading[], no typing;
+    /// settled 1.0.17 cold copy was 31.2). Drain + relief
+    /// per function so each transient returns before the
+    /// next load starts. Every MLModel init goes through
+    /// here (tier, step, legacy).
+    private func loadModel(
+        _ url: URL, function name: String
+    ) throws -> MLModel {
+        let model = try autoreleasepool {
+            let config = MLModelConfiguration()
+            config.computeUnits = .cpuAndNeuralEngine
+            config.functionName = name
+            return try MLModel(contentsOf: url,
+                               configuration: config)
+        }
+        ArenaRelief.boundary()
+        return model
+    }
+
     /// Load the small ANE tier (score+prefix pair).
     /// The large tier is never loaded: its sticky
     /// residency (+26MB, 4.9s load, iosurface growth
@@ -2067,13 +2088,9 @@ final class VimeMLReranker {
             var loaded: [String: MLModel] = [:]
             var perFunction: [String] = []
             for name in names {
-                let config = MLModelConfiguration()
-                config.computeUnits = .cpuAndNeuralEngine
-                config.functionName = name
                 let fnT0 = CFAbsoluteTimeGetCurrent()
-                loaded[name] = try MLModel(
-                    contentsOf: compiled,
-                    configuration: config)
+                loaded[name] = try loadModel(
+                    compiled, function: name)
                 perFunction.append(String(
                     format: "%@=%.0f", name,
                     (CFAbsoluteTimeGetCurrent() - fnT0)
@@ -2149,16 +2166,9 @@ final class VimeMLReranker {
             "model.mlmodelc")
         PerfLog.availMemBeforeLoadMB =
             Double(os_proc_available_memory()) / 1_048_576
-        let scoreConfig = MLModelConfiguration()
-        scoreConfig.computeUnits = .cpuAndNeuralEngine
-        scoreConfig.functionName = "score"
-        model = try MLModel(contentsOf: compiled,
-                            configuration: scoreConfig)
-        let prefixConfig = MLModelConfiguration()
-        prefixConfig.computeUnits = .cpuAndNeuralEngine
-        prefixConfig.functionName = "prefix"
-        prefixModel = try MLModel(contentsOf: compiled,
-                                  configuration: prefixConfig)
+        model = try loadModel(compiled, function: "score")
+        prefixModel = try loadModel(
+            compiled, function: "prefix")
         aneModels = [:]
         aneMode = false
         aneTierSmall = nil
