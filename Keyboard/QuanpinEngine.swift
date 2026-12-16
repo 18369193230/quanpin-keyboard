@@ -945,6 +945,99 @@ final class QuanpinEngine {
                                  limit: limit, syllables: 0))
     }
 
+    /// Batch-fetch exact rows for (pinyin, limit)
+    /// needs in chunked IN queries, returned as a
+    /// local dict (corrected-edge variants: ~100
+    /// one-off exact lookups per cold key, half of
+    /// them empty -- the qp-beam spike cohort on
+    /// segmentable buffers with no exact whole
+    /// word). Local, not query-cache writes:
+    /// variant strings are one-off and caching them
+    /// flushed the typing working set (cacheBypass
+    /// discipline). Cache reads still hit. Same
+    /// rows per key as byPinyin (window row_number
+    /// caps each pinyin at its limit inside SQL, so
+    /// a crowded key cannot starve the others).
+    /// Fixed 64-key chunks (padded by repeating the
+    /// last key) keep one statement-cache shape and
+    /// bound binds/materialised rows (64 x 60).
+    private func prefetchByPinyin(
+        _ needs: [(String, Int)]
+    ) -> [String: [Row]] {
+        var want: [String: Int] = [:]
+        for (pinyin, limit) in needs
+        where (want[pinyin] ?? 0) < limit {
+            want[pinyin] = limit
+        }
+        var out: [String: [Row]] = [:]
+        var missing: [(String, Int)] = []
+        for (pinyin, limit) in want {
+            let key = QueryKey(kind: 0, arg: pinyin,
+                               limit: limit, syllables: 0)
+            if let cached = queryCache[key] {
+                out[pinyin] = cached
+            } else {
+                missing.append((pinyin, limit))
+            }
+        }
+        if missing.isEmpty { return out }
+        if !dbChecked { openDictionaryIfNeededLocked() }
+        let marks = Array(
+            repeating: "?", count: 64
+        ).joined(separator: ",")
+        var start = 0
+        while start < missing.count {
+            let chunk = Array(
+                missing[start..<min(start + 64,
+                                    missing.count)])
+            start += 64
+            let cap = chunk.map(\.1).max() ?? 0
+            var binds: [DictionaryDB.Bind] = chunk.map {
+                .text($0.0)
+            }
+            while binds.count < 64 {
+                binds.append(.text(chunk[0].0))
+            }
+            binds.append(.int(cap))
+            binds.append(.int(64 * cap))
+            let rows: [Row] = DictionaryDB.shared.query(
+                sql: "SELECT code, pinyin, word, score"
+                    + " FROM (SELECT code, pinyin, word,"
+                    + " score, ROW_NUMBER() OVER"
+                    + " (PARTITION BY pinyin"
+                    + " ORDER BY score DESC) rn"
+                    + " FROM entries WHERE pinyin IN ("
+                    + marks + ")) WHERE rn <= ?"
+                    + " ORDER BY score DESC LIMIT ?",
+                binds: binds) { stmt in
+                guard let cCode = sqlite3_column_text(
+                        stmt, 0),
+                      let cPinyin = sqlite3_column_text(
+                        stmt, 1),
+                      let cWord = sqlite3_column_text(
+                        stmt, 2)
+                else { return nil }
+                return Row(
+                    code: String(cString: cCode),
+                    pinyin: String(cString: cPinyin),
+                    word: String(cString: cWord),
+                    score: Int(sqlite3_column_int(
+                        stmt, 3)))
+            }
+            var grouped: [String: [Row]] = [:]
+            for row in rows {
+                grouped[row.pinyin, default: []]
+                    .append(row)
+            }
+            for (pinyin, limit) in chunk {
+                out[pinyin] = Array(
+                    (grouped[pinyin] ?? [])
+                        .prefix(limit))
+            }
+        }
+        return out
+    }
+
     private func byInitials(
         _ initials: String, limit: Int,
         syllables: Int? = nil, wordLength: Int? = nil
@@ -978,26 +1071,32 @@ final class QuanpinEngine {
     private func byPinyinPrefix(
         _ prefix: String, limit: Int, want: Int
     ) -> [Row] {
-        // One-letter prefix over single syllables is
-        // exactly the initials key (initials column is
-        // the first letter of each syllable): the
-        // pinyin range form scans every row starting
-        // with that letter (15-36k rows) into a temp
-        // B-tree sort per cold key -- the qp-beam
-        // p95 spike cohort on dangling-initial
-        // buffers (1.0.15 log: beam p95 45.9ms while
-        // span p95 1.0). The initials index seek
-        // returns the same banded page.
-        if want == 1, prefix.count == 1 {
-            return byInitials(prefix, limit: limit,
-                              wordLength: 1)
-        }
-        let filter = syllableCondition(want)
+        // The initials key is known for every prefix
+        // token (first letter of each syllable, the
+        // dangling tail included: "na ge sh" -> "ngs",
+        // "sh" -> "s"). Constraining on it lets the
+        // (initials, score) index drive the scan in
+        // score order with early LIMIT exit; the bare
+        // pinyin range form scans the whole range
+        // into a temp B-tree sort per cold key
+        // (qp-beam spike cohort: partial-final "sh"/
+        // "zh" tails; 1.0.15 log beam p95 31ms, span
+        // p95 12.8). Result set is identical:
+        // initials is one letter per syllable by
+        // construction (verified 0 mismatches), so
+        // every row in the pinyin range carries this
+        // initials key, and syllableCondition drops
+        // the count filter when want == token count.
+        let tokens = prefix.split(separator: " ")
+        let initials = String(tokens.compactMap(\.first))
+        let filter = syllableCondition(
+            want, initialsKeyLength: tokens.count)
         var rows: [Row] = []
         forEachBandedRow(
-            condition: "pinyin >= ? AND pinyin < ?"
+            condition: "initials = ?"
+                + " AND pinyin >= ? AND pinyin < ?"
                 + filter.sql,
-            binds: [.text(prefix),
+            binds: [.text(initials), .text(prefix),
                     .text(prefix + "\u{FFFD}")]
                 + filter.binds,
             limit: limit, kindDaily: 3, kindAddon: 4,
@@ -2431,6 +2530,12 @@ final class QuanpinEngine {
                         }
                 }
                 cacheBypass = true
+                // Enumerate both corrected lanes first,
+                // batch-prefetch their exact rows, then
+                // consume: per-variant byPinyin was
+                // ~100 SQL executions per cold key
+                // (half empty), the qp-beam spike.
+                var sylJobs: [(Int, String)] = []
                 let corrEnds: [Int]
                 if let boundaries, let posIdx {
                     corrEnds = [boundaries[posIdx + 1]]
@@ -2450,31 +2555,10 @@ final class QuanpinEngine {
                         continue
                     }
                     for syl in syllableVariants(span) {
-                        var charsByWord: [String: Int] = [:]
-                        for row in byPinyin(syl, limit: 60)
-                        where row.word.count == 1 {
-                            if row.freq
-                                > (charsByWord[row.word]
-                                    ?? -1) {
-                                charsByWord[row.word] =
-                                    row.freq
-                            }
-                        }
-                        let top = charsByWord
-                            .sorted { $0.value > $1.value }
-                            .prefix(6)
-                        for (word, freq) in top {
-                            let eff = Self
-                                .singleCharScoreAnchor
-                                + (min(freq, Self
-                                    .singleCharScoreCap)
-                                   - Self
-                                    .singleCharScoreAnchor)
-                                / 4
-                            appendCorr(end, word, eff, 1)
-                        }
+                        sylJobs.append((end, syl))
                     }
                 }
+                var wordJobs: [(Int, String, [String]?, [[String]])] = []
                 // Corrected word edges: a multi-syllable
                 // word whose pinyin is one edit from the
                 // typed span, at syllable boundaries or
@@ -2548,28 +2632,116 @@ final class QuanpinEngine {
                                 }) else { continue }
                                 variantSeg = seg
                             }
-                            for edge in spanWords(
-                                variant, forBeam: true,
-                                allowInitials: false,
-                                knownSeg: variantSeg
-                            ).prefix(12)
-                            where edge.syllables >= 2
-                                && edge.coverage
-                                    >= variant.count {
-                                let capped = edge.score
-                                    <= Self.beamEdgeCap
-                                    ? edge.score
-                                    : Self.beamEdgeCap
-                                        + (edge.score - Self
-                                            .beamEdgeCap)
-                                        / Self.beamEdgeSoftDiv
-                                appendCorr(
-                                    end, edge.word,
-                                    capped + 1800
-                                        * (edge.syllables - 1),
-                                    edge.syllables)
+                            // Segmentations computed
+                            // once, shared by the
+                            // prefetch needs and the
+                            // exact-lane consume below;
+                            // fuzzy keeps spanWords, so
+                            // no prefetch needs there.
+                            let segs: [[String]] =
+                                currentFuzzy.isEmpty
+                                ? (variantSeg.map { [$0] }
+                                    ?? segmentations(
+                                        variant,
+                                        maxSyllables: 3,
+                                        cap: 8))
+                                : []
+                            wordJobs.append(
+                                (end, variant,
+                                 variantSeg, segs))
+                        }
+                    }
+                }
+                var needs: [(String, Int)] = sylJobs.map {
+                    ($0.1, 60)
+                }
+                for (_, _, _, segs) in wordJobs {
+                    needs += segs.map {
+                        ($0.joined(separator: " "), 12)
+                    }
+                }
+                let exact = prefetchByPinyin(needs)
+                for (end, syl) in sylJobs {
+                    var charsByWord: [String: Int] = [:]
+                    for row in exact[syl] ?? []
+                    where row.word.count == 1 {
+                        if row.freq
+                            > (charsByWord[row.word]
+                                ?? -1) {
+                            charsByWord[row.word] =
+                                row.freq
+                        }
+                    }
+                    let top = charsByWord
+                        .sorted { $0.value > $1.value }
+                        .prefix(6)
+                    for (word, freq) in top {
+                        let eff = Self
+                            .singleCharScoreAnchor
+                            + (min(freq, Self
+                                .singleCharScoreCap)
+                               - Self
+                                .singleCharScoreAnchor)
+                            / 4
+                        appendCorr(end, word, eff, 1)
+                    }
+                }
+                for (end, variant, variantSeg, segs) in wordJobs {
+                    // Exact lane only (allowInitials
+                    // false), served from the batch
+                    // prefetch; fuzzy variants keep the
+                    // spanWords path.
+                    let edges: [SpanWord]
+                    if currentFuzzy.isEmpty {
+                        var best = MergeTable<
+                            String, SpanWord>(
+                            policy: .maxWins) {
+                            $0.score > $1.score
+                        }
+                        for seg in segs {
+                            for row in (exact[
+                                seg.joined(
+                                    separator: " ")]
+                                ?? []).prefix(12) {
+                                best.offer(
+                                    row.word,
+                                    SpanWord(
+                                        word: row.word,
+                                        score: row.freq,
+                                        syllables:
+                                            seg.count,
+                                        coverage:
+                                            variant.count,
+                                        lowEvidence:
+                                            row.freqIsNeutral))
                             }
                         }
+                        edges = Array(
+                            best.values.sorted {
+                                $0.score > $1.score
+                            }.prefix(24))
+                    } else {
+                        edges = spanWords(
+                            variant, forBeam: true,
+                            allowInitials: false,
+                            knownSeg: variantSeg)
+                    }
+                    for edge in edges.prefix(12)
+                    where edge.syllables >= 2
+                        && edge.coverage
+                            >= variant.count {
+                        let capped = edge.score
+                            <= Self.beamEdgeCap
+                            ? edge.score
+                            : Self.beamEdgeCap
+                                + (edge.score - Self
+                                    .beamEdgeCap)
+                                / Self.beamEdgeSoftDiv
+                        appendCorr(
+                            end, edge.word,
+                            capped + 1800
+                                * (edge.syllables - 1),
+                            edge.syllables)
                     }
                 }
                 cacheBypass = false

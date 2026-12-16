@@ -699,6 +699,56 @@ class QuanpinEngine:
             ).fetchall()
         return self.query_cache[key]
 
+    def prefetch_by_pinyin(self, needs):
+        """Batch-fetch exact rows for [(pinyin, limit)]
+        needs in chunked IN queries, returned as a
+        local {pinyin: rows} dict (corrected-edge
+        variants: ~100 one-off exact lookups per cold
+        key, half of them empty -- the qp-beam spike
+        cohort on segmentable buffers with no exact
+        whole word). Local, not query-cache writes:
+        variant strings are one-off and caching them
+        flushed the typing working set (Swift
+        cacheBypass discipline). Cache reads still
+        hit. Same rows per key as by_pinyin (window
+        row_number caps each pinyin at its limit
+        inside SQL, so a crowded key cannot starve
+        the others); chunking bounds binds and
+        materialised rows (64 keys x 60 rows)."""
+        want = {}
+        for pinyin, limit in needs:
+            if want.get(pinyin, 0) < limit:
+                want[pinyin] = limit
+        out = {}
+        missing = []
+        for pinyin, limit in want.items():
+            cached = self.query_cache.get(
+                ("p", pinyin, limit))
+            if cached is not None:
+                out[pinyin] = cached
+            else:
+                missing.append((pinyin, limit))
+        for start in range(0, len(missing), 64):
+            chunk = missing[start:start + 64]
+            cap = max(limit for _p, limit in chunk)
+            marks = ",".join("?" * len(chunk))
+            rows = self.db.execute(
+                "SELECT pinyin, word, score FROM ("
+                "SELECT pinyin, word, score, "
+                "ROW_NUMBER() OVER (PARTITION BY pinyin "
+                "ORDER BY score DESC) rn FROM entries "
+                f"WHERE pinyin IN ({marks})) "
+                "WHERE rn <= ? ORDER BY score DESC",
+                [p for p, _l in chunk] + [cap],
+            ).fetchall()
+            grouped = {}
+            for row in rows:
+                grouped.setdefault(row[0], []).append(row)
+            for pinyin, limit in chunk:
+                out[pinyin] = \
+                    grouped.get(pinyin, [])[:limit]
+        return out
+
     def by_initials(self, initials, limit, syllables=None,
                     word_len=None):
         # Two pages: daily band first, addon band
@@ -768,15 +818,26 @@ class QuanpinEngine:
         return self.query_cache[key]
 
     def by_pinyin_prefix(self, prefix, limit, want=None):
-        # One-letter single-syllable prefix == initials
-        # key; range form scans 15-36k rows into a
-        # temp B-tree sort (Swift mirror, qp-beam
-        # spike cohort).
-        if want == 1 and len(prefix) == 1:
-            return self.by_initials(prefix, limit,
-                                    word_len=1)
+        # The initials key is known for every prefix
+        # token (first letter of each syllable, the
+        # dangling tail included: "na ge sh" -> "ngs",
+        # "sh" -> "s"). Constraining on it lets the
+        # (initials, score) index drive the scan in
+        # score order with early LIMIT exit; the bare
+        # pinyin range form scans the whole range
+        # into a temp B-tree sort per cold key
+        # (qp-beam spike cohort: partial-final "sh"/
+        # "zh" tails, 1.0.15 log beam p95 31ms).
+        # Result set is identical: initials is one
+        # letter per syllable by construction
+        # (verified 0 mismatches), so every row in
+        # the pinyin range carries this initials key,
+        # and the syllable-count filter is redundant
+        # when want == token count.
+        tokens = prefix.split()
+        initials = "".join(tok[0] for tok in tokens)
         filt = ""
-        if want is not None:
+        if want is not None and want != len(tokens):
             filt = (" AND length(pinyin)"
                     " - length(replace(pinyin, ' ', ''))"
                     f" = {want - 1}")
@@ -784,17 +845,20 @@ class QuanpinEngine:
         if key not in self.query_cache:
             daily = self.db.execute(
                 "SELECT pinyin, word, score FROM entries "
-                "WHERE pinyin >= ? AND pinyin < ? "
+                "WHERE initials = ? "
+                "AND pinyin >= ? AND pinyin < ? "
                 "AND score <= 7000" + filt +
                 " ORDER BY score DESC LIMIT ?",
-                (prefix, prefix + "\ufffd", limit),
+                (initials, prefix, prefix + "\ufffd",
+                 limit),
             ).fetchall()
             addon = self.db.execute(
                 "SELECT pinyin, word, score FROM entries "
-                "WHERE pinyin >= ? AND pinyin < ? "
+                "WHERE initials = ? "
+                "AND pinyin >= ? AND pinyin < ? "
                 "AND score > 7000" + filt +
                 " ORDER BY score DESC LIMIT 20",
-                (prefix, prefix + "\ufffd"),
+                (initials, prefix, prefix + "\ufffd"),
             ).fetchall()
             self.query_cache[key] = daily + addon
         return self.query_cache[key]
@@ -1409,6 +1473,12 @@ class QuanpinEngine:
                 # within one edit of a legal syllable,
                 # touching the illegal region (segmentable
                 # probe buffers have no region: any span).
+                # Enumerate both corrected lanes first,
+                # batch-prefetch their exact rows, then
+                # consume: per-variant by_pinyin was
+                # ~100 SQL executions per cold key
+                # (half empty), the qp-beam spike.
+                syl_jobs = []
                 corr_ends = ([boundaries[pos_idx + 1]]
                              if boundaries else
                              range(pos + 1,
@@ -1422,46 +1492,9 @@ class QuanpinEngine:
                     if span in SYLLABLES \
                             and boundaries is None:
                         continue
-                    bucket = states.setdefault(end, [])
                     for syl in self.syllable_variants(span):
-                        rows = self.by_pinyin(syl, 60)
-                        chars = {}
-                        for _p, word, score in rows:
-                            if len(word) == 1:
-                                freq = self.freq(score, word)
-                                if freq > chars.get(word, -1):
-                                    chars[word] = freq
-                        top = sorted(
-                            chars.items(),
-                            key=lambda kv: -kv[1]
-                        )[:CORR_CHAR_KEEP]
-                        for total, text, words, syln, last, \
-                                taken, _lw, corr, evid in current:
-                            if corr:
-                                continue
-                            for word, freq in top:
-                                eff = int(
-                                    4000 + (min(freq, 7500)
-                                            - 4000) / 4)
-                                eff += BEAM_SINGLE_PENALTY
-                                eff -= CORR_EDGE_PENALTY
-                                key = (last, word, True)
-                                if key not in self.pair_memo:
-                                    if len(self.pair_memo) > 8192:
-                                        self.pair_memo.clear()
-                                    self.pair_memo[key] = \
-                                        self.gram.pair_bonus(
-                                            last, word,
-                                            corr=True)
-                                bonus = min(
-                                    self.pair_memo[key],
-                                    max(0, 2000 - taken))
-                                bucket.append((
-                                    total + eff + bonus,
-                                    text + word, words + 1,
-                                    syln + 1, word,
-                                    taken + bonus, 1, 1,
-                                    evid + (end - pos)))
+                        syl_jobs.append((end, syl))
+                word_jobs = []
                 # Corrected word edges: a multi-syllable
                 # word whose pinyin is one edit from the
                 # typed span (word-edge collocation must
@@ -1494,7 +1527,6 @@ class QuanpinEngine:
                         if boundaries is None and \
                                 self.is_segmentable(span):
                             continue
-                        bucket = states.setdefault(end, [])
                         seen_var = set()
                         span_syl = (
                             boundaries.index(end) - pos_idx
@@ -1536,57 +1568,139 @@ class QuanpinEngine:
                                         for s in variant_seg):
                                     continue
                             seen_var.add(variant)
-                            for word, score, wsyl, cov, \
-                                    _low in self.span_words(
-                                        variant,
-                                        for_beam=True,
-                                        allow_initials=False,
-                                        known_seg=variant_seg
-                                    )[:BEAM_EDGE_KEEP]:
-                                if wsyl < 2 or cov < \
-                                        len(variant):
-                                    continue
-                                capped = min(
-                                    score, BEAM_EDGE_CAP)
-                                if BEAM_EDGE_SOFT and \
-                                        score > BEAM_EDGE_CAP:
-                                    capped += (
-                                        score
-                                        - BEAM_EDGE_CAP) \
-                                        // BEAM_EDGE_SOFT
-                                eff = capped + 1800 * (
-                                    wsyl - 1) \
-                                    - CORR_EDGE_PENALTY
-                                for total, text, words, \
-                                        syln, last, taken, \
-                                        _lw, corr, evid in \
-                                        current:
-                                    if corr:
-                                        continue
-                                    key = (last, word, True)
-                                    if key not in \
-                                            self.pair_memo:
-                                        if len(
-                                                self.pair_memo
-                                        ) > 8192:
-                                            self.pair_memo \
-                                                .clear()
-                                        self.pair_memo[key] = \
-                                            self.gram \
-                                            .pair_bonus(
-                                                last, word,
-                                                corr=True)
-                                    bonus = min(
-                                        self.pair_memo[key],
-                                        max(0, 2000 - taken))
-                                    bucket.append((
-                                        total + eff + bonus,
-                                        text + word,
-                                        words + 1,
-                                        syln + wsyl, word,
-                                        taken + bonus, wsyl,
-                                        1,
-                                        evid + (end - pos)))
+                            segs = ([] if self.fuzzy else
+                                    ([variant_seg]
+                                     if variant_seg else
+                                     self.segmentations(
+                                         variant,
+                                         max_syllables=3,
+                                         cap=8)))
+                            word_jobs.append(
+                                (end, variant,
+                                 variant_seg, segs))
+                needs = [(syl, 60) for _e, syl in syl_jobs]
+                for _e, _v, _s, segs in word_jobs:
+                    needs += [(" ".join(seg), 12)
+                              for seg in segs]
+                exact = self.prefetch_by_pinyin(needs)
+                for end, syl in syl_jobs:
+                    bucket = states.setdefault(end, [])
+                    rows = exact.get(syl, [])
+                    chars = {}
+                    for _p, word, score in rows:
+                        if len(word) == 1:
+                            freq = self.freq(score, word)
+                            if freq > chars.get(word, -1):
+                                chars[word] = freq
+                    top = sorted(
+                        chars.items(),
+                        key=lambda kv: -kv[1]
+                    )[:CORR_CHAR_KEEP]
+                    for total, text, words, syln, last, \
+                            taken, _lw, corr, evid in current:
+                        if corr:
+                            continue
+                        for word, freq in top:
+                            eff = int(
+                                4000 + (min(freq, 7500)
+                                        - 4000) / 4)
+                            eff += BEAM_SINGLE_PENALTY
+                            eff -= CORR_EDGE_PENALTY
+                            key = (last, word, True)
+                            if key not in self.pair_memo:
+                                if len(self.pair_memo) > 8192:
+                                    self.pair_memo.clear()
+                                self.pair_memo[key] = \
+                                    self.gram.pair_bonus(
+                                        last, word,
+                                        corr=True)
+                            bonus = min(
+                                self.pair_memo[key],
+                                max(0, 2000 - taken))
+                            bucket.append((
+                                total + eff + bonus,
+                                text + word, words + 1,
+                                syln + 1, word,
+                                taken + bonus, 1, 1,
+                                evid + (end - pos)))
+                for end, variant, variant_seg, segs in word_jobs:
+                    bucket = states.setdefault(end, [])
+                    # Exact lane only (allow_initials
+                    # false), served from the batch
+                    # prefetch; fuzzy variants keep the
+                    # span_words path.
+                    if self.fuzzy:
+                        edges = self.span_words(
+                            variant, for_beam=True,
+                            allow_initials=False,
+                            known_seg=variant_seg)
+                    else:
+                        best = {}
+                        for seg in segs:
+                            for _p, word, score in \
+                                    exact.get(
+                                        " ".join(seg),
+                                        [])[:12]:
+                                daily = self.freq(
+                                    score, word)
+                                if word not in best or \
+                                        best[word][0] < daily:
+                                    best[word] = (
+                                        daily, len(seg),
+                                        len(variant),
+                                        self.freq_is_neutral(
+                                            score, word))
+                        edges = [(w, s, ns, cov, low)
+                                 for w, (s, ns, cov, low)
+                                 in best.items()]
+                        edges.sort(key=lambda r: -r[1])
+                        edges = edges[:24]
+                    for word, score, wsyl, cov, \
+                            _low in edges[:BEAM_EDGE_KEEP]:
+                        if wsyl < 2 or cov < \
+                                len(variant):
+                            continue
+                        capped = min(
+                            score, BEAM_EDGE_CAP)
+                        if BEAM_EDGE_SOFT and \
+                                score > BEAM_EDGE_CAP:
+                            capped += (
+                                score
+                                - BEAM_EDGE_CAP) \
+                                // BEAM_EDGE_SOFT
+                        eff = capped + 1800 * (
+                            wsyl - 1) \
+                            - CORR_EDGE_PENALTY
+                        for total, text, words, \
+                                syln, last, taken, \
+                                _lw, corr, evid in \
+                                current:
+                            if corr:
+                                continue
+                            key = (last, word, True)
+                            if key not in \
+                                    self.pair_memo:
+                                if len(
+                                        self.pair_memo
+                                ) > 8192:
+                                    self.pair_memo \
+                                        .clear()
+                                self.pair_memo[key] = \
+                                    self.gram \
+                                    .pair_bonus(
+                                        last, word,
+                                        corr=True)
+                            bonus = min(
+                                self.pair_memo[key],
+                                max(0, 2000 - taken))
+                            bucket.append((
+                                total + eff + bonus,
+                                text + word,
+                                words + 1,
+                                syln + wsyl, word,
+                                taken + bonus, wsyl,
+                                1,
+                                evid + (end - pos)))
             main_ends = (
                 [(e, known_seg[pos_idx:
                                 pos_idx + k + 1])
