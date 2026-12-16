@@ -875,6 +875,7 @@ private struct HomeView: View {
                         Text("白猫").tag("white")
                         Text("三花").tag("calico")
                         Text("灰猫").tag("gray")
+                        Text("随机").tag("random")
                     }
                     .onChange(of: catPawStyle) { value in
                         Settings.catPawStyle = value

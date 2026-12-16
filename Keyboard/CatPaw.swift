@@ -26,6 +26,10 @@ enum CatPawStyle: String, CaseIterable {
     case white
     case calico
     case gray
+    /// Selection policy, not artwork: resolved to a
+    /// concrete style in start() on every keyboard
+    /// appear (user 2026-12-16).
+    case random
 
     var title: String {
         switch self {
@@ -34,11 +38,17 @@ enum CatPawStyle: String, CaseIterable {
         case .white: return "白猫"
         case .calico: return "三花"
         case .gray: return "灰猫"
+        case .random: return "随机"
         }
     }
 
     static var saved: CatPawStyle {
         CatPawStyle(rawValue: Settings.catPawStyle) ?? .orange
+    }
+
+    /// Concrete styles random resolves among.
+    static var concrete: [CatPawStyle] {
+        allCases.filter { $0 != .random }
     }
 }
 
@@ -78,6 +88,7 @@ enum CatPawStyle: String, CaseIterable {
 /// pat proceeds in the same beat.
 final class CatPawView: UIView {
     private(set) var style: CatPawStyle = .orange
+    private var hasStarted = false
     private var isRunning = false
     private var builtWidth: CGFloat = 0
     private var builtHeight: CGFloat = 0
@@ -338,8 +349,25 @@ final class CatPawView: UIView {
     }
 
     func start(style newStyle: CatPawStyle) {
-        let styleChanged = newStyle != style
-        style = newStyle
+        // Random resolves here, in the one existing
+        // start path applyCatSetting calls on every
+        // viewWillAppear: a different cat each appear
+        // (never the same twice running, in-memory
+        // only -- stop() keeps `style`, nothing new
+        // persists). Mode switches never re-roll:
+        // they do not re-run applyCatSetting.
+        let resolved: CatPawStyle
+        if newStyle == .random {
+            let pool = hasStarted
+                ? CatPawStyle.concrete.filter { $0 != style }
+                : CatPawStyle.concrete
+            resolved = pool.randomElement() ?? .orange
+        } else {
+            resolved = newStyle
+        }
+        let styleChanged = resolved != style
+        style = resolved
+        hasStarted = true
         isRunning = true
         isHidden = false
         if frontImages == nil || styleChanged {
@@ -1013,7 +1041,19 @@ final class CatPawView: UIView {
         }
     }
 
+    /// contentsOfFile, not UIImage(named:): the named
+    /// cache would keep every style ever shown decoded
+    /// (~0.65MB per cat front+back), so random-per-
+    /// appear would end with all five resident. This
+    /// way only the current cat's images live, held by
+    /// frontImages/backImages and released in stop()
+    /// on hide/teardown, relief via the existing
+    /// trimMemory boundary.
     private static func loadImage(_ name: String) -> UIImage? {
-        UIImage(named: name)
+        guard let path = Bundle.main.path(
+            forResource: name, ofType: "png") else {
+            return nil
+        }
+        return UIImage(contentsOfFile: path)
     }
 }
