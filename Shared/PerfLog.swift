@@ -28,9 +28,18 @@ enum PerfLog {
     static var computeSP: [[Double]] = [[], [], [], []]
     static var computeQP: [[Double]] = [[], [], [], []]
     static var counters: [String: Int] = [:]
-    static func recordCounter(_ name: String) {
+    static func recordCounter(_ name: String, by: Int = 1) {
         lock.lock(); defer { lock.unlock() }
-        counters[name, default: 0] += 1
+        counters[name, default: 0] += by
+    }
+    /// Last cloud-dictionary lookup outcome (trigger /
+    /// returned / kept / merged / latency / failure), so a
+    /// copied log can convict which link of the cloud
+    /// chain broke instead of guessing from absence.
+    private static var _cloudLine: String = ""
+    static var cloudLine: String {
+        get { lock.lock(); defer { lock.unlock() }; return _cloudLine }
+        set { lock.lock(); _cloudLine = newValue; lock.unlock() }
     }
     static func record(_ list: inout [Double], _ t0: CFAbsoluteTime) {
         lock.lock(); defer { lock.unlock() }
@@ -629,6 +638,8 @@ enum PerfLog {
                 aneLine.isEmpty ? "ane: n/a" : aneLine,
                 diagnoseLine.isEmpty
                     ? "diagnose: n/a" : diagnoseLine,
+                cloudLine.isEmpty
+                    ? "cloudDict: n/a" : cloudLine,
                 phraseLine.isEmpty ? "phrase: n/a" : phraseLine,
                 gramLine.isEmpty ? "gram: n/a" : gramLine,
                 String(format: "rerankErr: n=%d last=%@",

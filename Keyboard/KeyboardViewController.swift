@@ -5379,7 +5379,22 @@ private var rerankWork: DispatchWorkItem?
               snapshot.count >= (quanpin ? 3 : 4),
               snapshot.count <= 40,
               snapshot.allSatisfy({ $0.isLowercase && $0.isASCII })
-        else { return }
+        else {
+            // Diagnostic: a long-enough buffer that never
+            // reaches the request (disabled setting, no
+            // full access, retry suppression) must be
+            // visible in the log, not silent.
+            if snapshot.count >= (quanpin ? 3 : 4) {
+                PerfLog.recordCounter("cloudSkip")
+                PerfLog.cloudLine =
+                    "cloudDict: skip q=\(snapshot) "
+                    + "enabled=\(cloudDictCandidatesEnabled) "
+                    + "fullAccess=\(hasFullAccess) "
+                    + "retryWait="
+                    + "\(Date() < cloudDictRetryAfter)"
+            }
+            return
+        }
         if cloudDictBuffer == snapshot {
             mergeCloudDictCandidates()
             return
@@ -5407,18 +5422,48 @@ private var rerankWork: DispatchWorkItem?
             ]
             guard let url = components.url else { return }
             var request = URLRequest(url: url)
-            request.timeoutInterval = 0.8
+            // 2.5s, not 0.8s: the debounce already gates
+            // request rate, and a cold TLS handshake plus
+            // a slow radio leg routinely eats 0.8s whole
+            // (2026-12-16: yellow cloud never appeared in
+            // either mode; server-side lookup is ~1ms, the
+            // budget died in transit and every failure
+            // also armed the 5s retry suppression).
+            // Stale responses are dropped by generation,
+            // so a longer budget cannot merge late words
+            // into a newer buffer.
+            request.timeoutInterval = 2.5
             struct CloudWord: Decodable {
                 let word: String
                 let score: Int
                 let consumed: Int
             }
-            guard let (data, response) = try? await Self
-                    .cloudDictSession.data(for: request),
-                  (response as? HTTPURLResponse)?.statusCode == 200,
-                  let words = try? JSONDecoder().decode(
-                      [CloudWord].self, from: data)
-            else {
+            PerfLog.recordCounter("cloudReq")
+            let fetchT0 = CFAbsoluteTimeGetCurrent()
+            let words: [CloudWord]
+            do {
+                let (data, response) = try await Self
+                    .cloudDictSession.data(for: request)
+                let status = (response as? HTTPURLResponse)?
+                    .statusCode ?? -1
+                guard status == 200 else {
+                    throw URLError(.badServerResponse)
+                }
+                words = try JSONDecoder().decode(
+                    [CloudWord].self, from: data)
+            } catch {
+                // A cancelled task is a newer buffer, not a
+                // failure: it must not arm retry suppression
+                // or pollute the failure counters.
+                guard !Task.isCancelled else { return }
+                PerfLog.recordCounter("cloudFail")
+                PerfLog.cloudLine = String(
+                    format: "cloudDict: fail q=%@ mode=%@ "
+                        + "ms=%.0f err=%@",
+                    snapshot, quanpin ? "quanpin" : "shuangpin",
+                    (CFAbsoluteTimeGetCurrent() - fetchT0)
+                        * 1000,
+                    String(describing: error))
                 await MainActor.run {
                     if generation == self.cloudDictGeneration {
                         self.cloudDictRetryAfter =
@@ -5427,6 +5472,9 @@ private var rerankWork: DispatchWorkItem?
                 }
                 return
             }
+            PerfLog.recordCounter("cloudOK")
+            let fetchMs = (CFAbsoluteTimeGetCurrent()
+                - fetchT0) * 1000
             await MainActor.run {
                 guard generation == self.cloudDictGeneration,
                       self.buffer == snapshot,
@@ -5447,6 +5495,13 @@ private var rerankWork: DispatchWorkItem?
                         score: item.score,
                         source: .cloudDict)
                 }
+                PerfLog.cloudLine = String(
+                    format: "cloudDict: ok q=%@ mode=%@ "
+                        + "ms=%.0f returned=%d kept=%d",
+                    snapshot,
+                    quanpin ? "quanpin" : "shuangpin",
+                    fetchMs, words.count,
+                    self.cloudDictCandidates.count)
                 self.mergeCloudDictCandidates()
             }
         }
@@ -5477,14 +5532,27 @@ private var rerankWork: DispatchWorkItem?
         // (a few hundred after the boundary cost) are not on
         // one scale, and score insertion let cold cloud-dictionary words
         // jump ahead of local sentences. Cloud fills coverage
-        // gaps; it does not compete for the front.
-        var insertAt = min(8, candidates.count)
+        // gaps; it does not compete for the front. Index 3,
+        // not 8: the strip shows five or six candidates
+        // before scrolling, so index 8 buried every cloud
+        // word past the visible edge (2026-12-16 device:
+        // yellow cloud never seen in either mode). The
+        // local top three keep their places; at most three
+        // cloud words merge, so a junk-heavy response
+        // cannot flood the strip either.
+        var insertAt = min(3, candidates.count)
+        var merged = 0
         for cloud in cloudDictCandidates.sorted(
             by: { $0.score > $1.score }) {
-            guard seen.offer(cloud.text, true) else { continue }
+            guard merged < 3,
+                  seen.offer(cloud.text, true) else { continue }
             candidates.insert(cloud, at: insertAt)
             insertAt += 1
+            merged += 1
             changed = true
+        }
+        if merged > 0 {
+            PerfLog.recordCounter("cloudMerged", by: merged)
         }
         guard changed else { return }
         // refresh:false callers rebuild or schedule themselves
