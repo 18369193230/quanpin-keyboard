@@ -1056,12 +1056,21 @@ class QuanpinEngine:
                     break
         return out
 
-    def span_words(self, span, for_beam=False, allow_initials=True):
+    def span_words(self, span, for_beam=False, allow_initials=True,
+                   known_seg=None):
         """Dictionary words matching exactly this typed span,
         as (word, adjusted_score, syllable_count). Lanes:
         exact syllables, jianpin initials, mixed tokens,
-        single bare initial (beam only, heavily penalised)."""
-        cache_key = (span, allow_initials, tuple(sorted(self.fuzzy)))
+        single bare initial (beam only, heavily penalised).
+        known_seg: caller-known syllable boundaries for
+        this span (decoded shuangpin / nine-grid): the
+        segmentation is evidence, not a search problem,
+        so only that parse runs -- no alternate splits,
+        no initials/mixed guesses over full syllables
+        (a dangling initial tail keeps its mixed lane)."""
+        cache_key = (span, allow_initials,
+                     tuple(sorted(self.fuzzy)),
+                     tuple(known_seg) if known_seg else None)
         if for_beam and cache_key in self.edge_cache:
             return self.edge_cache[cache_key]
         best = {}
@@ -1093,9 +1102,13 @@ class QuanpinEngine:
 
         limit = 12 if for_beam else 60
         fuzzy_queries = 0
-        span_segs = self.segmentations(
-            span, max_syllables=3 if for_beam else 8,
-            cap=8 if for_beam else 32)
+        if known_seg is not None:
+            span_segs = ([known_seg] if all(
+                s in SYLLABLES for s in known_seg) else [])
+        else:
+            span_segs = self.segmentations(
+                span, max_syllables=3 if for_beam else 8,
+                cap=8 if for_beam else 32)
         if not allow_initials and not span_segs:
             if for_beam:
                 self.edge_cache[cache_key] = []
@@ -1116,7 +1129,8 @@ class QuanpinEngine:
                           len(span),
                           self.freq_is_neutral(score, word))
         init_max = BEAM_INIT_MAXLEN if for_beam else 10
-        if allow_initials and 2 <= len(span) <= init_max:
+        if allow_initials and known_seg is None \
+                and 2 <= len(span) <= init_max:
             ambig = 0
             if INIT_AMBIG_W and not for_beam:
                 import math
@@ -1137,8 +1151,12 @@ class QuanpinEngine:
                       + (BEAM_INITIALS_EXTRA if for_beam else 0), len(span))
         if allow_initials and len(span) <= (16 if for_beam else 20):
             seen = set()
-            for tokens in self.tokenizations(
-                    span, max_tokens=4 if for_beam else 6):
+            token_parses = (
+                [[(s, s in SYLLABLES) for s in known_seg]]
+                if known_seg is not None else
+                self.tokenizations(
+                    span, max_tokens=4 if for_beam else 6))
+            for tokens in token_parses:
                 if len(tokens) < 2:
                     continue
                 full = sum(1 for _, f in tokens if f)
@@ -1311,7 +1329,8 @@ class QuanpinEngine:
 
     # ---- beam sentence composition ----
 
-    def beam(self, buf, previous="", corrected=False):
+    def beam(self, buf, previous="", corrected=False,
+             boundaries=None):
         """DP over buffer positions; edges are span_words.
         Returns (full_candidates, prefix_candidates), each
         (text, score, consumed). Score is per-syllable
@@ -1323,7 +1342,20 @@ class QuanpinEngine:
         # manufacture garbage splits (wo -> w + o). Jianpin
         # edges are for buffers that do not split (nssmn,
         # nizs), where they are the only way through.
-        allow_initials = not self.segmentations(buf)
+        allow_initials = (boundaries is None
+                          and not self.segmentations(buf))
+        # Known syllable boundaries: DP states live only
+        # at boundary offsets and edges span whole
+        # syllables. Without this a decoded shuangpin
+        # buffer (2.5x the code length in letters) paid
+        # full letter-position enumeration -- every
+        # sub-syllable span probed span_words -- for
+        # splits the decoder already ruled out
+        # (1.0.13 device compute-sp p95 52ms).
+        known_seg = None
+        if boundaries is not None:
+            known_seg = [buf[a:b] for a, b in
+                         zip(boundaries, boundaries[1:])]
         # Per-keystroke new-probe budget (13PM): cached
         # fragments are free, cold mmap probes are not.
         # Past the budget pair bonuses degrade to 0.
@@ -1357,23 +1389,31 @@ class QuanpinEngine:
                         buf[pos:pos + ln] in SYLLABLES:
                     suff_reach[pos] = True
                     break
-        for pos in range(n):
+        positions = (boundaries[:-1] if boundaries
+                     else range(n))
+        for pos in positions:
             current = states.get(pos)
             if not current:
                 continue
+            pos_idx = (boundaries.index(pos)
+                       if boundaries else None)
             if corrected and any(not s[7] for s in current):
                 # Corrected syllable edges: typed span
                 # within one edit of a legal syllable,
                 # touching the illegal region (segmentable
                 # probe buffers have no region: any span).
-                for end in range(pos + 1,
-                                 min(n, pos + 7) + 1):
+                corr_ends = ([boundaries[pos_idx + 1]]
+                             if boundaries else
+                             range(pos + 1,
+                                   min(n, pos + 7) + 1))
+                for end in corr_ends:
                     if corr_region and not any(
                             i in corr_region
                             for i in range(pos, end)):
                         continue
                     span = buf[pos:end]
-                    if span in SYLLABLES:
+                    if span in SYLLABLES \
+                            and boundaries is None:
                         continue
                     bucket = states.setdefault(end, [])
                     for syl in self.syllable_variants(span):
@@ -1427,8 +1467,14 @@ class QuanpinEngine:
                         pref_reach[pos]
                         or pos in corr_region
                         or pos - 1 in corr_region):
-                    for end in range(pos + 4,
-                                     min(n, pos + 14) + 1):
+                    word_ends = (
+                        [e for e in boundaries[pos_idx + 2:
+                                               pos_idx + 4]
+                         if e - pos <= 14]
+                        if boundaries else
+                        range(pos + 4,
+                              min(n, pos + 14) + 1))
+                    for end in word_ends:
                         if not (suff_reach[end]
                                 or end in corr_region
                                 or end - 1 in corr_region):
@@ -1438,22 +1484,43 @@ class QuanpinEngine:
                                 for i in range(pos, end)):
                             continue
                         span = buf[pos:end]
-                        if self.is_segmentable(span):
+                        if boundaries is None and \
+                                self.is_segmentable(span):
                             continue
                         bucket = states.setdefault(end, [])
                         seen_var = set()
+                        span_syl = (
+                            boundaries.index(end) - pos_idx
+                            if boundaries else None)
                         for variant in self.typo_variants(
                                 span):
                             if variant in seen_var or not \
                                     self.is_segmentable(
                                         variant):
                                 continue
+                            variant_seg = None
+                            if boundaries is not None:
+                                # One wrong code key keeps
+                                # the syllable count; other
+                                # parses are letter-space
+                                # guesses the decoder ruled
+                                # out, and probing each was
+                                # the per-key query flood.
+                                variant_seg = next(
+                                    (s for s in
+                                     self.segmentations(
+                                         variant)
+                                     if len(s) == span_syl),
+                                    None)
+                                if variant_seg is None:
+                                    continue
                             seen_var.add(variant)
                             for word, score, wsyl, cov, \
                                     _low in self.span_words(
                                         variant,
                                         for_beam=True,
-                                        allow_initials=False
+                                        allow_initials=False,
+                                        known_seg=variant_seg
                                     )[:BEAM_EDGE_KEEP]:
                                 if wsyl < 2 or cov < \
                                         len(variant):
@@ -1499,12 +1566,25 @@ class QuanpinEngine:
                                         taken + bonus, wsyl,
                                         1,
                                         evid + (end - pos)))
-            for end in range(pos + 1, min(n, pos + 14) + 1):
+            main_ends = (
+                [(e, known_seg[pos_idx:
+                                pos_idx + k + 1])
+                 for k, e in enumerate(
+                     boundaries[pos_idx + 1:
+                                pos_idx + 5])
+                 if e - pos <= 14]
+                if boundaries else
+                [(e, None) for e in range(
+                    pos + 1, min(n, pos + 14) + 1)])
+            for end, seg in main_ends:
                 span = buf[pos:end]
                 # A span that is neither segmentable nor
                 # plausible jianpin/mixed cannot be a word.
-                edges = self.span_words(span, for_beam=True,
-                                        allow_initials=allow_initials)
+                edges = self.span_words(
+                    span, for_beam=True,
+                    allow_initials=allow_initials
+                    or seg is not None,
+                    known_seg=seg)
                 if not edges:
                     continue
                 bucket = states.setdefault(end, [])
@@ -1605,7 +1685,8 @@ class QuanpinEngine:
                 else:
                     full.append(row)
         prefix = []
-        for pos in range(2, n):
+        for pos in (boundaries[1:-1] if boundaries
+                    else range(2, n)):
             for state in states.get(pos, [])[:3]:
                 if state[1] and not state[7]:
                     prefix.append((state[1],
@@ -1623,6 +1704,8 @@ class QuanpinEngine:
             if tail_len >= n:
                 continue
             pos = n - tail_len
+            if boundaries and pos != boundaries[-2]:
+                continue
             tail = buf[pos:]
             if tail not in SYLLABLE_PREFIXES \
                     or not self.is_segmentable(buf[:pos]) \
@@ -1824,11 +1907,21 @@ class QuanpinEngine:
             return 0
         return int(MISINPUT_PEN * ratio)
 
-    def candidates(self, buf, full_set=False, previous=""):
+    def candidates(self, buf, full_set=False, previous="",
+                   boundaries=None):
         buf = buf.lower().replace("'", "")
         if not buf:
             return []
         n = len(buf)
+        # Known syllable boundaries (decoded shuangpin):
+        # segmentation/coverage/jianpin verdicts are
+        # known, lanes that guess them are skipped.
+        known_seg = None
+        if boundaries is not None:
+            known_seg = [buf[a:b] for a, b in
+                         zip(boundaries, boundaries[1:])]
+            if "".join(known_seg) != buf:
+                boundaries = known_seg = None
         best = {}
         corr_rows = []
         mis_pen = 0
@@ -1856,7 +1949,8 @@ class QuanpinEngine:
             full_exact_cov = False
             best_exact_evidence = None
             for rank, (word, score, _s, _c, _low) in enumerate(
-                    self.span_words(buf)):
+                    self.span_words(buf,
+                                    known_seg=known_seg)):
                 if _c >= n:
                     full_exact_cov = True
                 if _c >= n or (_c == 0 and _s == n):
@@ -1877,10 +1971,19 @@ class QuanpinEngine:
             # exactly is jianpin, not an unfinished syllable
             # -- tail completions (sh -> shi 是) must not
             # bury exact initials words (sh -> 生活).
-            segs = self.segmentations(buf)
-            coverage = self.syllable_coverage(buf)
-            jianpin = not segs and bool(
-                self.by_initials(buf, 20, syllables=n))
+            if known_seg is not None:
+                segs = ([known_seg] if all(
+                    s in SYLLABLES for s in known_seg)
+                    else [])
+                coverage = sum(
+                    len(s) for s in known_seg
+                    if s in SYLLABLES)
+                jianpin = False
+            else:
+                segs = self.segmentations(buf)
+                coverage = self.syllable_coverage(buf)
+                jianpin = not segs and bool(
+                    self.by_initials(buf, 20, syllables=n))
             # Tail completions guess a longer final
             # syllable than typed (pin -> ping). When an
             # exact word already covers the buffer as
@@ -1898,7 +2001,10 @@ class QuanpinEngine:
                         if syl == len(key):
                             offer(word, score + UNIT_PARSE_OFF, n,
                               low_evidence=_low)
-            tail_rows = self.tail_words(buf)
+            tail_rows = (self.tail_words(buf)
+                         if known_seg is None
+                         or known_seg[-1] not in SYLLABLES
+                         else [])
             tail_max = max((sc for _w, sc, _l in tail_rows),
                            default=None)
             for word, score, _low in tail_rows:
@@ -1907,7 +2013,9 @@ class QuanpinEngine:
                       - (TAIL_EXACT_EXTRA if exact_exists
                          else 0), n, "fuzzy",
                       low_evidence=_low)
-            if 4 <= n <= 36 or (jianpin
+            if (boundaries is not None
+                    and 2 <= len(known_seg) <= 20) \
+                    or 4 <= n <= 36 or (jianpin
                                 and BEAM_MIN_JIANPIN <= n <= 36) \
                     or (BEAM_MIN_LOWCOV <= n <= 36
                         and not segs and coverage * 2 <= n):
@@ -1923,9 +2031,12 @@ class QuanpinEngine:
                               .typing_in_progress(
                                   buf, full_exact_cov)))
                     or (segs and not full_exact_cov
-                        and n <= TYPO_SEG_MAXN))
+                        and (len(known_seg) <= 6
+                             if known_seg is not None
+                             else n <= TYPO_SEG_MAXN)))
                 full, prefix, corr_rows = self.beam(
-                    buf, previous, corrected=corr_intent)
+                    buf, previous, corrected=corr_intent,
+                    boundaries=boundaries)
                 # Unified length-scaled intercept for
                 # jianpin / low-coverage initials intent
                 # at any length (fitted on eval_audit
@@ -1979,8 +2090,15 @@ class QuanpinEngine:
             # always be reachable (nihaoma -> ni hao first,
             # nssmn -> ni shuo shen me).
             hits = 0
-            for length in range(n - 1, max(1, n - 7), -1):
-                words = self.span_words(buf[:length])
+            prefix_lengths = (
+                [(b, known_seg[:i + 1]) for i, b in
+                 enumerate(boundaries[1:-1])][::-1][:3]
+                if boundaries else
+                [(length, None) for length in
+                 range(n - 1, max(1, n - 7), -1)])
+            for length, seg in prefix_lengths:
+                words = self.span_words(
+                    buf[:length], known_seg=seg)
                 if not words:
                     continue
                 hits += 1
@@ -2102,7 +2220,10 @@ class QuanpinEngine:
                 offer(text, score + TYPO_BEAM_INT
                       - uncov_pen - mis_pen,
                       n, "corrected")
-        if (TYPO_SEG_PROBE and 5 <= n <= TYPO_SEG_MAXN
+        if (TYPO_SEG_PROBE
+                and (2 <= len(known_seg) <= 6
+                     if known_seg is not None
+                     else 5 <= n <= TYPO_SEG_MAXN)
                 and self.is_segmentable(buf)
                 and not full_exact_cov):
             # Segmentable buffer, no exact word: a vowel
@@ -2114,13 +2235,32 @@ class QuanpinEngine:
             # for the best variants (quanping -> quan
             # ping composition). Penalty swept against
             # sentence guards (haowande must stay).
-            variants = self.typo_variants(buf)
+            # Known boundaries: corrected beam edges
+            # already carry whole-word correction at
+            # syllable spans; the letter-variant probe
+            # would re-probe ~5 variants per letter for
+            # the same rows. Keep only the cheap
+            # final-equivalence probe below.
+            variants = ([] if boundaries is not None
+                        else self.typo_variants(buf))
             scored = []
             for variant in dict.fromkeys(variants):
+                if boundaries is not None and (
+                        len(variant) != n or any(
+                            variant[a:b] not in SYLLABLES
+                            for a, b in zip(
+                                boundaries,
+                                boundaries[1:]))):
+                    continue
                 if not self.is_segmentable(variant):
                     continue
                 rows = []
-                for seg in self.segmentations(variant):
+                variant_segs = (
+                    [[variant[a:b] for a, b in zip(
+                        boundaries, boundaries[1:])]]
+                    if boundaries else
+                    self.segmentations(variant))
+                for seg in variant_segs:
                     for _p, word, score in self.by_pinyin(
                             " ".join(seg), TYPO_SEG_ROW_LIMIT):
                         rows.append((word, self.freq(score, word)
@@ -2144,7 +2284,9 @@ class QuanpinEngine:
                           ("eng", "en"), ("en", "eng"),
                           ("ing", "in"), ("in", "ing")]
                 seen_var = {v for _b, v, _r, _p in scored}
-                for seg in self.segmentations(buf):
+                for seg in ([known_seg]
+                            if known_seg is not None
+                            else self.segmentations(buf)):
                     for idx, syl in enumerate(seg):
                         for src, dst in finals:
                             if not syl.endswith(src) \

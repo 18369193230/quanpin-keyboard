@@ -262,11 +262,18 @@ final class KeyboardViewController: UIInputViewController {
     ) -> [Candidate] {
         let (pinyin, boundaries) =
             PinyinDisplay.decode(buffer)
+        // Known syllable boundaries are evidence for
+        // the one engine: DP states/edges only at
+        // syllable edges, no letter-position
+        // enumeration over the decoded string.
+        let offsets = boundaries.map(\.0)
         let ranked = fullSet
             ? QuanpinEngine.shared.fullCandidates(
-                for: pinyin, previousWord: previousWord)
+                for: pinyin, previousWord: previousWord,
+                boundaries: offsets)
             : QuanpinEngine.shared.candidates(
-                for: pinyin, previousWord: previousWord)
+                for: pinyin, previousWord: previousWord,
+                boundaries: offsets)
         var seen = Set<String>()
         var result: [Candidate] = []
         for candidate in ranked
@@ -356,10 +363,13 @@ final class KeyboardViewController: UIInputViewController {
         while split <= 6, chars.count - split >= 3 {
             if let english = EnglishWordList.shared
                 .lookup(String(chars[split...])) {
-                let (pinyin, _) = PinyinDisplay.decode(
-                    String(chars[..<split]))
+                let (pinyin, bounds) =
+                    PinyinDisplay.decode(
+                        String(chars[..<split]))
                 let best = QuanpinEngine.shared
-                    .candidates(for: pinyin)
+                    .candidates(
+                        for: pinyin,
+                        boundaries: bounds.map(\.0))
                     .first {
                         $0.consumed == pinyin.count
                             && $0.source == .exact
@@ -5730,13 +5740,25 @@ private var rerankWork: DispatchWorkItem?
     /// is itself evidence. Quality first -- only then
     /// does position get aggressive.
     private static func cloudWordPassesGate(
-        _ cloud: Candidate, localExactConsumed: Set<Int>
+        _ cloud: Candidate, localExactConsumed: Set<Int>,
+        localFullConsumed: Set<Int>
     ) -> Bool {
         if cloud.score >= 4500 { return true }
-        if !localExactConsumed.contains(cloud.consumed) {
+        // Floor word (no frequency evidence): only a
+        // real coverage gap earns it a slot. The gap
+        // test must not key on exact source alone --
+        // merged-engine lists carry the full reading
+        // as beam/phrase too, and a floor word slipped
+        // past the exact-only test into the rerank
+        // head next to a strong local word
+        // (1.0.13 device: floor cloud word at b13
+        // beside the exact top choice).
+        if !localExactConsumed.contains(cloud.consumed),
+           !localFullConsumed.contains(cloud.consumed) {
             return true
         }
         return cloud.text.count >= 3 && cloud.score >= 3800
+            && !localFullConsumed.contains(cloud.consumed)
     }
 
     /// Merge stored cloud words into a candidate list:
@@ -5761,17 +5783,23 @@ private var rerankWork: DispatchWorkItem?
         var seen = MergeTable<String, Bool>(
             policy: .firstWins)
         var localExactConsumed = Set<Int>()
+        var localFullConsumed = Set<Int>()
         for candidate in list {
             seen.offer(candidate.text, true)
             if candidate.source == .exact {
                 localExactConsumed.insert(candidate.consumed)
+            }
+            if candidate.source != .cloudDict,
+               candidate.consumed == buffer.count {
+                localFullConsumed.insert(candidate.consumed)
             }
         }
         let gated = cloudDictCandidates
             .filter {
                 Self.cloudWordPassesGate(
                     $0,
-                    localExactConsumed: localExactConsumed)
+                    localExactConsumed: localExactConsumed,
+                    localFullConsumed: localFullConsumed)
             }
             .sorted { $0.score > $1.score }
         var insertAt = min(1, list.count)

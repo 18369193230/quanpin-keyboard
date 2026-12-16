@@ -144,8 +144,10 @@ def main():
     hit = top5 = 0
     misses = []
     for code, text in samples:
-        pinyin, _ = decode(code)
-        texts = [c[0] for c in engine.candidates(pinyin)]
+        pinyin, bounds = decode(code)
+        texts = [c[0] for c in engine.candidates(
+            pinyin,
+            boundaries=[b[0] for b in bounds])]
         if texts and texts[0] == text:
             hit += 1
         else:

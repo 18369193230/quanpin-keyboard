@@ -544,12 +544,14 @@ final class QuanpinEngine {
         let allowInitials: Bool
         let forBeam: Bool
         let fuzzyKey: String
+        let knownSeg: [String]?
     }
     private struct CandidateKey: Hashable {
         let buf: String
         let previousWord: String
         let fullSet: Bool
         let fuzzyKey: String
+        let boundaries: [Int]?
     }
     // 512 keys: an initials entry holds ~140 rows, so
     // a 2048-key cap could pin ~280k rows (1.1.38).
@@ -1104,6 +1106,19 @@ final class QuanpinEngine {
         _ buf: String, coverage: Int, jianpin: Bool
     ) -> Int {
         let n = buf.count
+        // Known syllable boundaries (decoded
+        // shuangpin): segmentation/coverage/jianpin
+        // verdicts are known; lanes that guess them
+        // are skipped.
+        let knownSeg: [String]? = boundaries.flatMap {
+            bounds -> [String]? in
+            let chars = Array(buf)
+            guard bounds.first == 0, bounds.last == n
+            else { return nil }
+            return zip(bounds, bounds.dropFirst()).map {
+                String(chars[$0..<$1])
+            }
+        }
         guard n >= 6, !jianpin, !isSegmentable(buf),
               coverage * 4 <= n * 3 else { return 0 }
         if pairCodes == nil {
@@ -1827,7 +1842,9 @@ final class QuanpinEngine {
     /// tokens, single bare initial (beam only, heavily
     /// penalised).
     private func spanWords(_ span: String, forBeam: Bool,
-                           allowInitials: Bool) -> [SpanWord] {
+                           allowInitials: Bool,
+                           knownSeg: [String]? = nil)
+        -> [SpanWord] {
         // Both depths cache in the same edge cache (mode
         // in the key: limits and result caps differ).
         // The non-beam depth used to recompute on every
@@ -1840,7 +1857,8 @@ final class QuanpinEngine {
         // swap clears it (openDictionaryIfNeededLocked).
         let cacheKey = EdgeKey(
             span: span, allowInitials: allowInitials,
-            forBeam: forBeam, fuzzyKey: currentFuzzyKey)
+            forBeam: forBeam, fuzzyKey: currentFuzzyKey,
+            knownSeg: knownSeg)
         if let cached = edgeCache[cacheKey] {
             edgeCache.touch(cacheKey)
             return cached
@@ -1858,9 +1876,23 @@ final class QuanpinEngine {
         }
         let limit = forBeam ? 12 : 60
         var fuzzyQueries = 0
-        let spanSegs = segmentations(
-            span, maxSyllables: forBeam ? 3 : 8,
-            cap: forBeam ? 8 : 32)
+        // Known syllable boundaries (decoded
+        // shuangpin / nine-grid): the segmentation is
+        // evidence, not a search problem -- only that
+        // parse runs, no alternate splits and no
+        // initials/mixed guesses over full syllables
+        // (a dangling initial tail keeps its mixed
+        // lane below).
+        let spanSegs: [[String]]
+        if let knownSeg {
+            spanSegs = knownSeg.allSatisfy {
+                Self.syllables.contains($0)
+            } ? [knownSeg] : []
+        } else {
+            spanSegs = segmentations(
+                span, maxSyllables: forBeam ? 3 : 8,
+                cap: forBeam ? 8 : 32)
+        }
         // No initials/mixed/single lane without
         // allowInitials, and no exact lane without a
         // segmentation: the result is empty by
@@ -1895,7 +1927,7 @@ final class QuanpinEngine {
         }
         let initialsMaxSpan = forBeam
             ? Self.beamInitialsMaxSpan : 10
-        if allowInitials,
+        if allowInitials, knownSeg == nil,
            span.count >= 2, span.count <= initialsMaxSpan {
             let ambiguity: Int
             // Whole-buffer exact lane only: beam
@@ -1938,8 +1970,15 @@ final class QuanpinEngine {
         }
         if allowInitials, span.count <= (forBeam ? 16 : 20) {
             var seen = Set<[String]>()
-            for tokens in tokenizations(
-                span, maxTokens: forBeam ? 4 : 6) {
+            let tokenParses: [[Token]] = knownSeg.map {
+                [$0.map {
+                    Token(text: $0,
+                          isFullSyllable:
+                            Self.syllables.contains($0))
+                }]
+            } ?? tokenizations(
+                span, maxTokens: forBeam ? 4 : 6)
+            for tokens in tokenParses {
                 guard tokens.count >= 2 else { continue }
                 let full = tokens.filter(\.isFullSyllable).count
                 // Pure lanes handled above.
@@ -2166,7 +2205,8 @@ final class QuanpinEngine {
     private func beam(
         _ buf: String, previous: String = "",
         allowInitials knownAllowInitials: Bool? = nil,
-        corrected: Bool = false
+        corrected: Bool = false,
+        boundaries: [Int]? = nil
     ) -> (full: [(String, Int, Int)],
           prefix: [(String, Int, Int)],
           corrFull: [(String, Int, Int)]) {
@@ -2180,8 +2220,23 @@ final class QuanpinEngine {
         // The caller already segmented the buffer for
         // its own lanes; pass that verdict in instead of
         // segmenting again here.
-        let allowInitials = knownAllowInitials
-            ?? segmentations(buf).isEmpty
+        let allowInitials = boundaries == nil
+            && (knownAllowInitials
+                ?? segmentations(buf).isEmpty)
+        // Known syllable boundaries: DP states live
+        // only at boundary offsets, edges span whole
+        // syllables. Without this a decoded shuangpin
+        // buffer (~2.5x the code length in letters)
+        // paid full letter-position enumeration --
+        // every sub-syllable span probed spanWords --
+        // for splits the decoder already ruled out
+        // (1.0.13 device compute-sp p95 52ms vs the
+        // old shuangpin engine's ~7.7).
+        let knownSeg: [String]? = boundaries.map {
+            zip($0, $0.dropFirst()).map {
+                String(chars[$0..<$1])
+            }
+        }
         // Position-indexed array, not a dictionary: the
         // DP touches every position and the dictionary
         // hashed an Int key per access.
@@ -2250,7 +2305,7 @@ final class QuanpinEngine {
         // walk + cache-key hash. One DP table per
         // beam call replaces that per (pos, end).
         var tileable: [[Bool]] = []
-        if !allowInitials {
+        if !allowInitials, boundaries == nil {
             tileable = Array(
                 repeating: [Bool](
                     repeating: false, count: n + 1),
@@ -2278,9 +2333,13 @@ final class QuanpinEngine {
                 }
             }
         }
-        for pos in 0..<n {
+        let positions = boundaries.map {
+            Array($0.dropLast())
+        } ?? Array(0..<n)
+        for pos in positions {
             let current = states[pos]
             if current.isEmpty { continue }
+            let posIdx = boundaries?.firstIndex(of: pos)
             // Distinct lasts depend only on this
             // position's states, not on the edge end:
             // compute once per pos, not per (pos, end).
@@ -2371,10 +2430,22 @@ final class QuanpinEngine {
                         }
                 }
                 cacheBypass = true
-                for end in (pos + 1)...min(n, pos + 7)
+                let corrEnds: [Int]
+                if let boundaries, let posIdx {
+                    corrEnds = [boundaries[posIdx + 1]]
+                } else {
+                    corrEnds = Array(
+                        (pos + 1)...min(n, pos + 7))
+                }
+                for end in corrEnds
                 where touchesRegion(end) {
                     let span = String(chars[pos..<end])
-                    if Self.syllables.contains(span) {
+                    // Known boundaries: a wrong code key
+                    // yields a legal but wrong syllable,
+                    // so variant edges run on legal spans
+                    // too (one syllable span only).
+                    if boundaries == nil,
+                       Self.syllables.contains(span) {
                         continue
                     }
                     for syl in syllableVariants(span) {
@@ -2411,22 +2482,56 @@ final class QuanpinEngine {
                 if pos + 4 <= n, prefReach[pos]
                     || corrRegion.contains(pos)
                     || corrRegion.contains(pos - 1) {
-                    for end in (pos + 4)...min(n, pos + 14)
+                    let wordEnds: [Int]
+                    if let boundaries, let posIdx {
+                        wordEnds = boundaries[
+                            (posIdx + 2)..<min(
+                                boundaries.count,
+                                posIdx + 4)
+                        ].filter { $0 - pos <= 14 }
+                    } else {
+                        wordEnds = Array(
+                            (pos + 4)...min(n, pos + 14))
+                    }
+                    for end in wordEnds
                     where end > pos + 3
                         && touchesRegion(end)
                         && (suffReach[end]
                             || corrRegion.contains(end)
                             || corrRegion.contains(end - 1)) {
                         let span = String(chars[pos..<end])
-                        if isSegmentable(span) { continue }
+                        if boundaries == nil,
+                           isSegmentable(span) { continue }
+                        let spanSyl = posIdx.map {
+                            boundaries!.firstIndex(of: end)!
+                                - $0
+                        }
                         var seenVar = Set<String>()
                         for variant in typoVariants(span)
                         where seenVar.insert(variant)
                             .inserted
                             && isSegmentable(variant) {
+                            // One wrong code key keeps
+                            // the syllable count; other
+                            // parses are letter-space
+                            // guesses the decoder ruled
+                            // out, and probing each was
+                            // the per-key query flood.
+                            let variantSeg = spanSyl.flatMap {
+                                count in
+                                segmentations(variant)
+                                    .first {
+                                        $0.count == count
+                                    }
+                            }
+                            if boundaries != nil,
+                               variantSeg == nil {
+                                continue
+                            }
                             for edge in spanWords(
                                 variant, forBeam: true,
-                                allowInitials: false
+                                allowInitials: false,
+                                knownSeg: variantSeg
                             ).prefix(12)
                             where edge.syllables >= 2
                                 && edge.coverage
@@ -2449,15 +2554,36 @@ final class QuanpinEngine {
                 }
                 cacheBypass = false
             }
-            let maxEnd = min(n, pos + 14)
-            guard maxEnd > pos else { continue }
-            for end in (pos + 1)...maxEnd {
-                if !allowInitials, !tileable[pos][end] {
+            let mainEnds: [(Int, [String]?)]
+            if let boundaries, let posIdx,
+               let knownSeg {
+                mainEnds = boundaries[
+                    (posIdx + 1)..<min(
+                        boundaries.count, posIdx + 5)
+                ].enumerated().compactMap { k, end in
+                    end - pos <= 14
+                        ? (end, Array(
+                            knownSeg[posIdx...(posIdx + k)]))
+                        : nil
+                }
+            } else {
+                let maxEnd = min(n, pos + 14)
+                guard maxEnd > pos else { continue }
+                mainEnds = ((pos + 1)...maxEnd).map {
+                    ($0, nil)
+                }
+            }
+            for (end, seg) in mainEnds {
+                if boundaries == nil, !allowInitials,
+                   !tileable[pos][end] {
                     continue
                 }
                 let span = String(chars[pos..<end])
-                let edges = spanWords(span, forBeam: true,
-                                      allowInitials: allowInitials)
+                let edges = spanWords(
+                    span, forBeam: true,
+                    allowInitials: allowInitials
+                        || seg != nil,
+                    knownSeg: seg)
                 if edges.isEmpty { continue }
                 let beamEdges = edges.prefix(12)
                 // Edge eff is state-independent: once
@@ -2654,7 +2780,9 @@ final class QuanpinEngine {
         }
         var prefix: [(String, Int, Int)] = []
         if n > 2 {
-            for pos in 2..<n {
+            for pos in boundaries.map({
+                Array($0.dropFirst().dropLast())
+            }) ?? Array(2..<n) {
                 for state in states[pos].prefix(3)
                 where state.textCount > 0
                     && !state.corrected {
@@ -2674,6 +2802,10 @@ final class QuanpinEngine {
         // states bounded (13PM per-key budget).
         for tailLength in [4, 3, 2, 1] where tailLength < n {
             let pos = n - tailLength
+            if let boundaries,
+               pos != boundaries[boundaries.count - 2] {
+                continue
+            }
             let tail = String(chars.suffix(tailLength))
             guard Self.syllablePrefixes.contains(tail),
                   isSegmentable(String(chars.prefix(pos))),
@@ -2861,27 +2993,34 @@ final class QuanpinEngine {
     // MARK: - Candidates
 
     func candidates(for buffer: String,
-                    previousWord: String = "") -> [Candidate] {
+                    previousWord: String = "",
+                    boundaries: [Int]? = nil)
+        -> [Candidate] {
         lock.lock()
         defer { lock.unlock() }
         return candidatesLocked(for: buffer, fullSet: false,
-                                previousWord: previousWord)
+                                previousWord: previousWord,
+                                boundaries: boundaries)
     }
 
     /// Full candidate set for the expanded panel: same
     /// order, wider tail (single syllable reaches every
     /// character, yi -> 乙 included).
     func fullCandidates(for buffer: String,
-                        previousWord: String = "") -> [Candidate] {
+                        previousWord: String = "",
+                        boundaries: [Int]? = nil)
+        -> [Candidate] {
         lock.lock()
         defer { lock.unlock() }
         return candidatesLocked(for: buffer, fullSet: true,
-                                previousWord: previousWord)
+                                previousWord: previousWord,
+                                boundaries: boundaries)
     }
 
     private func candidatesLocked(for buffer: String,
                                   fullSet: Bool,
-                                  previousWord: String = "")
+                                  previousWord: String = "",
+                                  boundaries: [Int]? = nil)
         -> [Candidate] {
         syncDictionaryGenerationLocked()
         let buf = Self.normalized(buffer)
@@ -2893,7 +3032,8 @@ final class QuanpinEngine {
             .joined(separator: ",")
         let cacheKey = CandidateKey(
             buf: buf, previousWord: previousWord,
-            fullSet: fullSet, fuzzyKey: currentFuzzyKey)
+            fullSet: fullSet, fuzzyKey: currentFuzzyKey,
+            boundaries: boundaries)
         if let cached = candidateCache[cacheKey] {
             candidateCache.touch(cacheKey)
             PerfLog.recordCounter("qpCandHit")
@@ -2970,7 +3110,8 @@ final class QuanpinEngine {
         } else {
             for (rank, word) in spanWords(
                 buf, forBeam: false,
-                allowInitials: true).enumerated() {
+                allowInitials: true,
+                knownSeg: knownSeg).enumerated() {
                 if word.coverage >= n {
                     fullExactCoverage = true
                 }
@@ -3002,12 +3143,25 @@ final class QuanpinEngine {
             // + exact initials hits = jianpin buffer, tail
             // completions get the extra prior (see
             // offTailJianpin).
-            let segs = segmentations(buf)
-            segmentable = isSegmentable(buf)
-            coverage = syllableCoverage(buf)
-            let jianpin = segs.isEmpty
-                && !byInitials(buf, limit: 20,
-                               syllables: n).isEmpty
+            let segs: [[String]]
+            let jianpin: Bool
+            if let knownSeg {
+                segs = knownSeg.allSatisfy {
+                    Self.syllables.contains($0)
+                } ? [knownSeg] : []
+                segmentable = !segs.isEmpty
+                coverage = knownSeg.filter {
+                    Self.syllables.contains($0)
+                }.reduce(0) { $0 + $1.count }
+                jianpin = false
+            } else {
+                segs = segmentations(buf)
+                segmentable = isSegmentable(buf)
+                coverage = syllableCoverage(buf)
+                jianpin = segs.isEmpty
+                    && !byInitials(buf, limit: 20,
+                                   syllables: n).isEmpty
+            }
             let exactExists = segs.contains {
                 !byPinyin($0.joined(separator: " "),
                           limit: 1).isEmpty
@@ -3030,7 +3184,11 @@ final class QuanpinEngine {
                     }
                 }
             }
-            for (word, score, low) in tailWords(buf) {
+            for (word, score, low) in (
+                knownSeg == nil
+                    || !Self.syllables.contains(
+                        knownSeg!.last ?? "")
+                    ? tailWords(buf) : []) {
                 offer(word, score
                       + (jianpin ? Self.offTailJianpin : 0)
                       - (exactExists ? Self.tailExactExtra : 0),
@@ -3038,9 +3196,11 @@ final class QuanpinEngine {
             }
             PerfLog.recordStage("qp-tail", stageT0)
             stageT0 = CFAbsoluteTimeGetCurrent()
-            if n <= 36, n >= 4 || (jianpin && n >= 2)
+            if (boundaries != nil
+                    && (2...20).contains(knownSeg?.count ?? 0))
+                || (n <= 36 && (n >= 4 || (jianpin && n >= 2)
                 || (n >= 3 && segs.isEmpty
-                    && coverage * 2 <= n) {
+                    && coverage * 2 <= n))) {
                 // Corrected edges ride the same DP when
                 // correction intent is established:
                 // illegal segment near-covered with no
@@ -3052,11 +3212,13 @@ final class QuanpinEngine {
                      && !typingInProgress(
                          buf, exactFull: fullExactCoverage))
                     || (!segs.isEmpty && !fullExactCoverage
-                        && n <= Self.typoSegMaxLetters))
+                        && (knownSeg.map { $0.count <= 6 }
+                            ?? (n <= Self.typoSegMaxLetters))))
                 let (full, prefix, corr) = beam(
                     buf, previous: previousWord,
                     allowInitials: segs.isEmpty,
-                    corrected: corrIntent)
+                    corrected: corrIntent,
+                    boundaries: boundaries)
                 corrRows = corr
                 var intercept: Int
                 if jianpin || (segs.isEmpty
@@ -3138,11 +3300,28 @@ final class QuanpinEngine {
             // always be reachable (nihaoma -> 你好 first,
             // nssmn -> 你说什么）.
             var hits = 0
-            var length = n - 1
-            while length > max(1, n - 7), hits < 2 {
+            var prefixLengths: [(Int, [String]?)] = []
+            if let boundaries, let knownSeg {
+                for (index, bound) in boundaries
+                    .dropFirst().dropLast().enumerated()
+                    .reversed().prefix(3) {
+                    prefixLengths.append(
+                        (bound,
+                         Array(knownSeg[...index])))
+                }
+            } else {
+                var length = n - 1
+                while length >= max(2, n - 6) {
+                    prefixLengths.append((length, nil))
+                    length -= 1
+                }
+            }
+            for (length, seg) in prefixLengths
+            where hits < 2 {
                 let words = spanWords(
                     String(buf.prefix(length)),
-                    forBeam: false, allowInitials: true)
+                    forBeam: false, allowInitials: true,
+                    knownSeg: seg)
                 if !words.isEmpty {
                     hits += 1
                     for word in words.prefix(6) {
@@ -3152,7 +3331,6 @@ final class QuanpinEngine {
                               length)
                     }
                 }
-                length -= 1
             }
             PerfLog.recordStage("qp-prefix", stageT0)
             stageT0 = CFAbsoluteTimeGetCurrent()
@@ -3281,7 +3459,9 @@ final class QuanpinEngine {
                       n, .corrected)
             }
         } else if segmentable, !fullExactCoverage,
-                  n >= 5, n <= Self.typoSegMaxLetters {
+                  knownSeg.map({ (2...6).contains($0.count) })
+                      ?? (n >= 5
+                          && n <= Self.typoSegMaxLetters) {
             // Segmentable-buffer typo probe: a vowel typo
             // that stays segmentable (qunping for
             // quanping) reads as beam garbage （群平） and
@@ -3297,7 +3477,14 @@ final class QuanpinEngine {
             var scored: [(best: Int, variant: String,
                           rows: [(String, Int, Bool)],
                           penalty: Int)] = []
-            for variant in typoVariants(buf)
+            // Known boundaries: corrected beam edges
+            // already carry whole-word correction at
+            // syllable spans; the letter-variant probe
+            // would re-probe ~5 variants per letter
+            // for the same rows. Keep only the cheap
+            // final-equivalence probe below.
+            for variant in boundaries == nil
+                ? typoVariants(buf) : []
             where isSegmentable(variant) {
                 var rows: [(String, Int, Bool)] = []
                 for seg in segmentations(variant) {
@@ -3327,7 +3514,8 @@ final class QuanpinEngine {
                 // and beam budget as the probe above.
                 var seenVariants = Set(
                     scored.map(\.variant))
-                for seg in segmentations(buf) {
+                for seg in knownSeg.map({ [$0] })
+                    ?? segmentations(buf) {
                     for index in seg.indices {
                         for swapped in typoFinalVariants(
                             seg[index]) {
@@ -3671,7 +3859,7 @@ final class QuanpinEngine {
         // then Chinese+English mixed second, pushing
         // raw to third. Space still commits the
         // Chinese first candidate.
-        do {
+        if boundaries == nil {
             var texts = Set(ranked.map(\.text))
             let common = EnglishWordList.commonEnglish
                 .contains(buf)

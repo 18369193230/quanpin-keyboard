@@ -1079,3 +1079,30 @@ Swept and rejected: flat pen 150/300 (merge top1
 178), flat intercept 3000/3200 (merge top5 209),
 gram extra 10/15, mid prefix 4, typo intercepts
 down -- each broke a held class.
+
+Known-boundary engine input (2026-12-16, 1.0.13
+device compute-sp p95 52.46 vs old shuangpin
+~7.7): decoded shuangpin fed the quanpin engine
+as a bare letter string, so beam enumerated every
+letter position and spanWords probed every
+sub-syllable span, plus initials/mixed/tail/typo
+lanes guessing a segmentation the decoder already
+knew. candidates()/beam()/spanWords() now take
+known syllable boundaries (generic evidence, nine-
+grid same shape): DP states/edges only at syllable
+edges (<=4-syllable edges), exact lane only the
+known parse, initials/mixed only for a dangling
+initial tail, tail lane only then, typo probe
+keeps final-equivalence only (corrected beam edges
+carry whole-word correction at syllable spans,
+variant parses must keep the syllable count).
+Beam gate by syllable count (<=20) not letters
+(<=36 cut long decoded sentences off from beam).
+Offline keystroke replay (eval_merge corpus,
+2-syllable prefixes): 8.9 -> 2.2 ms/key Python,
+span calls 10.8 -> 3.4/key, initials queries
+2.6 -> 0; 4-syllable prefixes 82 -> 25 ms/key.
+Merge parity gram-on: top1 179 -> 180/228, top5
+211 -> 210/228 (one multi-pronunciation artifact
+sentence leaves top5; alternate-parse readings
+the decoder ruled out no longer compete).
