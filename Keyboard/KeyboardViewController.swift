@@ -2024,6 +2024,7 @@ private var rerankWork: DispatchWorkItem?
         let previousWord = lastCommittedWord
         let quanpin = isQuanpin
         candidateQueue.async { [weak self] in
+            guard let self else { return }
             let fullT0 = CFAbsoluteTimeGetCurrent()
             let full = self.engineFullCandidates(
                 for: filterBuffer,
