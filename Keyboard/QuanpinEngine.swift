@@ -978,6 +978,20 @@ final class QuanpinEngine {
     private func byPinyinPrefix(
         _ prefix: String, limit: Int, want: Int
     ) -> [Row] {
+        // One-letter prefix over single syllables is
+        // exactly the initials key (initials column is
+        // the first letter of each syllable): the
+        // pinyin range form scans every row starting
+        // with that letter (15-36k rows) into a temp
+        // B-tree sort per cold key -- the qp-beam
+        // p95 spike cohort on dangling-initial
+        // buffers (1.0.15 log: beam p95 45.9ms while
+        // span p95 1.0). The initials index seek
+        // returns the same banded page.
+        if want == 1, prefix.count == 1 {
+            return byInitials(prefix, limit: limit,
+                              wordLength: 1)
+        }
         let filter = syllableCondition(want)
         var rows: [Row] = []
         forEachBandedRow(
@@ -2497,23 +2511,42 @@ final class QuanpinEngine {
                         for variant in typoVariants(span)
                         where seenVar.insert(variant)
                             .inserted
-                            && isSegmentable(variant) {
-                            // One wrong code key keeps
-                            // the syllable count; other
+                            && (boundaries != nil
+                                || isSegmentable(variant)) {
+                            // One wrong code key is a
+                            // same-length substitution
+                            // keeping every syllable
+                            // boundary; delete/insert
+                            // variants and alternate
                             // parses are letter-space
                             // guesses the decoder ruled
-                            // out, and probing each was
-                            // the per-key query flood.
-                            let variantSeg = spanSyl.flatMap {
-                                count in
-                                segmentations(variant)
-                                    .first {
-                                        $0.count == count
-                                    }
-                            }
-                            if boundaries != nil,
-                               variantSeg == nil {
-                                continue
+                            // out. Split at the known
+                            // offsets instead of
+                            // enumerating segmentations
+                            // per variant (beam spike
+                            // cohort on garbage buffers).
+                            var variantSeg: [String]? = nil
+                            if let boundaries, let posIdx,
+                               let spanSyl {
+                                guard variant.count
+                                    == span.count
+                                else { continue }
+                                let vchars = Array(variant)
+                                let cuts = boundaries[
+                                    posIdx...(posIdx
+                                        + spanSyl)
+                                ].map { $0 - pos }
+                                let seg = zip(
+                                    cuts, cuts.dropFirst()
+                                ).map {
+                                    String(
+                                        vchars[$0..<$1])
+                                }
+                                guard seg.allSatisfy({
+                                    Self.syllables
+                                        .contains($0)
+                                }) else { continue }
+                                variantSeg = seg
                             }
                             for edge in spanWords(
                                 variant, forBeam: true,
@@ -3282,9 +3315,17 @@ final class QuanpinEngine {
                 let uncovPenalty = segs.isEmpty && !jianpin
                     ? Self.beamUncovWeight * (n - coverage)
                     : 0
-                misinputPen = misinputPenalty(
-                    buf, coverage: coverage,
-                    jianpin: jianpin)
+                // Known boundaries are decoder evidence:
+                // the buffer is not other-mode code
+                // typed into quanpin, so the misinput
+                // feature does not apply (and its
+                // cold pair-code load stays out of the
+                // decoded path's first keys).
+                misinputPen = boundaries == nil
+                    ? misinputPenalty(
+                        buf, coverage: coverage,
+                        jianpin: jianpin)
+                    : 0
                 for (text, score, consumed) in full {
                     offer(text, score + scaledIntercept
                           - uncovPenalty - misinputPen,

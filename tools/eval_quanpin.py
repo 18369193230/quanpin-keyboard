@@ -768,6 +768,13 @@ class QuanpinEngine:
         return self.query_cache[key]
 
     def by_pinyin_prefix(self, prefix, limit, want=None):
+        # One-letter single-syllable prefix == initials
+        # key; range form scans 15-36k rows into a
+        # temp B-tree sort (Swift mirror, qp-beam
+        # spike cohort).
+        if want == 1 and len(prefix) == 1:
+            return self.by_initials(prefix, limit,
+                                    word_len=1)
         filt = ""
         if want is not None:
             filt = (" AND length(pinyin)"
@@ -1494,25 +1501,39 @@ class QuanpinEngine:
                             if boundaries else None)
                         for variant in self.typo_variants(
                                 span):
-                            if variant in seen_var or not \
-                                    self.is_segmentable(
-                                        variant):
+                            if variant in seen_var or (
+                                    boundaries is None
+                                    and not self
+                                    .is_segmentable(
+                                        variant)):
                                 continue
                             variant_seg = None
                             if boundaries is not None:
-                                # One wrong code key keeps
-                                # the syllable count; other
+                                # One wrong code key is a
+                                # same-length substitution
+                                # keeping every syllable
+                                # boundary; delete/insert
+                                # variants and alternate
                                 # parses are letter-space
                                 # guesses the decoder ruled
-                                # out, and probing each was
-                                # the per-key query flood.
-                                variant_seg = next(
-                                    (s for s in
-                                     self.segmentations(
-                                         variant)
-                                     if len(s) == span_syl),
-                                    None)
-                                if variant_seg is None:
+                                # out. Split at the known
+                                # offsets instead of
+                                # enumerating segmentations
+                                # per variant (beam spike
+                                # cohort on garbage buffers).
+                                if len(variant) != len(span):
+                                    continue
+                                cuts = [b - pos for b in
+                                        boundaries[
+                                            pos_idx:
+                                            pos_idx
+                                            + span_syl + 1]]
+                                variant_seg = [
+                                    variant[a:b] for a, b
+                                    in zip(cuts, cuts[1:])]
+                                if not all(
+                                        s in SYLLABLES
+                                        for s in variant_seg):
                                     continue
                             seen_var.add(variant)
                             for word, score, wsyl, cov, \
@@ -2078,8 +2099,9 @@ class QuanpinEngine:
                 uncov_pen = (BEAM_UNCOV_W * (n - coverage)
                              if not segs and not jianpin
                              else 0)
-                mis_pen = self.misinput_penalty(
+                mis_pen = (self.misinput_penalty(
                     buf, coverage, jianpin)
+                    if boundaries is None else 0)
                 for text, score, consumed in full:
                     offer(text, score + intercept
                           - uncov_pen - mis_pen,
