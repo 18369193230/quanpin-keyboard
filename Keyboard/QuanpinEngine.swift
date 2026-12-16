@@ -1069,12 +1069,21 @@ final class QuanpinEngine {
         }
         walk(0)
         // Full count precomputed, not per compare.
-        return out.map { tokens in
-            (tokens, tokens.filter(\.isFullSyllable).count)
-        }.sorted {
+        // Sort/truncate in place, one final map.
+        var scored: [([Token], Int)] = []
+        scored.reserveCapacity(out.count)
+        for tokens in out {
+            scored.append((tokens,
+                tokens.filter(\.isFullSyllable).count))
+        }
+        scored.sort {
             if $0.1 != $1.1 { return $0.1 > $1.1 }
             return $0.0.count < $1.0.count
-        }.prefix(cap).map { $0.0 }
+        }
+        if scored.count > cap {
+            scored.removeLast(scored.count - cap)
+        }
+        return scored.map { $0.0 }
     }
 
     private static func normalized(_ buffer: String) -> String {
@@ -1589,12 +1598,14 @@ final class QuanpinEngine {
                                   wordLength: 1) {
                 chars.offer(row.word, (row.word, row.freq))
             }
-            for (word, freq) in chars.values.sorted(
-                by: { $0.1 > $1.1 }).prefix(6) {
+            var charRows = chars.values
+            charRows.sort { $0.1 > $1.1 }
+            for (word, freq) in charRows.prefix(6) {
                 offer(word, freq + Self.offSingleInitial, 1)
             }
         }
-        var result = best.values.sorted { $0.score > $1.score }
+        var result = best.values
+        result.sort { $0.score > $1.score }
         result = Array(result.prefix(forBeam ? 24 : 120))
         if !cacheBypass { edgeCache[cacheKey] = result }
         return result
@@ -1741,9 +1752,33 @@ final class QuanpinEngine {
             }
             return parts.reversed().joined()
         }
+        // Prune scratch reused at every (pos, end):
+        // three fresh hash tables per bucket was
+        // alloc/free churn on every keystroke.
+        var seen = Set<UInt64>()
+        var perGroup: [Int: Int] = [:]
+        var perPrefix: [String: Int] = [:]
         for pos in 0..<n {
             let current = states[pos]
             if current.isEmpty { continue }
+            // Distinct lasts depend only on this
+            // position's states, not on the edge end:
+            // compute once per pos, not per (pos, end).
+            // First-appearance order keeps gram-probe
+            // budget consumption identical.
+            var lastIndex: [String: Int] = [:]
+            var lasts: [String] = []
+            var stateLast: [Int] = []
+            stateLast.reserveCapacity(current.count)
+            for state in current {
+                if let index = lastIndex[state.last] {
+                    stateLast.append(index)
+                } else {
+                    lastIndex[state.last] = lasts.count
+                    stateLast.append(lasts.count)
+                    lasts.append(state.last)
+                }
+            }
             let maxEnd = min(n, pos + 14)
             guard maxEnd > pos else { continue }
             for end in (pos + 1)...maxEnd {
@@ -1751,17 +1786,21 @@ final class QuanpinEngine {
                 let edges = spanWords(span, forBeam: true,
                                       allowInitials: allowInitials)
                 if edges.isEmpty { continue }
-                let beamEdges = Array(edges.prefix(12))
+                let beamEdges = edges.prefix(12)
                 // Edge eff is state-independent: once
                 // per (pos, end), not per expansion.
-                let effs: [Int] = beamEdges.map { edge in
+                var effs: [Int] = []
+                effs.reserveCapacity(beamEdges.count)
+                for edge in beamEdges {
                     if edge.syllables >= 2 {
                         let capped = edge.score <= Self.beamEdgeCap
                             ? edge.score
                             : Self.beamEdgeCap + (edge.score
                                 - Self.beamEdgeCap)
                                 / Self.beamEdgeSoftDiv
-                        return capped + 1800 * (edge.syllables - 1)
+                        effs.append(capped
+                            + 1800 * (edge.syllables - 1))
+                        continue
                     }
                     // Compress, don't cap: common chars
                     // must still outrank rare ones or
@@ -1777,28 +1816,19 @@ final class QuanpinEngine {
                         // is almost always a mis-split.
                         value += Self.beamZeroInitialPenalty
                     }
-                    return value
+                    effs.append(value)
                 }
-                // Pair bonus per distinct last (shuangpin
-                // pair-memo shape): was states x edges
-                // probes for distinctLasts x edges pairs.
-                // First-appearance order keeps gram-probe
-                // budget consumption identical.
-                var lastIndex: [String: Int] = [:]
-                var lasts: [String] = []
-                var stateLast: [Int] = []
-                stateLast.reserveCapacity(current.count)
-                for state in current {
-                    if let index = lastIndex[state.last] {
-                        stateLast.append(index)
-                    } else {
-                        lastIndex[state.last] = lasts.count
-                        stateLast.append(lasts.count)
-                        lasts.append(state.last)
+                // Pair bonus per distinct last, flat
+                // lasts x edges buffer (was an array of
+                // per-last arrays per (pos, end)).
+                var bonuses: [Int] = []
+                bonuses.reserveCapacity(
+                    lasts.count * beamEdges.count)
+                for last in lasts {
+                    for edge in beamEdges {
+                        bonuses.append(pairBonus(
+                            last: last, word: edge.word))
                     }
-                }
-                let bonuses: [[Int]] = lasts.map { last in
-                    beamEdges.map { pairBonus(last: last, word: $0.word) }
                 }
                 var bucket = states[end]
                 bucket.reserveCapacity(bucket.count
@@ -1811,7 +1841,8 @@ final class QuanpinEngine {
                         // cap (overlapping pairs must not
                         // double-count), as shuangpin.
                         let bonus = min(
-                            bonuses[stateLast[parentIdx]][edgeIdx],
+                            bonuses[stateLast[parentIdx]
+                                * beamEdges.count + edgeIdx],
                             max(0, Self.gramSentenceCap
                                 - state.bonusTaken))
                         let total = state.total + eff + bonus
@@ -1858,19 +1889,20 @@ final class QuanpinEngine {
                 // out the word-edge path.
                 // Sort indices (state swaps copy 3
                 // strings); (norm, index) = stable order.
-                let order = bucket.indices.sorted {
+                var order = Array(bucket.indices)
+                order.sort {
                     bucket[$0].norm != bucket[$1].norm
                         ? bucket[$0].norm > bucket[$1].norm
                         : $0 < $1
                 }
-                var seen = Set<UInt64>()
+                seen.removeAll(keepingCapacity: true)
+                perGroup.removeAll(keepingCapacity: true)
+                perPrefix.removeAll(keepingCapacity: true)
                 var kept: [BeamState] = []
                 // Packed Int group key and Substring
                 // prefix: the prune built a "\(words)-
                 // \(syllables)" string and a 2-char String
                 // per bucket state per (pos, end).
-                var perGroup: [Int: Int] = [:]
-                var perPrefix: [String: Int] = [:]
                 let groupCap = end == n ? 48 : 12
                 // Mid keep 32 (was 48): audit-identical
                 // on fit, expansions per key drop ~1/3.
@@ -2363,20 +2395,27 @@ final class QuanpinEngine {
             // only flooded garbage (audit typo fit top1
             // rises under the cap). Cache-bypassed: see
             // cacheBypass note.
-            let ordered = typoVariants(buf).map { variant in
-                (variant: variant,
-                 segmentable: isSegmentable(variant),
-                 coverage: syllableCoverage(variant))
-            }.sorted { a, b in
+            var ordered: [(variant: String,
+                           segmentable: Bool,
+                           coverage: Int)] = []
+            let variants = typoVariants(buf)
+            ordered.reserveCapacity(variants.count)
+            for variant in variants {
+                ordered.append((
+                    variant: variant,
+                    segmentable: isSegmentable(variant),
+                    coverage: syllableCoverage(variant)))
+            }
+            ordered.sort { a, b in
                 if a.segmentable != b.segmentable {
                     return a.segmentable
                 }
                 return a.coverage > b.coverage
-            }.prefix(Self.typoVariantCap)
+            }
             cacheBypass = true
             var beamCalls = 0
             var tailCalls = 0
-            for entry in ordered {
+            for entry in ordered.prefix(Self.typoVariantCap) {
                 let variant = entry.variant
                 if tailCalls < Self.typoTailCap {
                     tailCalls += 1
@@ -2543,28 +2582,45 @@ final class QuanpinEngine {
         // credible evidence anchor, and sit a small
         // fitted lead over a neutral-floor best reading
         // (common word first, addon name reachable).
-        let allFull = best.entries.compactMap { key, value -> Int? in
-            key.consumed == n ? value.0 : nil
+        // One pass for the three full-coverage
+        // maxima (was three entries snapshots +
+        // three compactMap arrays + repeated max()).
+        var allFullMax: Int?
+        var evidenceFullMax: Int?
+        var neutralFullMax: Int?
+        for (key, value) in best.entries
+        where key.consumed == n {
+            if allFullMax == nil || value.0 > allFullMax! {
+                allFullMax = value.0
+            }
+            if value.2 {
+                if neutralFullMax == nil
+                    || value.0 > neutralFullMax! {
+                    neutralFullMax = value.0
+                }
+            } else if evidenceFullMax == nil
+                || value.0 > evidenceFullMax! {
+                evidenceFullMax = value.0
+            }
         }
-        let evidenceFull = best.entries.compactMap {
-            key, value -> Int? in
-            key.consumed == n && !value.2 ? value.0 : nil
-        }
-        let neutralFull = best.entries.compactMap {
-            key, value -> Int? in
-            key.consumed == n && value.2 ? value.0 : nil
-        }
-        let neutralAnchor = !(neutralFull.max() == nil)
-            && (evidenceFull.max() == nil
-                || neutralFull.max()! > evidenceFull.max()!)
+        let neutralAnchor = neutralFullMax != nil
+            && (evidenceFullMax == nil
+                || neutralFullMax! > evidenceFullMax!)
         if neutralAnchor,
-           evidenceFull.max() == nil
-               || evidenceFull.max()! < Self.capAnchorFloor,
-           let anchor = neutralFull.max() {
+           evidenceFullMax == nil
+               || evidenceFullMax! < Self.capAnchorFloor,
+           let anchor = neutralFullMax {
             let words = best.entries.filter {
                 $0.key.consumed < n && $0.key.text.count >= 2
             }
-            if let top = words.map { $0.value.0 }.max() {
+            var topScore: Int?
+            for word in words {
+                if topScore == nil
+                    || word.value.0 > topScore! {
+                    topScore = word.value.0
+                }
+            }
+            if let top = topScore {
                 for (key, value) in words {
                     let capped = anchor + Self.capNeutralLead
                         - (top - value.0) / 4
@@ -2580,13 +2636,13 @@ final class QuanpinEngine {
             guard consumed < n else { continue }
             let anchor: Int?
             if key.text.count >= 2, neutralAnchor {
-                anchor = evidenceFull.max()
+                anchor = evidenceFullMax
                 if anchor == nil
                     || anchor! < Self.capAnchorFloor {
                     continue
                 }
             } else {
-                anchor = allFull.max()
+                anchor = allFullMax
             }
             guard let anchor,
                   segmentable
@@ -2603,11 +2659,14 @@ final class QuanpinEngine {
                 value.1, value.2)
         }
 
-        var ranked: [Candidate] = best.entries.map { key, value in
+        var ranked: [Candidate] = []
+        ranked.reserveCapacity(best.count)
+        for (key, value) in best.entries {
             // Learning boost already applied above,
             // before the prefix cap.
-            Candidate(text: key.text, consumed: key.consumed,
-                      score: value.0, source: value.1)
+            ranked.append(Candidate(
+                text: key.text, consumed: key.consumed,
+                score: value.0, source: value.1))
         }
         // One row per text: the same word via exact
         // (full consumed) and prefix lanes is one
@@ -2636,21 +2695,35 @@ final class QuanpinEngine {
             // composition from the full set. Reference
             // is the best non-correction full-coverage
             // score.
-            let reference = ranked
-                .filter { $0.source != .fuzzy
-                    && $0.consumed == n }
-                .map(\.score).max() ?? bestScore
+            var reference = bestScore
+            var foundReference = false
+            for cand in ranked
+            where cand.source != .fuzzy
+                && cand.consumed == n {
+                if !foundReference
+                    || cand.score > reference {
+                    reference = cand.score
+                    foundReference = true
+                }
+            }
             let floor = reference - Self.admissionWindow
-            ranked = ranked.enumerated().filter { index, cand in
-                cand.source != .beamClean
+            var keptRanked = 0
+            for index in ranked.indices {
+                let cand = ranked[index]
+                guard cand.source != .beamClean
                     || cand.score >= floor
                     || index < Self.admissionKeep
-            }.map(\.element)
+                else { continue }
+                ranked[keptRanked] = cand
+                keptRanked += 1
+            }
+            ranked.removeLast(ranked.count - keptRanked)
         }
         if ranked.count > 2 {
             let head = Array(ranked.prefix(Self.diversityHead))
             let tail = Array(ranked.dropFirst(Self.diversityHead))
             var placed: [Candidate] = []
+            placed.reserveCapacity(ranked.count)
             var rest = head
             // Pre/suf keys once: greedy scan rebuilt
             // both per candidate per placement.
@@ -2695,7 +2768,8 @@ final class QuanpinEngine {
                     sufCount[chosenSuf, default: 0] += 1
                 }
             }
-            ranked = placed + tail
+            placed.append(contentsOf: tail)
+            ranked = placed
         }
         ranked = Array(ranked.prefix(fullSet ? 400 : 80))
         candidateCache[cacheKey] = ranked

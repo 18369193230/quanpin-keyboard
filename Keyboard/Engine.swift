@@ -1047,6 +1047,29 @@ final class Engine {
         return Int(bitPattern: UInt(hash))
     }
 
+    /// stableHash(rowKey(code, word)) without building
+    /// the key string: frequencyScore runs per fetched
+    /// row per keystroke, and the concatenation was a
+    /// heap string per row just to hash and drop it.
+    /// Byte-identical input (code, 0x01, word), so
+    /// persisted overlay hashes are unchanged.
+    private static func stableHash(
+        code: String, word: String
+    ) -> Int {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in code.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 0x100000001b3
+        }
+        hash ^= 1
+        hash &*= 0x100000001b3
+        for byte in word.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 0x100000001b3
+        }
+        return Int(bitPattern: UInt(hash))
+    }
+
     private var overlayIndexURL: URL {
         dictsURL.appendingPathComponent("overlay-index.bin")
     }
@@ -1223,7 +1246,7 @@ final class Engine {
     }
 
     private func rowHash(_ code: String, _ word: String) -> Int {
-        Self.stableHash(Self.rowKey(code, word))
+        Self.stableHash(code: code, word: word)
     }
 
     private func isAddonRow(_ code: String, _ word: String) -> Bool {
@@ -2909,10 +2932,9 @@ final class Engine {
                     merged.offer(word, (word, layered))
                 }
             }
-            return merged.values
-                .sorted { $0.1 > $1.1 }
-                .prefix(limit)
-                .map { $0 }
+            var mergedRows = merged.values
+            mergedRows.sort { $0.1 > $1.1 }
+            return Array(mergedRows.prefix(limit))
         }
         // The single-character variant filters in SQL, not after LIMIT:
         // high-scored multi-character addon words (aiye 爱液) would
@@ -2961,10 +2983,9 @@ final class Engine {
                 merged.offer(word, (word, layered))
             }
         }
-        return merged.values
-            .sorted { $0.1 > $1.1 }
-            .prefix(limit)
-            .map { $0 }
+        var mergedRows = merged.values
+        mergedRows.sort { $0.1 > $1.1 }
+        return Array(mergedRows.prefix(limit))
     }
 
     // MARK: - Candidates
@@ -3283,15 +3304,28 @@ final class Engine {
             // the same code. Addon-only words keep the neutral
             // frequency floor, so they still surface near the
             // front when typed in full.
-            rows.map {
-                ($0.0, frequencyScore(buffer, $0.0, $0.1)
-                    + userBoost($0.0) + codeBoost(buffer, $0.0)
-                    + contextBoost(context, buffer, $0.0))
-            }.sorted { $0.1 > $1.1 }
+            // In place: map+sorted built two row
+            // arrays per keystroke for one result.
+            var rows = rows
+            for index in rows.indices {
+                rows[index].1 =
+                    frequencyScore(buffer, rows[index].0,
+                                   rows[index].1)
+                    + userBoost(rows[index].0)
+                    + codeBoost(buffer, rows[index].0)
+                    + contextBoost(context, buffer,
+                                   rows[index].0)
+            }
+            rows.sort { $0.1 > $1.1 }
+            return rows
         }
         func boostedSegment(_ code: String, _ rows: [(String, Int)]) -> [(String, Int)] {
-            rows.map { ($0.0, $0.1 + codeBoost(code, $0.0)) }
-                .sorted { $0.1 > $1.1 }
+            var rows = rows
+            for index in rows.indices {
+                rows[index].1 += codeBoost(code, rows[index].0)
+            }
+            rows.sort { $0.1 > $1.1 }
+            return rows
         }
 
         // What the user picked for this exact code before comes
@@ -3361,7 +3395,10 @@ final class Engine {
             // only run whole-buffer fuzzy for 1-2 syllables.
             var fuzzyRows = syllables >= 3 ? [] : fuzzy(buffer)
             if let bestExact = exactRows.first?.1 {
-                fuzzyRows = fuzzyRows.map { ($0.0, min($0.1, bestExact - 1)) }
+                for index in fuzzyRows.indices {
+                    fuzzyRows[index].1 = min(
+                        fuzzyRows[index].1, bestExact - 1)
+                }
             }
             PerfLog.recordStage("exact+fuzzy", stageT0)
             if exactRows.count >= 5 { exactFifth = exactRows[4] }
@@ -3432,11 +3469,17 @@ final class Engine {
                        > Self.correctionMergeGap {
                     mergeCorrected = []
                 }
-                let merged = (sentences.map {
-                        ($0.0, $0.1, Candidate.Source.beamClean)
-                    } + mergeCorrected.map {
-                        ($0.0, $0.1, Candidate.Source.corrected)
-                    }).sorted { $0.1 > $1.1 }
+                var merged: [(String, Int,
+                              Candidate.Source)] = []
+                merged.reserveCapacity(
+                    sentences.count + mergeCorrected.count)
+                for row in sentences {
+                    merged.append((row.0, row.1, .beamClean))
+                }
+                for row in mergeCorrected {
+                    merged.append((row.0, row.1, .corrected))
+                }
+                merged.sort { $0.1 > $1.1 }
                 for sentence in merged where placed.count < 5 {
                     if placed.insert(sentence.0).inserted {
                         add(sentence.0, buffer.count, sentence.1,
@@ -3547,10 +3590,13 @@ final class Engine {
                     // even below the fetch bound by raw score.
                     // 512 bound as in the exact lane (largest
                     // segment lane audited: yi, 135 rows).
-                    let rows = rowsWithLearnedPhrases(
+                    var rows = rowsWithLearnedPhrases(
                         exact(code, limit: fullSet ? 512 : 64),
                         code: code)
-                        .map { ($0.0, frequencyScore(code, $0.0, $0.1)) }
+                    for index in rows.indices {
+                        rows[index].1 = frequencyScore(
+                            code, rows[index].0, rows[index].1)
+                    }
                     // Head keep 24 per length: a partial lane
                     // contributes at most 20 rows to the
                     // 20-row head, so the head prefix is
@@ -3840,7 +3886,8 @@ final class Engine {
             if let english = EnglishWordList.shared.lookup(
                 String(chars[split...])),
                let best = exact(prefixCode, limit: 8)
-                .map({ ($0.0, frequencyScore(prefixCode, $0.0, $0.1)
+                .lazy.map({ ($0.0,
+                            frequencyScore(prefixCode, $0.0, $0.1)
                             + codeBoost(prefixCode, $0.0)) })
                 .max(by: { $0.1 < $1.1 }) {
                 found.append(Candidate(
@@ -3849,7 +3896,8 @@ final class Engine {
             }
             split += 2
         }
-        return Array(found.sorted { $0.score > $1.score }.prefix(2))
+        found.sort { $0.score > $1.score }
+        return Array(found.prefix(2))
     }
 
     /// Common English words for mixed input: when the buffer is
@@ -3973,7 +4021,9 @@ final class Engine {
                 best.offer(row.0, (row.0, score))
             }
         }
-        return best.values.sorted { $0.1 > $1.1 }.prefix(20).map { $0 }
+        var fuzzyRows = best.values
+        fuzzyRows.sort { $0.1 > $1.1 }
+        return Array(fuzzyRows.prefix(20))
     }
 
     /// Beam-search segmentation: keep several paths per position so
@@ -4103,7 +4153,7 @@ final class Engine {
                 // the neutral floor when it displaced nothing --
                 // never its inflated stored source priority.
                 let rowHash = Self.stableHash(
-                    Self.rowKey(String(cString: cCode), word))
+                    code: String(cString: cCode), word: word)
                 let stored = Int(sqlite3_column_int(stmt, 2))
                 let frequency = overlaySnapshot.contains(rowHash)
                     ? (overlaySnapshot.frequency(rowHash)
@@ -4204,8 +4254,14 @@ final class Engine {
                          condition: "word = ?",
                          bind: word, limit: 20,
                          ordered: false)
-        let score = rows.map { frequencyScore($0.0, word, $0.1) }
-            .max() ?? 0
+        var bestScore: Int?
+        for row in rows {
+            let value = frequencyScore(row.0, word, row.1)
+            if bestScore == nil || value > bestScore! {
+                bestScore = value
+            }
+        }
+        let score = bestScore ?? 0
         pairFreqCache[word] = score
         return score
     }
@@ -4302,18 +4358,29 @@ final class Engine {
         defer { pairMemoScratch = pairMemo }
         var rowsMs = 0.0
         var expandMs = 0.0
+        // Length-indexed scratch, allocated once per
+        // beam and reused at every position: four
+        // arrays-of-arrays rebuilt per position per
+        // keystroke was pure alloc/free churn. Pool
+        // buffers keep capacity across positions;
+        // rows/corr slots just re-point at cache rows.
+        var rowsByLength: [[(String, Int)]] =
+            Array(repeating: [], count: 5)
+        var corrByLength: [[(String, Int)]] =
+            Array(repeating: [], count: 5)
+        var poolClean: [[(String, Int, Bool)]] =
+            Array(repeating: [], count: 5)
+        var poolMixed: [[(String, Int, Bool)]] =
+            Array(repeating: [], count: 5)
+        var cleanWords = Set<String>()
         for i in max(0, reuseSyllables - 3)..<syllables {
             // Rows per word length are path-independent: fetch once,
             // not once per beam path (was up to 40x redundant queries).
             let rowsT0 = CFAbsoluteTimeGetCurrent()
-            // Length-indexed arrays, not dictionaries: four
-            // lengths, rebuilt per position per keystroke --
-            // dictionary hashing/allocation here was churn
-            // with no lookup benefit.
-            var rowsByLength: [[(String, Int)]] =
-                Array(repeating: [], count: 5)
-            var corrByLength: [[(String, Int)]] =
-                Array(repeating: [], count: 5)
+            for length in 1...4 {
+                rowsByLength[length] = []
+                corrByLength[length] = []
+            }
             for length in 1...4 where i + length <= syllables {
                 let code = String(chars[(i * 2)..<((i + length) * 2)])
                 if let hit = segmentRowsCache[code] {
@@ -4329,13 +4396,16 @@ final class Engine {
                 // segment code, then keep the same 8 rows per
                 // length: beam path count (the expensive part) is
                 // unchanged, only the per-length sort grows.
-                let ranked = rowsWithLearnedPhrases(
+                var ranked = rowsWithLearnedPhrases(
                     exact(code, limit: 40), code: code)
-                    .map { ($0.0,
-                            frequencyScore(code, $0.0, $0.1)
-                                + codeBoost(code, $0.0)
-                                - Self.boundaryCost) }
-                    .sorted { $0.1 > $1.1 }
+                for index in ranked.indices {
+                    ranked[index].1 =
+                        frequencyScore(code, ranked[index].0,
+                                       ranked[index].1)
+                        + codeBoost(code, ranked[index].0)
+                        - Self.boundaryCost
+                }
+                ranked.sort { $0.1 > $1.1 }
                 // Keep per length 4/8/4/4. Length 2 widened
                 // 5 -> 8: a rank 6-8 two-character word
                 // (wuji 乌鸡 rank 8) never entered the beam
@@ -4368,21 +4438,36 @@ final class Engine {
             // pool (and its clean-word set) inside the path loop
             // rebuilt the same arrays up to 40x per position --
             // the main beam cost at p95. Build both variants once.
-            var poolClean: [[(String, Int, Bool)]] =
-                Array(repeating: [], count: 5)
-            var poolMixed: [[(String, Int, Bool)]] =
-                Array(repeating: [], count: 5)
+            for length in 1...4 {
+                poolClean[length].removeAll(
+                    keepingCapacity: true)
+                poolMixed[length].removeAll(
+                    keepingCapacity: true)
+            }
             for length in 1...4 where i + length <= syllables {
                 let cleanRows = rowsByLength[length]
-                let clean = cleanRows.map { ($0.0, $0.1, false) }
-                poolClean[length] = clean
+                poolClean[length].reserveCapacity(
+                    cleanRows.count)
+                for row in cleanRows {
+                    poolClean[length].append(
+                        (row.0, row.1, false))
+                }
+                poolMixed[length].reserveCapacity(
+                    cleanRows.count
+                        + corrByLength[length].count)
+                poolMixed[length].append(
+                    contentsOf: poolClean[length])
                 if allowCorrection {
-                    let cleanWords = Set(cleanRows.map { $0.0 })
-                    poolMixed[length] = clean + corrByLength[length]
-                        .filter { !cleanWords.contains($0.0) }
-                        .map { ($0.0, $0.1, true) }
-                } else {
-                    poolMixed[length] = clean
+                    cleanWords.removeAll(
+                        keepingCapacity: true)
+                    for row in cleanRows {
+                        cleanWords.insert(row.0)
+                    }
+                    for row in corrByLength[length]
+                    where !cleanWords.contains(row.0) {
+                        poolMixed[length].append(
+                            (row.0, row.1, true))
+                    }
                 }
             }
             for current in dp[i] {
@@ -4493,9 +4578,8 @@ final class Engine {
                         // accumulates every path from every earlier
                         // position before its prune turn.
                         if dp[j].count > 240 {
-                            dp[j] = Array(dp[j].sorted {
-                                $0.score > $1.score
-                            }.prefix(60))
+                            dp[j].sort { $0.score > $1.score }
+                            dp[j].removeLast(dp[j].count - 60)
                         }
                     }
                 }
@@ -4507,19 +4591,26 @@ final class Engine {
                     // One sort, then partition in order:
                     // filter+sort twice allocated two extra
                     // state arrays per position per keystroke.
-                    var clean: [BeamState] = []
+                    // Sort and compact in place: clean
+                    // states write back over the sorted
+                    // buffer's front (write index never
+                    // passes read index), corrected ones
+                    // collect aside, then append.
+                    dp[i + 1].sort { $0.score > $1.score }
                     var corr: [BeamState] = []
-                    clean.reserveCapacity(32)
                     corr.reserveCapacity(8)
-                    for state in dp[i + 1].sorted(by: {
-                        $0.score > $1.score
-                    }) {
+                    var kept = 0
+                    for index in dp[i + 1].indices {
+                        let state = dp[i + 1][index]
                         if state.corrected {
-                            if corr.count < 8 { corr.append(state) }
-                        } else if clean.count < 32 {
-                            clean.append(state)
+                            if corr.count < 8 {
+                                corr.append(state)
+                            }
+                        } else if kept < 32 {
+                            dp[i + 1][kept] = state
+                            kept += 1
                         }
-                        if clean.count == 32, corr.count == 8 {
+                        if kept == 32, corr.count == 8 {
                             break
                         }
                     }
@@ -4541,11 +4632,15 @@ final class Engine {
                     // with the final list widened to 10, clean
                     // top1/top5 and corrected-in-top5
                     // unchanged, expansions +6%.
-                    dp[i + 1] = clean + corr
+                    dp[i + 1].removeLast(
+                        dp[i + 1].count - kept)
+                    dp[i + 1].append(contentsOf: corr)
                 } else {
-                    dp[i + 1] = Array(dp[i + 1].sorted {
-                        $0.score > $1.score
-                    }.prefix(32))
+                    dp[i + 1].sort { $0.score > $1.score }
+                    if dp[i + 1].count > 32 {
+                        dp[i + 1].removeLast(
+                            dp[i + 1].count - 32)
+                    }
                 }
             }
         }
@@ -4576,24 +4671,48 @@ final class Engine {
             }
             return words.reversed().joined()
         }
+        // One pass each, sort/dedupe/truncate in
+        // place: the filter+map+sorted+filter+prefix
+        // chains built ~5 arrays per list per key.
+        var clean: [(String, Int)] = []
+        clean.reserveCapacity(32)
+        for state in dp[syllables] where !state.corrected {
+            let sentence = text(of: state)
+            clean.append((sentence, state.score
+                + codeBoost(buffer, sentence)
+                + contextBoost(context, buffer, sentence)))
+        }
+        clean.sort { $0.1 > $1.1 }
         var seenClean = Set<String>()
-        let clean = dp[syllables].filter { !$0.corrected }
-            .map { state -> (Int, String) in
-                let sentence = text(of: state)
-                return (state.score
-                    + codeBoost(buffer, sentence)
-                    + contextBoost(context, buffer, sentence),
-                    sentence)
-            }
-            .sorted { $0.0 > $1.0 }.filter {
-                !$0.1.isEmpty && seenClean.insert($0.1).inserted
-            }.prefix(16).map { ($0.1, $0.0) }
+        var keptClean = 0
+        for index in clean.indices {
+            let row = clean[index]
+            guard !row.0.isEmpty,
+                  seenClean.insert(row.0).inserted
+            else { continue }
+            clean[keptClean] = row
+            keptClean += 1
+            if keptClean == 16 { break }
+        }
+        clean.removeLast(clean.count - keptClean)
+        var corrected: [(String, Int)] = []
+        corrected.reserveCapacity(8)
+        for state in dp[syllables] where state.corrected {
+            corrected.append((text(of: state), state.score))
+        }
+        corrected.sort { $0.1 > $1.1 }
         var seenCorr = Set<String>()
-        let corrected = dp[syllables].filter { $0.corrected }
-            .sorted { $0.score > $1.score }
-            .map { (text(of: $0), $0.score) }
-            .filter { !$0.0.isEmpty && seenCorr.insert($0.0).inserted }
-            .prefix(10).map { $0 }
+        var keptCorr = 0
+        for index in corrected.indices {
+            let row = corrected[index]
+            guard !row.0.isEmpty,
+                  seenCorr.insert(row.0).inserted
+            else { continue }
+            corrected[keptCorr] = row
+            keptCorr += 1
+            if keptCorr == 10 { break }
+        }
+        corrected.removeLast(corrected.count - keptCorr)
         return (clean: clean, corrected: corrected)
     }
 
@@ -4633,8 +4752,9 @@ final class Engine {
                 }
             }
         }
-        let rows = best.values
-            .sorted { $0.1 > $1.1 }.prefix(4).map { $0 }
+        var rows = best.values
+        rows.sort { $0.1 > $1.1 }
+        rows = Array(rows.prefix(4))
         correctedRowsCache[code] = rows
         return rows
     }

@@ -209,6 +209,13 @@ final class DictionaryDB {
             }
         }
         var rows: [T] = []
+        // Every caller binds LIMIT last (entriesSQL
+        // template): reserve it instead of growing
+        // 0->1->2->4... through realloc copies on
+        // every query, both modes, every keystroke.
+        if case .int(let limit) = binds.last {
+            rows.reserveCapacity(min(limit, 1024))
+        }
         while sqlite3_step(stmt) == SQLITE_ROW {
             if let row = map(stmt) { rows.append(row) }
         }
