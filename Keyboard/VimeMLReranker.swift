@@ -250,8 +250,10 @@ final class VimeMLReranker {
                   self.currentPrewarmGeneration()
                       == generation,
                   Settings.localRerank else { return }
-            if !Engine.shared.substrateReady,
-               attempt < 40 {
+            if PrewarmGate.decision(
+                substrateReady:
+                    Engine.shared.substrateReady,
+                attempt: attempt) == .wait {
                 self.schedulePrewarm(
                     generation: generation,
                     delay: 0.5, attempt: attempt + 1)

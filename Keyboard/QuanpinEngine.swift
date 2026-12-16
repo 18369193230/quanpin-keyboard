@@ -99,32 +99,17 @@ final class QuanpinEngine {
     /// positions x lanes) used to allocate+hash a String
     /// slice each; value-type key, as shuangpin RowKey.
     private static let packedSyllables: Set<Int> = Set(
-        syllables.map { packSyllable(Array($0)) })
-    private static func packSyllable(
-        _ chars: [Character], _ pos: Int = 0,
-        _ length: Int? = nil) -> Int {
-        var packed = length ?? chars.count
-        for i in pos..<(pos + (length ?? chars.count)) {
-            packed = packed * 27
-                + Int(chars[i].asciiValue ?? 96) - 96
-        }
-        return packed
-    }
+        syllables.map { SyllablePack.pack(Array($0)) })
     private static func isSyllable(
         _ chars: [Character], _ pos: Int, _ length: Int
     ) -> Bool {
-        // Syllables are at most 6 letters; longer spans
-        // are never syllables. The guard is load-bearing:
-        // packSyllable is base-27 and overflows Int at
-        // length 14 (27^14 > Int64.max), and the beam
-        // tileability table probes spans up to 14 long --
-        // that overflow trapped (SIGTRAP) on long decoded
-        // shuangpin buffers in 1.0.13.
-        guard length >= 1, length <= 6,
-              pos >= 0, pos + length <= chars.count
+        // Length guard is load-bearing: see SyllablePack.
+        guard SyllablePack.isValidSpan(
+            pos: pos, length: length,
+            count: chars.count)
         else { return false }
         return packedSyllables.contains(
-            packSyllable(chars, pos, length))
+            SyllablePack.pack(chars, pos, length))
     }
 
     /// Every proper prefix of a syllable, for the
@@ -975,6 +960,7 @@ final class QuanpinEngine {
             let key = QueryKey(kind: 0, arg: pinyin,
                                limit: limit, syllables: 0)
             if let cached = queryCache[key] {
+                queryCache.touch(key)
                 out[pinyin] = cached
             } else {
                 missing.append((pinyin, limit))
@@ -2433,6 +2419,11 @@ final class QuanpinEngine {
                 }
             }
         }
+        // Corrected single-char tops per variant
+        // syllable, shared across positions in this
+        // beam call (same variant recurs at every
+        // position whose span is one edit away).
+        var corrCharTop: [String: [(String, Int)]] = [:]
         let positions = boundaries.map {
             Array($0.dropLast())
         } ?? Array(0..<n)
@@ -2475,13 +2466,30 @@ final class QuanpinEngine {
                     _ end: Int, _ word: String,
                     _ eff: Int, _ syllables: Int
                 ) {
+                    // Raw bonus depends only on
+                    // (last, word): states sharing a last
+                    // (the lasts table above) share one
+                    // probe/memo lookup per edge instead
+                    // of one per state.
+                    var bonusByLast: [Int?] =
+                        Array(repeating: nil,
+                              count: lasts.count)
                     for (parentIdx, state)
                         in current.enumerated()
                     where !state.corrected {
+                        let lastIdx = stateLast[parentIdx]
+                        let rawBonus: Int
+                        if let memo = bonusByLast[lastIdx] {
+                            rawBonus = memo
+                        } else {
+                            rawBonus = pairBonus(
+                                last: state.last,
+                                word: word,
+                                corrected: true)
+                            bonusByLast[lastIdx] = rawBonus
+                        }
                         let bonus = min(
-                            pairBonus(last: state.last,
-                                      word: word,
-                                      corrected: true),
+                            rawBonus,
                             max(0, Self.gramSentenceCap
                                 - state.bonusTaken))
                         let total = state.total + eff + bonus
@@ -2662,19 +2670,30 @@ final class QuanpinEngine {
                 }
                 let exact = prefetchByPinyin(needs)
                 for (end, syl) in sylJobs {
-                    var charsByWord: [String: Int] = [:]
-                    for row in exact[syl] ?? []
-                    where row.word.count == 1 {
-                        if row.freq
-                            > (charsByWord[row.word]
-                                ?? -1) {
-                            charsByWord[row.word] =
-                                row.freq
+                    let top: [(String, Int)]
+                    if let cached = corrCharTop[syl] {
+                        top = cached
+                    } else {
+                        var charsByWord: [String: Int] = [:]
+                        for row in exact[syl] ?? []
+                        where row.word.count == 1 {
+                            if row.freq
+                                > (charsByWord[row.word]
+                                    ?? -1) {
+                                charsByWord[row.word] =
+                                    row.freq
+                            }
                         }
+                        // Top 3 chars per variant (was 6):
+                        // corrected expansion is states x
+                        // edges, and audit typo metrics are
+                        // unchanged at 3 while beam time
+                        // drops ~20-30% offline.
+                        top = Array(charsByWord
+                            .sorted { $0.value > $1.value }
+                            .prefix(3))
+                        corrCharTop[syl] = top
                     }
-                    let top = charsByWord
-                        .sorted { $0.value > $1.value }
-                        .prefix(6)
                     for (word, freq) in top {
                         let eff = Self
                             .singleCharScoreAnchor
@@ -4086,18 +4105,21 @@ final class QuanpinEngine {
         // Chinese first candidate.
         if boundaries == nil {
             var texts = Set(ranked.map(\.text))
-            let common = EnglishWordList.commonEnglish
-                .contains(buf)
-            if (common || ranked.isEmpty),
-               !texts.contains(buf) {
+            let english = EnglishWordList.shared
+                .wholeBufferEnglish(buf)
+            if (english != nil || ranked.isEmpty),
+               !texts.contains(english ?? buf) {
                 ranked.insert(
-                    Candidate(text: buf, consumed: n,
-                              score: 0),
-                    at: common ? min(1, ranked.count)
-                               : ranked.count)
-                texts.insert(buf)
+                    Candidate(text: english ?? buf,
+                              consumed: n, score: 0),
+                    at: english != nil
+                        ? min(1, ranked.count)
+                        : ranked.count)
+                texts.insert(english ?? buf)
             }
-            let mixed = mixedCandidates(buf).filter {
+            let mixed = mixedCandidates(
+                buf, wholeEnglish: english != nil
+            ).filter {
                 !texts.contains($0.text)
             }
             if !mixed.isEmpty {
@@ -4118,15 +4140,14 @@ final class QuanpinEngine {
     /// nothing). At most 2, best prefix score first;
     /// the word list is checked before any dictionary
     /// query, as in Engine.mixedCandidates. Whole-
-    /// buffer evidence beats a split guess: a common
-    /// English buffer or an exact Chinese whole word
+    /// buffer evidence beats a split guess: a whole-
+    /// buffer English word or an exact Chinese word
     /// suppresses the mixed lane.
     private func mixedCandidates(
-        _ buf: String
+        _ buf: String, wholeEnglish: Bool
     ) -> [Candidate] {
         let chars = Array(buf)
-        guard chars.count >= 5,
-              !EnglishWordList.commonEnglish.contains(buf)
+        guard chars.count >= 5, !wholeEnglish
         else { return [] }
         for seg in segmentations(buf)
         where !byPinyin(seg.joined(separator: " "),

@@ -200,73 +200,6 @@ final class KeyboardViewController: UIInputViewController {
     }
     private var letterKeyButtons: [KeyButton] = []
 
-    /// Final-order coverage discipline, the one place
-    /// both modes' display order passes through
-    /// (engine list, expand full set, rerank order):
-    /// the best full-coverage clean candidate (exact /
-    /// clean beam covering the whole buffer) never
-    /// sits behind a partial-coverage candidate.
-    /// Lane-local discipline was not enough -- device
-    /// order still surfaced single chars over the
-    /// whole phrase through learning boost in the
-    /// engine list and rerank slot reordering, neither
-    /// of which a pin/merge rule can see. Only that
-    /// one guarantee, no full partition: partials
-    /// ahead of the anchor move to just behind it
-    /// (segment-commit picks stay visible, beam
-    /// garbage full-coverage rows gain nothing), and
-    /// correction full-coverage rows ahead of the
-    /// anchor keep their relative order against it
-    /// (correction reaching the head must not
-    /// regress). Raw/mixed English, cloud and learned
-    /// phrase pins are not anchors -- their deliberate
-    /// second-place / pin placement is preserved as
-    /// other-full rows between anchor and partials.
-    private static func coverageDisciplined<T>(
-        _ list: [T], bufferCount: Int,
-        candidate: (T) -> Candidate?
-    ) -> [T] {
-        func isAnchor(_ item: T) -> Bool {
-            guard let c = candidate(item) else {
-                return false
-            }
-            return c.consumed == bufferCount
-                && (c.source == .exact
-                    || c.source == .beamClean)
-                && c.score < 100_000
-                && !c.text.contains(where: {
-                    $0.isASCII && $0.isLetter
-                })
-        }
-        guard let anchorAt = list.firstIndex(
-            where: isAnchor), anchorAt > 0 else {
-            return list
-        }
-        let prefix = list[..<anchorAt]
-        let partials = prefix.filter {
-            (candidate($0)?.consumed ?? bufferCount)
-                < bufferCount
-        }
-        guard !partials.isEmpty else { return list }
-        let corrections = prefix.filter {
-            guard let c = candidate($0) else {
-                return false
-            }
-            return c.consumed >= bufferCount
-                && c.source.isCorrection
-        }
-        let otherFull = prefix.filter {
-            guard let c = candidate($0) else {
-                return true
-            }
-            return c.consumed >= bufferCount
-                && !c.source.isCorrection
-        }
-        return corrections + [list[anchorAt]]
-            + otherFull + partials
-            + Array(list[(anchorAt + 1)...])
-    }
-
     /// Candidate generation routed by input mode. Gram
     /// collocation, local-model rerank/association and
     /// cloud LLM association/sentence are wired into
@@ -292,7 +225,7 @@ final class KeyboardViewController: UIInputViewController {
             : shuangpinCandidates(
                 for: buffer, previousWord: previousWord,
                 fullSet: false)
-        return Self.coverageDisciplined(
+        return CoverageDiscipline.disciplined(
             ranked, bufferCount: buffer.count) { $0 }
     }
 
@@ -306,7 +239,7 @@ final class KeyboardViewController: UIInputViewController {
             : shuangpinCandidates(
                 for: buffer, previousWord: previousWord,
                 fullSet: true)
-        return Self.coverageDisciplined(
+        return CoverageDiscipline.disciplined(
             ranked, bufferCount: buffer.count) { $0 }
     }
 
@@ -370,21 +303,23 @@ final class KeyboardViewController: UIInputViewController {
         // matched), then Chinese+English mixed second,
         // pushing raw to third. Space still commits
         // the Chinese first candidate.
-        let common = EnglishWordList.commonEnglish
-            .contains(buffer)
-        if (common || result.isEmpty),
+        let english = EnglishWordList.shared
+            .wholeBufferEnglish(buffer)
+        if (english != nil || result.isEmpty),
            !result.contains(where: {
-               $0.text == buffer
+               $0.text == (english ?? buffer)
                    && $0.consumed == buffer.count
            }) {
             result.insert(
-                Candidate(text: buffer,
+                Candidate(text: english ?? buffer,
                           consumed: buffer.count,
                           score: 0),
-                at: common ? min(1, result.count)
-                           : result.count)
+                at: english != nil
+                    ? min(1, result.count)
+                    : result.count)
         }
-        let mixed = shuangpinMixedCandidates(buffer)
+        let mixed = shuangpinMixedCandidates(
+            buffer, wholeEnglish: english != nil)
             .filter { candidate in
                 !result.contains {
                     $0.text == candidate.text
@@ -441,12 +376,10 @@ final class KeyboardViewController: UIInputViewController {
     /// before any engine query, as in Engine's old
     /// mixedCandidates.
     private func shuangpinMixedCandidates(
-        _ buffer: String
+        _ buffer: String, wholeEnglish: Bool
     ) -> [Candidate] {
         let chars = Array(buffer)
-        guard chars.count >= 5,
-              !EnglishWordList.commonEnglish
-                  .contains(buffer)
+        guard chars.count >= 5, !wholeEnglish
         else { return [] }
         var found: [Candidate] = []
         var split = 2
@@ -744,6 +677,11 @@ private var rerankWork: DispatchWorkItem?
     private let backgroundImageView = UIImageView()
     private let backgroundDimView = UIView()
     private var appearanceSignature = ""
+    /// Background-image identity alone (enabled + file
+    /// stamp): dim/colour changes must not re-decode
+    /// the bitmap (large-block churn interleaved with
+    /// resident objects is arena-fragmentation feed).
+    private var backgroundImageSignature = ""
     /// Cached custom colours (settings change only):
     /// primary = composing pinyin + first candidate,
     /// candidate = remaining candidate/assoc text.
@@ -901,6 +839,10 @@ private var rerankWork: DispatchWorkItem?
             clear: { [weak self] in self?.llmConfigCache = nil },
             stats: { [weak self] in
                 (self?.llmConfigCache == nil ? 0 : 1, 256) })
+        registry.register("leavesImages",
+            groups: ["trim"],
+            clear: { FallingLeavesView.clearImageCache() },
+            stats: { FallingLeavesView.imageCacheStats })
         registry.register("settingsLogo",
             clear: { Self.settingsLogoCache = [:] },
             stats: { (Self.settingsLogoCache.count,
@@ -1424,7 +1366,6 @@ private var rerankWork: DispatchWorkItem?
         cloudDictCandidates = []
         cloudDictBuffer = nil
         GramModel.shared.trimFragmentCache(full: full)
-        if full { FallingLeavesView.clearImageCache() }
         if full {
             Engine.shared.clearCaches()
             QuanpinEngine.shared.clearCaches()
@@ -4849,13 +4790,23 @@ private var rerankWork: DispatchWorkItem?
     /// default glass parameters. Idempotent; the next
     /// applyAppearanceSetting reloads if still enabled.
     private func releaseBackgroundImage() {
+        let wasActive = backgroundImageView.image != nil
         backgroundImageView.image = nil
+        backgroundImageView.layer.contents = nil
         backgroundImageView.isHidden = true
         backgroundDimView.isHidden = true
         appearanceSignature = ""
+        backgroundImageSignature = ""
         if KeyStyle.backgroundActive {
             KeyStyle.backgroundActive = false
             applyKeyStyleToTree()
+        }
+        if wasActive {
+            // Return the freed bitmap pages now instead
+            // of waiting for the next panel/idle sweep.
+            DispatchQueue.main.async {
+                ArenaRelief.boundary()
+            }
         }
     }
 
@@ -4872,6 +4823,18 @@ private var rerankWork: DispatchWorkItem?
             for subview in view.subviews { walk(subview) }
         }
         walk(view)
+        // Detached cached panels are not in the tree:
+        // without this their keys keep the thin
+        // background-mode glass after the image is
+        // cleared (numbers panel is only rebuilt under
+        // full pressure, so it could stay wrong for
+        // the process lifetime).
+        if let lettersPanel, lettersPanel.superview == nil {
+            walk(lettersPanel)
+        }
+        if let numbersPanel, numbersPanel.superview == nil {
+            walk(numbersPanel)
+        }
     }
 
     /// Custom colours + background image, applied on
@@ -4912,13 +4875,28 @@ private var rerankWork: DispatchWorkItem?
         cloudTitleCache.removeAll()
         let showBackground = Settings.keyboardBackgroundEnabled
             && KeyboardBackground.exists
-        if showBackground {
-            // One decode, replacing any previous image;
-            // the old bitmap is released with the swap.
-            backgroundImageView.image =
-                KeyboardBackground.loadImage()
-        } else {
-            backgroundImageView.image = nil
+        let imageSignature = showBackground
+            ? "bg|" + stamp : "nobg"
+        if imageSignature != backgroundImageSignature {
+            backgroundImageSignature = imageSignature
+            let wasActive =
+                backgroundImageView.image != nil
+            if showBackground {
+                // One decode, replacing any previous
+                // image; the old bitmap is released
+                // with the swap. Dim/colour-only
+                // changes never reach this branch.
+                backgroundImageView.image =
+                    KeyboardBackground.loadImage()
+            } else {
+                backgroundImageView.image = nil
+                backgroundImageView.layer.contents = nil
+                if wasActive {
+                    DispatchQueue.main.async {
+                        ArenaRelief.boundary()
+                    }
+                }
+            }
         }
         let active = backgroundImageView.image != nil
         backgroundImageView.isHidden = !active
@@ -6413,7 +6391,7 @@ private var rerankWork: DispatchWorkItem?
                 order.insert(word, at: target)
             }
             // Final-order coverage discipline (see
-            // coverageDisciplined): rerank slot
+            // CoverageDiscipline): rerank slot
             // reordering ranks within consumed groups,
             // so a partial group holding head slots can
             // still surface single chars over the whole
@@ -6424,7 +6402,7 @@ private var rerankWork: DispatchWorkItem?
             where byText[c.text] == nil {
                 byText[c.text] = c
             }
-            order = Self.coverageDisciplined(
+            order = CoverageDiscipline.disciplined(
                 order, bufferCount: snapshot.count) {
                 byText[$0]
             }
@@ -6873,7 +6851,8 @@ private var rerankWork: DispatchWorkItem?
             }
         }
         if full >= 3,
-           let english = EnglishWordList.shared.lookup(buffer.lowercased()) {
+           let english = EnglishWordList.shared
+               .wholeBufferEnglish(buffer) {
             let oddLength = full % 2 == 1
             let fullChinese = candidates.contains { candidate in
                 candidate.consumed == full

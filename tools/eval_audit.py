@@ -36,7 +36,8 @@ fit, report test):
                   partial prefix (veuiua mechanism),
                   also with strong simulated learning
                   (every char + prefix word, count 10);
-                  partialAboveBestFull must be 0
+                  partialAboveBestFull and
+                  partialAboveExactFull must be 0
   typo            one adjacent-key substitution /
                   deletion / transposition at first /
                   middle / last letter of a common
@@ -691,7 +692,19 @@ def build(db_path):
         en_words = [line.strip() for line in open(en_path)
                     if line.strip()]
     common = sorted(_mod.COMMON_ENGLISH)
-    cases = [(word, word, "common-whole") for word in common]
+    cases = [(word,
+              _mod.whole_buffer_english(word) or word,
+              "common-whole") for word in common]
+    # Whole-buffer word-list admission (the ios
+    # mechanism): sampled list words typed whole must
+    # surface in list casing at rank <= 1, including
+    # casing words (iOS/WiFi class, 2808 in the list).
+    casing = [w for w in en_words
+              if w.lower() != w and w.isalpha()
+              and 3 <= len(w) <= 8]
+    rng10.shuffle(casing)
+    cases += [(w.lower(), w, "whole-casing")
+              for w in casing[:120]]
     tails = [w for w in en_words
              if w.islower() and w.isalpha()
              and 3 <= len(w) <= 6]
@@ -720,7 +733,7 @@ def build(db_path):
     noise = [w for w in tails
              if len(w) >= 4 and w not in _mod.COMMON_ENGLISH]
     rng10.shuffle(noise)
-    cases += [(w, w, "noise") for w in noise[:120]]
+    cases += [(w, w, "whole-list") for w in noise[:120]]
     sets["en-mixed"] = cases
 
     return sets
@@ -746,7 +759,7 @@ def rank_of(cands, text, consumed):
 
 
 def run(engine, cases, label, learn_sim=False):
-    agg = defaultdict(lambda: [0, 0, 0, 0, 0, 0, 0])
+    agg = defaultdict(lambda: [0] * 9)
     start = time.time()
     for case in cases:
         buf, text, stratum = case[:3]
@@ -770,15 +783,17 @@ def run(engine, cases, label, learn_sim=False):
             else:
                 engine.learning = {case[3]: {text[0]: 10}}
         bounds = case[5] if len(case) > 5 else None
-        cands = engine.candidates(buf, boundaries=bounds)
-        texts = [t for t, _s, _c in cands]
+        cands = engine.candidates(buf, boundaries=bounds,
+                                  with_source=True)
+        texts = [t for t, _s, _c, _src in cands]
         assert len(texts) == len(set(texts)), \
             f"duplicate candidates for {buf}: {texts[:16]}"
         # Cases may carry an expected consumed length
         # (prefix-guess intended readings); default is
         # the whole buffer.
         want = case[4] if len(case) > 4 else len(buf)
-        rank = rank_of(cands, text, want)
+        rank = rank_of([(t, sc, c) for t, sc, c, _src
+                        in cands], text, want)
         a = agg[stratum]
         a[0] += 1
         a[1] += rank == 0
@@ -791,23 +806,37 @@ def run(engine, cases, label, learn_sim=False):
              if c[2] == len(buf)), None)
         a[6] += first_full is not None and any(
             c[2] < len(buf) for c in cands[:first_full])
+        exact_full = [i for i, c in enumerate(cands)
+                      if c[2] == len(buf)
+                      and c[3] == "exact" and c[1] < 100000
+                      and not any(ch.isascii()
+                                  and ch.isalpha()
+                                  for ch in c[0])]
+        a[7] += bool(exact_full) and any(
+            c[2] < len(buf)
+            for c in cands[:exact_full[-1]])
+        a[8] += any(c[2] < len(buf) for c in cands[:8])
     if learn_sim:
         engine.learning = {}
     elapsed = time.time() - start
-    tot = [0] * 7
+    tot = [0] * 9
     print(f"[{label}] n={len(cases)} {elapsed:.1f}s")
     for key in sorted(agg):
         a = agg[key]
         print(f"  {key}: n={a[0]} top1={a[1]} top3={a[2]} "
               f"top5={a[3]} top16={a[4]} "
               f"partialTop1={a[5]} "
-              f"partialAboveBestFull={a[6]}")
-        for j in range(7):
+              f"partialAboveBestFull={a[6]} "
+              f"partialAboveExactFull={a[7]} "
+              f"partialTop8={a[8]}")
+        for j in range(9):
             tot[j] += a[j]
     print(f"  TOTAL: n={tot[0]} top1={tot[1]} top3={tot[2]} "
           f"top5={tot[3]} top16={tot[4]} "
           f"partialTop1={tot[5]} "
-          f"partialAboveBestFull={tot[6]}")
+          f"partialAboveBestFull={tot[6]} "
+          f"partialAboveExactFull={tot[7]} "
+          f"partialTop8={tot[8]}")
     return tot
 
 
@@ -851,11 +880,12 @@ def run_misinput(engine, cases, label):
 
 
 def run_enmixed(engine, cases, label):
-    """Position contract (Engine baseline): common
-    whole word and mixed candidate sit second
-    (rank 1; rank 0 only when no Chinese candidate
-    precedes), non-common English and incomplete
-    tails stay out of the top 5."""
+    """Position contract: whole-buffer English (common
+    set, word list, casing words) and mixed candidate
+    sit second (rank 1; rank 0 only when no Chinese
+    candidate precedes -- a Chinese collision keeps
+    the Chinese first candidate, space commits it),
+    incomplete tails stay out of the top 5."""
     agg = defaultdict(lambda: [0, 0])
     start = time.time()
     for buf, text, stratum in cases:
@@ -864,11 +894,13 @@ def run_enmixed(engine, cases, label):
         assert len(texts) == len(set(texts)), \
             f"duplicate candidates for {buf}: {texts[:16]}"
         rank = texts.index(text) if text in texts else 999
-        if stratum == "common-whole":
-            ok = rank <= 1
+        if stratum in ("common-whole", "whole-list",
+                       "whole-casing"):
+            ok = rank <= 1 and (
+                rank == 0 or not texts[0].isascii())
         elif stratum.startswith("mixed"):
             ok = rank <= 2
-        else:  # noise / incomplete-tail
+        else:  # incomplete-tail
             ok = rank >= 5
         a = agg[stratum]
         a[0] += 1

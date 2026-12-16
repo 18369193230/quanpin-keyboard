@@ -8,14 +8,10 @@ import Foundation
 final class EnglishWordList {
     static let shared = EnglishWordList()
 
-    /// Common English words for mixed input: when the
-    /// buffer is one of these, the raw letters rank
-    /// second (visible, one tap) instead of fifth.
-    /// Space still commits the Chinese first
-    /// candidate, so a buffer that is also a valid
-    /// code keeps its Chinese behaviour. Shared by
-    /// both engines (merged path: the raw-buffer
-    /// English lanes run before code decoding).
+    /// Common English words too short / too colloquial
+    /// for the word list (ok, hi, iphone): the
+    /// whole-buffer judgment below admits them on top
+    /// of the list itself.
     static let commonEnglish: Set<String> = [
         "ok", "hi", "ai", "id", "ip", "tv", "pc", "app", "web",
         "wifi", "hello", "world", "iphone", "android", "google",
@@ -59,6 +55,24 @@ final class EnglishWordList {
         }
         return Loaded(data: mapped, lineStarts: starts)
     }()
+
+    /// The one whole-buffer English judgment, shared by
+    /// both modes' raw-English lanes and the composing
+    /// preview: the buffer is an English word when the
+    /// word list holds it (returned in the list's
+    /// casing: ios -> iOS, wifi -> WiFi) or it is a
+    /// common word the list lacks (ok, iphone, returned
+    /// as typed). Admission used to consult only the
+    /// hand-written common set, so list words outside
+    /// it never surfaced as raw candidates. Callers
+    /// rank the result second; space still commits the
+    /// Chinese first candidate, so a buffer that is
+    /// also a valid code keeps its Chinese behaviour.
+    func wholeBufferEnglish(_ buffer: String) -> String? {
+        lookup(buffer.lowercased())
+            ?? (Self.commonEnglish.contains(buffer)
+                ? buffer : nil)
+    }
 
     /// The list's spelling of a word, if the lowercase ASCII string is
     /// exactly one of its words (nice -> nice, wifi -> WiFi).

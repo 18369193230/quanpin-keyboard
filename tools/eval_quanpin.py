@@ -414,7 +414,7 @@ BEAM_UNCOV_W = _param("QP_BEAM_UNCOV_W", 400)
 # the composition on the word scale.
 CORR_BEAM = _param("QP_CORR_BEAM", 1)
 CORR_EDGE_PENALTY = _param("QP_CORR_EDGE_PENALTY", 0)
-CORR_CHAR_KEEP = _param("QP_CORR_CHAR_KEEP", 6)
+CORR_CHAR_KEEP = _param("QP_CORR_CHAR_KEEP", 3)
 CORR_EVID_MINUS = _param("QP_CORR_EVID_MINUS", 2)
 CORR_WORD_EDGES = _param("QP_CORR_WORD_EDGES", 1)
 CORR_UNCOV_W = _param("QP_CORR_UNCOV_W", 300)
@@ -488,6 +488,15 @@ def en_lookup(word):
         except OSError:
             pass
     return _EN_WORDS.get(word)
+
+
+def whole_buffer_english(buf):
+    """Mirror of EnglishWordList.wholeBufferEnglish:
+    list spelling when the word list holds the buffer,
+    the buffer itself for common words the list lacks,
+    else None."""
+    return en_lookup(buf) or (
+        buf if buf in COMMON_ENGLISH else None)
 
 
 class Gram:
@@ -618,12 +627,12 @@ class Gram:
 
 def coverage_discipline(ranked, n):
     """Mirror of KeyboardViewController.coverageDisciplined:
-    best full-coverage clean (exact/beam, whole buffer)
-    never behind a partial-coverage candidate. Partials
-    ahead of the anchor move to just behind it (no full
-    partition); correction full rows ahead keep their
-    relative order against the anchor; raw/mixed English
-    rows are not anchors. ranked rows are
+    stable two-tier partition -- tier 0 full-coverage
+    exact / correction / cloud / raw-mixed rows plus the
+    anchor (best exact/beam whole candidate), tier 1
+    partial coverage and non-anchor beam compositions
+    in ranked order (beam never promoted over a
+    single, never demoted behind one either). ranked rows are
     (text, score, consumed, source)."""
     def is_anchor(r):
         return (r[2] == n and r[3] in ("exact", "beam")
@@ -632,21 +641,19 @@ def coverage_discipline(ranked, n):
                             for ch in r[0]))
     anchor_at = next((i for i, r in enumerate(ranked)
                       if is_anchor(r)), None)
-    if not anchor_at:
-        return ranked
-    prefix = ranked[:anchor_at]
-    partials = [r for r in prefix if r[2] < n]
-    if not partials:
-        return ranked
-    corrections = [r for r in prefix
-                   if r[2] >= n
-                   and r[3] in ("fuzzy", "corrected")]
-    other_full = [r for r in prefix
-                  if r[2] >= n
-                  and r[3] not in ("fuzzy", "corrected")]
-    return (corrections + [ranked[anchor_at]]
-            + other_full + partials
-            + ranked[anchor_at + 1:])
+
+    def tier(i, r):
+        if r[2] != n:
+            return 1
+        if r[3] in ("exact", "fuzzy", "corrected",
+                    "cloud"):
+            return 0
+        return 0 if i == anchor_at else 1
+
+    tiers = [[], []]
+    for i, r in enumerate(ranked):
+        tiers[tier(i, r)].append(r)
+    return tiers[0] + tiers[1]
 
 
 class QuanpinEngine:
@@ -1616,8 +1623,8 @@ class QuanpinEngine:
                     needs += [(" ".join(seg), 12)
                               for seg in segs]
                 exact = self.prefetch_by_pinyin(needs)
+                corr_edges = []
                 for end, syl in syl_jobs:
-                    bucket = states.setdefault(end, [])
                     rows = exact.get(syl, [])
                     chars = {}
                     for _p, word, score in rows:
@@ -1629,35 +1636,15 @@ class QuanpinEngine:
                         chars.items(),
                         key=lambda kv: -kv[1]
                     )[:CORR_CHAR_KEEP]
-                    for total, text, words, syln, last, \
-                            taken, _lw, corr, evid in current:
-                        if corr:
-                            continue
-                        for word, freq in top:
-                            eff = int(
-                                4000 + (min(freq, 7500)
-                                        - 4000) / 4)
-                            eff += BEAM_SINGLE_PENALTY
-                            eff -= CORR_EDGE_PENALTY
-                            key = (last, word, True)
-                            if key not in self.pair_memo:
-                                if len(self.pair_memo) > 8192:
-                                    self.pair_memo.clear()
-                                self.pair_memo[key] = \
-                                    self.gram.pair_bonus(
-                                        last, word,
-                                        corr=True)
-                            bonus = min(
-                                self.pair_memo[key],
-                                max(0, 2000 - taken))
-                            bucket.append((
-                                total + eff + bonus,
-                                text + word, words + 1,
-                                syln + 1, word,
-                                taken + bonus, 1, 1,
-                                evid + (end - pos)))
+                    for word, freq in top:
+                        eff = int(
+                            4000 + (min(freq, 7500)
+                                    - 4000) / 4)
+                        eff += BEAM_SINGLE_PENALTY
+                        eff -= CORR_EDGE_PENALTY
+                        corr_edges.append(
+                            (end, word, eff, 1))
                 for end, variant, variant_seg, segs in word_jobs:
-                    bucket = states.setdefault(end, [])
                     # Exact lane only (allow_initials
                     # false), served from the batch
                     # prefetch; fuzzy variants keep the
@@ -1704,36 +1691,37 @@ class QuanpinEngine:
                         eff = capped + 1800 * (
                             wsyl - 1) \
                             - CORR_EDGE_PENALTY
-                        for total, text, words, \
-                                syln, last, taken, \
-                                _lw, corr, evid in \
-                                current:
-                            if corr:
-                                continue
-                            key = (last, word, True)
-                            if key not in \
-                                    self.pair_memo:
-                                if len(
-                                        self.pair_memo
-                                ) > 8192:
-                                    self.pair_memo \
-                                        .clear()
-                                self.pair_memo[key] = \
-                                    self.gram \
-                                    .pair_bonus(
-                                        last, word,
-                                        corr=True)
-                            bonus = min(
-                                self.pair_memo[key],
-                                max(0, 2000 - taken))
-                            bucket.append((
-                                total + eff + bonus,
-                                text + word,
-                                words + 1,
-                                syln + wsyl, word,
-                                taken + bonus, wsyl,
-                                1,
-                                evid + (end - pos)))
+                        corr_edges.append(
+                            (end, word, eff, wsyl))
+                # One corrected-edge list per position,
+                # expanded once (was two parallel
+                # expansion loops). Capping edges per
+                # end by eff was measured slower: kept
+                # word edges survive pruning and expand
+                # downstream, dropped char edges were
+                # pruned cheaply. Not capped.
+                for end, word, eff, wsyl in corr_edges:
+                    bucket = states.setdefault(end, [])
+                    for total, text, words, syln, last, \
+                            taken, _lw, corr, evid in current:
+                        if corr:
+                            continue
+                        key = (last, word, True)
+                        if key not in self.pair_memo:
+                            if len(self.pair_memo) > 8192:
+                                self.pair_memo.clear()
+                            self.pair_memo[key] = \
+                                self.gram.pair_bonus(
+                                    last, word, corr=True)
+                        bonus = min(
+                            self.pair_memo[key],
+                            max(0, 2000 - taken))
+                        bucket.append((
+                            total + eff + bonus,
+                            text + word, words + 1,
+                            syln + wsyl, word,
+                            taken + bonus, wsyl, 1,
+                            evid + (end - pos)))
             main_ends = (
                 [(e, known_seg[pos_idx:
                                 pos_idx + k + 1])
@@ -2076,7 +2064,7 @@ class QuanpinEngine:
         return int(MISINPUT_PEN * ratio)
 
     def candidates(self, buf, full_set=False, previous="",
-                   boundaries=None):
+                   boundaries=None, with_source=False):
         buf = buf.lower().replace("'", "")
         if not buf:
             return []
@@ -2725,28 +2713,33 @@ class QuanpinEngine:
             # then mixed Chinese+English second, pushing
             # raw to third -- Engine's exact order.
             texts = {r[0] for r in ranked}
-            if (buf in COMMON_ENGLISH or not ranked) \
-                    and buf not in texts:
+            english = whole_buffer_english(buf)
+            if (english is not None or not ranked) \
+                    and (english or buf) not in texts:
                 index = min(1, len(ranked)) \
-                    if buf in COMMON_ENGLISH else len(ranked)
-                ranked.insert(index, (buf, 0, n, "exact"))
-                texts.add(buf)
-            mixed = [m for m in self.mixed_candidates(buf)
+                    if english is not None else len(ranked)
+                ranked.insert(
+                    index, (english or buf, 0, n, "exact"))
+                texts.add(english or buf)
+            mixed = [m for m in self.mixed_candidates(
+                buf, english is not None)
                      if m[0] not in texts]
             if mixed:
                 at = min(1, len(ranked))
                 ranked[at:at] = mixed
         ranked = coverage_discipline(ranked, n)
-        return [(t, s, c) for t, s, c, _ in
-                ranked[:400 if full_set else 80]]
+        ranked = ranked[:400 if full_set else 80]
+        if with_source:
+            return ranked
+        return [(t, s, c) for t, s, c, _ in ranked]
 
-    def mixed_candidates(self, buf):
+    def mixed_candidates(self, buf, whole_english=False):
         """Chinese exact-word prefix (1-3 syllables of
         full pinyin) + exact English word-list tail
         (>= 3 letters, no completion). At most 2, best
         prefix score first; the word list is checked
         before any dictionary query, as in Engine."""
-        if len(buf) < 5 or buf in COMMON_ENGLISH:
+        if len(buf) < 5 or whole_english:
             return []
         # Whole-buffer evidence beats a split guess:
         # an exact Chinese word reading the whole

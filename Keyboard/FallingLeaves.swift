@@ -298,9 +298,15 @@ final class FallingLeavesView: UIView {
             costOf: { Int($0.size.width * $0.size.height
                 * $0.scale * $0.scale * 4) })
 
-    /// Memory-pressure reclaim for the rendered-image
-    /// cache (was process-resident forever).
+    /// Reclaim for the rendered-image cache, registered
+    /// in the controller's CacheRegistry trim group (the
+    /// one reclaim list): closing leaves / hiding the
+    /// keyboard releases it like every other cache,
+    /// instead of only full pressure reaching it.
     static func clearImageCache() { imageCache.removeAll() }
+    static var imageCacheStats: (Int, Int) {
+        (imageCache.count, imageCache.totalCost)
+    }
 
     private static func image(style: FallingLeavesStyle,
                               color: UIColor) -> UIImage? {

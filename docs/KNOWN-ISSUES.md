@@ -16,9 +16,9 @@
 ## D2 英文整串无候选（ios/carplay 被解成中文拼凑）
 
 - 证据：buffer ios 候选全是戳死/戳是类、无 iOS（截图）；carplay 解成擦润啦一（1.0.17 日志 seg）。
-- 归属机制：整串 raw 英文准入只认手写 commonEnglish 小集合，en_words.txt 词表 lookup 只用于混排尾巴；词表里有 iOS/CarPlay 原大小写却进不了整串车道。
-- 修复状态：EnglishWordList.wholeBufferEnglish 一处判断双拼/全拼共用（词表 mmap 二分原大小写 + 手写集兜底），命中排第二位、空格仍中文首选；禁止往手写集逐词加词。
-- 验收法：英文词表抽样（含大小写词）命中率、中文码碰撞时中文首选不变、parity 不回退；真机打 ios/carplay 及未报告英文词出原词候选。
+- 归属机制：整串 raw 英文准入只认手写 commonEnglish 小集合，en_words.txt 词表 lookup 只用于混排尾巴；词表里有 iOS/WiFi 原大小写却进不了整串车道。carplay 不在现词表内（已核实），不在此归属内。
+- 修复状态：EnglishWordList.wholeBufferEnglish 一处判断双拼/全拼共用（词表 mmap 二分原大小写 + 手写集兜底），命中排第二位、空格仍中文首选；禁止往手写集逐词加词。carplay 须更新词表来源补入才出得来，未加词。
+- 验收法：英文词表抽样（含大小写词）命中率、中文码碰撞时中文首选不变、parity 不回退；真机打 ios 及未报告的词表内英文词出原词候选（carplay 待词表来源更新后验）。
 
 ## D3 删背景图后内存不回落（平台钉 46–52）
 

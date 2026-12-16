@@ -4,7 +4,30 @@ on:
   workflow_dispatch:
 
 jobs:
+  test:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate project
+        run: xcodegen generate
+
+      - name: Unit tests
+        run: |
+          UDID=$(xcrun simctl list devices available \
+            | grep -E 'iPhone' | head -1 \
+            | grep -oE '[0-9A-F-]{36}')
+          xcodebuild test \
+            -project Shuangpin.xcodeproj \
+            -scheme Shuangpin \
+            -destination "platform=iOS Simulator,id=$UDID" \
+            CODE_SIGNING_ALLOWED=NO
+
   build:
+    needs: test
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
