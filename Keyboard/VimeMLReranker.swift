@@ -2023,6 +2023,7 @@ final class VimeMLReranker {
     /// per function so each transient returns before the
     /// next load starts. Every MLModel init goes through
     /// here (tier, step, legacy).
+    @available(iOS 18, *)
     private func loadModel(
         _ url: URL, function name: String
     ) throws -> MLModel {
