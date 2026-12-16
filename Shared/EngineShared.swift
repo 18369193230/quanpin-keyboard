@@ -352,8 +352,10 @@ struct HalfEvictingCache<Key: Hashable, Value> {
 }
 
 extension HalfEvictingCache where Key == String {
+    // No default costOf: it would make the row-list
+    // constrained inits below ambiguous.
     init(limit: Int, byteLimit: Int = 1_000_000,
-         costOf: @escaping (Value) -> Int = { _ in 64 }) {
+         costOf: @escaping (Value) -> Int) {
         self.init(limit: limit, byteLimit: byteLimit,
                   keyCost: { $0.utf8.count }, costOf: costOf)
     }
