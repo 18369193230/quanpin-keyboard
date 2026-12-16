@@ -1,3 +1,12 @@
+## 文档索引
+
+新对话/新接手先读以下四份文档；与 README 其余内容冲突时，以 docs/ 为准（README 其余部分可能过时，待更新）。
+
+- [项目需求](docs/REQUIREMENTS.md)
+- [设计文档](docs/DESIGN.md)
+- [开发文档](docs/DEVELOPMENT.md)
+- [已知缺陷清单](docs/KNOWN-ISSUES.md)
+
 # 自然双拼输入法（自用）
 
 只支持自然码双拼的 iOS 输入法，做法接近微信输入法，不要语音、不要全拼。
