@@ -1,0 +1,13 @@
+{
+  "comment": "真机日志回放集 (框架补强 2). Device-observed cases, acceptance samples only: never fitted, never special-cased in engine code. expectTop: exact first candidate. expectInTop: expected text within first N. expectedFail: known gap, asserted as-is so a fix flips it loudly.",
+  "shuangpin": [
+    {"code": "klmf", "expectTop": "开门", "note": "2026-12-17 screenshot: singles row after 开门"},
+    {"code": "veuiua", "expectInTop": [["这是啥", 5]], "note": "2026-12-16 screenshot: 这/着 singles over whole phrase"},
+    {"code": "ufme", "expectTop": "什么", "note": "2026-12-16 screenshot: 神/深/身 singles after 什么"},
+    {"code": "jxjtfhanne", "expectInTop": [["解决方案呢", 5]], "note": "2026-12-17 screenshot: 解决方案能/内 over 呢"}
+  ],
+  "english": [
+    {"buffer": "ios", "expectAdmission": "iOS", "note": "2026-12-16 screenshot: no iOS candidate"},
+    {"buffer": "carplay", "expectedFailAdmission": true, "note": "not in en_words.txt; wordlist source update pending, do not hand-add"}
+  ]
+}
