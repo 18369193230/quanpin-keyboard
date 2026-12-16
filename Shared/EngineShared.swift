@@ -213,6 +213,13 @@ final class CacheRegistry {
         entries.allSatisfy { $0.stats().count == 0 }
     }
 
+    func isEmpty(group: String) -> Bool {
+        entries.allSatisfy {
+            !$0.groups.contains(group)
+                || $0.stats().count == 0
+        }
+    }
+
     /// PerfLog cache line, from the same registry
     /// reclaim walks (no invisible resident cache).
     func statsLine() -> String {

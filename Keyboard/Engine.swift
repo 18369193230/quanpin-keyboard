@@ -2607,12 +2607,19 @@ final class Engine {
     /// shuangpin-only caches on quanpin appear.
     /// Shared state stays (pair/assoc, overlay and
     /// wordFreq mappings, learning, DictionaryDB);
-    /// rebuilt lazily on switch back.
-    func releaseShuangpinOnlyCaches() {
+    /// rebuilt lazily on switch back. Returns
+    /// whether anything was freed (caller reliefs
+    /// the arena at the mode boundary).
+    @discardableResult
+    func releaseShuangpinOnlyCaches() -> Bool {
         accessLock.lock()
         defer { accessLock.unlock() }
+        let freed = !cacheRegistry.isEmpty(
+            group: "shuangpinOnly")
+            || !pairMemoScratch.isEmpty
         cacheRegistry.clear(group: "shuangpinOnly")
         pairMemoScratch = [:]
+        return freed
     }
 
     /// Dictionary file reopened by quanpin: drop

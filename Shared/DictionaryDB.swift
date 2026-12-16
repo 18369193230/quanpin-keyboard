@@ -180,11 +180,19 @@ final class DictionaryDB {
         }
         var rows: [T] = []
         // Every caller binds LIMIT last (entriesSQL
-        // template): reserve it instead of growing
+        // template): reserve instead of growing
         // 0->1->2->4... through realloc copies on
         // every query, both modes, every keystroke.
+        // Capped at 64: limits run to 300 but most
+        // pages return far fewer rows, and reserving
+        // the full limit allocated up to ~17KB of
+        // transient array per query (25k queries in
+        // the 2026-12-16 mixed session) interleaved
+        // with resident allocations -- arena
+        // fragmentation churn. Full pages realloc
+        // once or twice past 64, the rare case.
         if case .int(let limit) = binds.last {
-            rows.reserveCapacity(min(limit, 1024))
+            rows.reserveCapacity(min(limit, 64))
         }
         while sqlite3_step(stmt) == SQLITE_ROW {
             if let row = map(stmt) { rows.append(row) }

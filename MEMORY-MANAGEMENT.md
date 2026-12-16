@@ -381,3 +381,17 @@ releaseTransientScratch（lastBeam dp/arena ≤12000 节点 + pairMemo 桶表）
   prefix/联想 fetch 不计）；qpPair 改报共享 memo 占用，双拼会话
   qpQuery/qpEdge/qpCand/qpChar/qpLearn 须全 0，qpPair 可有数据
   （双模式共享）。
+- 模式释放边界 relief（2026-12-16 真机混合会话 mem 36.0→47.2、
+  frag 61.7→66.1、allocated 84→92、qp 缓存已清零、vc=4/keys=33）：
+  vc 是系统保留骨架、只有一棵树活着（keys/candBtn/panels 证明），
+  治理没被绕过；平台涨幅是全拼会话 churn（query 25005 次）+
+  模式释放只清缓存不 relief——重面板关闭有「先 relief 再贴新面板」，
+  模式释放这条边界漏了，释放的页留在 arena、新模式在其上分配、
+  平台逐次切换棘轮上升。修：两引擎模式释放返回是否真释放，
+  appear 时释放过就 relief（同一边界规则）。另三处并回统一机制：
+  DictionaryDB.query 预留容量封顶 64（LIMIT 到 300 全预留是每查询
+  约 17KB 临时数组 churn）；cursorDrag 宿主上下文缓存进 VC 注册表
+  （拖动被 hide 打断时整份上下文留在闲置 VC 上）；arena sweep 的
+  展开池裁剪改走 trimExpandPoolsToQuota(buttonCap:) 单点（原手写
+  只裁按钮池、行/分隔/侧栏池 sweep 永不裁），expandFull 改走
+  注册表 group 清。未真机验。

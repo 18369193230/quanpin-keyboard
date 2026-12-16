@@ -668,6 +668,20 @@ private var rerankWork: DispatchWorkItem?
                 let context = self?.cachedContextBefore
                 return (context == nil ? 0 : 1,
                         context?.utf8.count ?? 0) })
+        // Cursor-drag host-context cache: drag-scoped,
+        // but a drag interrupted by hide left the
+        // whole host context resident on a retained
+        // idle controller (teardown walked only the
+        // registry, and this was in no list).
+        registry.register("cursorDrag",
+            clear: { [weak self] in
+                self?.cursorDragText = nil
+                self?.cursorDragBeforeCount = nil
+                self?.cursorDragAfterCount = nil },
+            stats: { [weak self] in
+                let text = self?.cursorDragText
+                return (text == nil ? 0 : 1,
+                        (text?.count ?? 0) * 16) })
         return registry
     }()
 
@@ -1056,15 +1070,30 @@ private var rerankWork: DispatchWorkItem?
         // both modes, but its shuangpin-only lane
         // caches release in quanpin mode, symmetric
         // with quanpin releasing in shuangpin mode.
+        // Mode release is a reclaim boundary like
+        // heavy-panel close (relief before the
+        // incoming tree/mode allocates over the freed
+        // pages): it freed the inactive engine's
+        // caches + learning with no relief, so the
+        // pages stayed in the arena and the platform
+        // ratcheted across mode switches (2026-12-16
+        // mixed session mem 36.0 -> 47.2, qp caches
+        // already zero, allocated 84 -> 92).
+        let modeFreed: Bool
         if isQuanpin {
             if QuanpinEngine.shared
                 .reloadIfDictionaryChanged(),
                !buffer.isEmpty {
                 scheduleCandidateRefresh()
             }
-            Engine.shared.releaseShuangpinOnlyCaches()
+            modeFreed = Engine.shared
+                .releaseShuangpinOnlyCaches()
         } else {
-            QuanpinEngine.shared.releaseIfResident()
+            modeFreed = QuanpinEngine.shared
+                .releaseIfResident()
+        }
+        if modeFreed {
+            malloc_zone_pressure_relief(nil, 0)
         }
         letterKeyButtons = letterKeyButtons.filter {
             $0.superview != nil
@@ -1232,11 +1261,18 @@ private var rerankWork: DispatchWorkItem?
     /// Cap what stays pooled (MEMORY-MANAGEMENT.md
     /// quota) on hide AND on expand close, not just
     /// hide; the next expansion re-pools on demand.
-    private func trimExpandPoolsToQuota() {
+    /// One pool-quota mechanism for every caller
+    /// (hide/close keep 96 buttons warm; the arena
+    /// sweep keeps a strip-sized 32 -- the sweep
+    /// used to hand-roll its own button-only cap and
+    /// never trimmed row/separator/sidebar pools).
+    private func trimExpandPoolsToQuota(
+        buttonCap: Int = 96
+    ) {
         guard !candidateExpanded else { return }
-        if expandButtonPool.count > 96 {
+        if expandButtonPool.count > buttonCap {
             expandButtonPool.removeLast(
-                expandButtonPool.count - 96)
+                expandButtonPool.count - buttonCap)
         }
         if expandRowPool.count > 32 {
             expandRowPool.removeLast(
@@ -5131,14 +5167,12 @@ private var rerankWork: DispatchWorkItem?
         // time keep only a strip-sized warm set (device
         // candBtn 108 in the mem 55.3 log, pool quota 96
         // plus strip). Next expansion re-pools on demand,
-        // chunked, so no typing-path cost.
+        // chunked, so no typing-path cost. Same quota
+        // mechanism as hide/close, tighter button cap;
+        // expand-full list clears through the registry.
         if !candidateExpanded {
-            if expandButtonPool.count > 32 {
-                expandButtonPool.removeLast(
-                    expandButtonPool.count - 32)
-            }
-            expandFullCache = []
-            expandFullCacheKey = ""
+            trimExpandPoolsToQuota(buttonCap: 32)
+            cacheRegistry.clear(group: "expandFull")
         }
         // Between sentences the beam dp/arena scratch is
         // dead weight pinning arena pages; mid-sentence

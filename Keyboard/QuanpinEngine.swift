@@ -640,11 +640,17 @@ final class QuanpinEngine {
     /// 2026-12-15). Learning unloads after flushing
     /// (failed flush keeps it); shared DictionaryDB
     /// stays open. No-op when already released.
-    func releaseIfResident() {
+    /// Returns whether anything was freed, so the
+    /// caller can relief the arena at this boundary
+    /// (same rule as heavy-panel close: freed pages
+    /// return before the incoming mode allocates
+    /// over them, or the platform ratchets).
+    @discardableResult
+    func releaseIfResident() -> Bool {
         lock.lock()
         defer { lock.unlock() }
         guard !cacheRegistry.isEmpty
-            || learningLoaded else { return }
+            || learningLoaded else { return false }
         cacheRegistry.clearAll()
         if learningDirty {
             if LearningStore.write(
@@ -661,6 +667,7 @@ final class QuanpinEngine {
         dbChecked = false
         generationValue &+= 1
         PerfLog.recordCounter("qpModeRelease")
+        return true
     }
 
     func trimCaches() {
