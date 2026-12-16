@@ -2260,7 +2260,7 @@ private var rerankWork: DispatchWorkItem?
             : String(buffer.prefix(expandFilterConsumed))
         let fullKey = filterBuffer + "\u{1}" + lastCommittedWord
             + "\u{1}\(engineGeneration)"
-        let baseCandidates: [Candidate]
+        var baseCandidates: [Candidate]
         if expandFullCacheKey == fullKey {
             baseCandidates = expandFullCache
         } else {
@@ -2285,6 +2285,13 @@ private var rerankWork: DispatchWorkItem?
                 }
             prepareExpandFullAsync(
                 key: fullKey, filterBuffer: filterBuffer)
+        }
+        // Same cloud merge as the strip (unfiltered grid
+        // only): the full set is engine-only, so without
+        // this the yellow-cloud words vanished from the
+        // grid the moment the async full set landed.
+        if expandFilterConsumed == 0 {
+            mergeCloudDictCandidates(into: &baseCandidates)
         }
         // One candidate order, two generation depths: the
         // head set's first 20 rows are the full set's first
@@ -5402,8 +5409,17 @@ private var rerankWork: DispatchWorkItem?
         let generation = cloudDictGeneration
         let snapshot = buffer
         let quanpin = isQuanpin
-        if cloudDictBuffer != snapshot
-            || cloudDictQuanpin != quanpin {
+        // Stored cloud words stay valid while the buffer
+        // extends their snapshot: they become partial
+        // candidates for the longer buffer instead of
+        // vanishing the moment typing continues (the
+        // 2026-12-16 device log merged 2 cloud words the
+        // user never saw -- continuous typing cleared
+        // them before the strip could show them).
+        if cloudDictQuanpin != quanpin
+            || !(cloudDictBuffer.map {
+                snapshot.hasPrefix($0)
+            } ?? false) {
             cloudDictBuffer = nil
             cloudDictCandidates = []
         }
@@ -5438,28 +5454,59 @@ private var rerankWork: DispatchWorkItem?
             return
         }
         cloudDictTask = Task { [weak self] in
-            // 400ms debounce: skip buffers the user is still
-            // typing through; cloud-dictionary words merge late by design
-            // and a request per short pause is sustained radio
-            // load while typing.
-            let debounceMs: UInt64 = [400, 1000, 2000][self?.heatTier ?? 0]
+            // 120ms debounce: a pause is the trigger, not a
+            // wait. The user pays traffic for these words;
+            // at 400ms continuous typing never paused long
+            // enough at a word-length buffer for the cloud
+            // to surface at all. Heat still stretches it.
+            let debounceMs: UInt64 = [120, 600, 1200][self?.heatTier ?? 0]
             try? await Task.sleep(
                 nanoseconds: debounceMs * 1_000_000)
             // A newer buffer cancels this task; the generation
             // and buffer are re-checked on the main actor when
             // the response lands.
             guard !Task.isCancelled, let self else { return }
-            var components = URLComponents(
-                string: "https://jtcdm.xyz/shuangpin/cloud")!
-            components.queryItems = [
-                URLQueryItem(name: "q", value: snapshot),
-                URLQueryItem(name: "limit", value: "20"),
-                URLQueryItem(name: "mode",
-                             value: quanpin ? "quanpin"
-                                            : "shuangpin")
-            ]
-            guard let url = components.url else { return }
-            var request = URLRequest(url: url)
+            // Segment queries for long buffers: the whole
+            // sentence code exact-matches nothing in the
+            // cloud dictionary (device log: q=hdypiull
+            // returned=0), so also query the word-length
+            // prefixes -- their exact words merge as
+            // partial candidates. At most two extra
+            // requests, same endpoint and privacy shape
+            // (code prefixes only, never context text;
+            // context scoring stays on-device in rerank).
+            var queries = [snapshot]
+            if quanpin {
+                if snapshot.count > 8 {
+                    queries.append(
+                        String(snapshot.prefix(8)))
+                }
+            } else {
+                for length in [6, 4]
+                where snapshot.count > length {
+                    queries.append(
+                        String(snapshot.prefix(length)))
+                }
+            }
+            func makeRequest(_ query: String) -> URLRequest? {
+                var components = URLComponents(
+                    string: "https://jtcdm.xyz/shuangpin/cloud")!
+                components.queryItems = [
+                    URLQueryItem(name: "q", value: query),
+                    URLQueryItem(name: "limit", value: "20"),
+                    URLQueryItem(name: "mode",
+                                 value: quanpin ? "quanpin"
+                                                : "shuangpin")
+                ]
+                guard let url = components.url else {
+                    return nil
+                }
+                var request = URLRequest(url: url)
+                request.timeoutInterval = 2.5
+                return request
+            }
+            guard makeRequest(snapshot) != nil
+            else { return }
             // 2.5s, not 0.8s: the debounce already gates
             // request rate, and a cold TLS handshake plus
             // a slow radio leg routinely eats 0.8s whole
@@ -5470,7 +5517,6 @@ private var rerankWork: DispatchWorkItem?
             // Stale responses are dropped by generation,
             // so a longer budget cannot merge late words
             // into a newer buffer.
-            request.timeoutInterval = 2.5
             struct CloudWord: Decodable {
                 let word: String
                 let score: Int
@@ -5478,17 +5524,27 @@ private var rerankWork: DispatchWorkItem?
             }
             PerfLog.recordCounter("cloudReq")
             let fetchT0 = CFAbsoluteTimeGetCurrent()
-            let words: [CloudWord]
+            // (query, word) pairs: a segment word's consumed
+            // is its own query length, so it lands as a
+            // partial candidate of the full buffer.
+            var fetched: [(String, CloudWord)] = []
             do {
-                let (data, response) = try await Self
-                    .cloudDictSession.data(for: request)
-                let status = (response as? HTTPURLResponse)?
-                    .statusCode ?? -1
-                guard status == 200 else {
-                    throw URLError(.badServerResponse)
+                for query in queries {
+                    guard let segmentRequest =
+                        makeRequest(query) else { continue }
+                    let (data, response) = try await Self
+                        .cloudDictSession
+                        .data(for: segmentRequest)
+                    let status = (response
+                        as? HTTPURLResponse)?
+                        .statusCode ?? -1
+                    guard status == 200 else {
+                        throw URLError(.badServerResponse)
+                    }
+                    let decoded = try JSONDecoder().decode(
+                        [CloudWord].self, from: data)
+                    fetched += decoded.map { (query, $0) }
                 }
-                words = try JSONDecoder().decode(
-                    [CloudWord].self, from: data)
             } catch {
                 // A cancelled task is a newer buffer, not a
                 // failure: it must not arm retry suppression
@@ -5514,85 +5570,132 @@ private var rerankWork: DispatchWorkItem?
             let fetchMs = (CFAbsoluteTimeGetCurrent()
                 - fetchT0) * 1000
             await MainActor.run {
+                // The buffer may have grown during the
+                // fetch; the words are still valid partial
+                // candidates for the extended buffer.
                 guard generation == self.cloudDictGeneration,
-                      self.buffer == snapshot,
+                      self.buffer.hasPrefix(snapshot),
                       self.isQuanpin == quanpin else { return }
                 self.cloudDictBuffer = snapshot
                 self.cloudDictQuanpin = quanpin
                 // Exact matches only: long-word prefix
                 // completions from the server (条码标签 for
                 // tc'ma) are dropped, same as the local lane.
-                self.cloudDictCandidates = words.compactMap { item in
+                var seenWords = MergeTable<String, Bool>(
+                    policy: .firstWins)
+                self.cloudDictCandidates =
+                    fetched.compactMap { query, item in
                     guard !item.word.isEmpty,
-                          item.consumed <= snapshot.count
+                          item.consumed <= query.count,
+                          seenWords.offer(item.word, true)
                     else { return nil }
                     return Candidate(
                         text: item.word,
                         consumed: min(max(item.consumed, 1),
-                                      snapshot.count),
+                                      query.count),
                         score: item.score,
                         source: .cloudDict)
                 }
                 PerfLog.cloudLine = String(
                     format: "cloudDict: ok q=%@ mode=%@ "
-                        + "ms=%.0f returned=%d kept=%d",
+                        + "ms=%.0f returned=%d kept=%d words=%@",
                     snapshot,
                     quanpin ? "quanpin" : "shuangpin",
-                    fetchMs, words.count,
-                    self.cloudDictCandidates.count)
+                    fetchMs, fetched.count,
+                    self.cloudDictCandidates.count,
+                    self.cloudDictCandidates
+                        .prefix(5).map(\.text)
+                        .joined(separator: "/"))
                 self.mergeCloudDictCandidates()
             }
         }
     }
 
-    /// Insert stored cloud-dictionary words into the current list by score,
-    /// never at index 0 (the local first choice, and an LLM
-    /// sentence when present, keep the head) and never
-    /// duplicating a word the local list already shows.
-    /// Idempotent: safe to call after every local refresh.
-    private func mergeCloudDictCandidates(refresh: Bool = true) {
+    /// Cloud quality gate, before any position claim.
+    /// Cloud scores share the local log-frequency scale,
+    /// but 98% of cloud rows sit at the 3800 floor (no
+    /// frequency evidence): offline audit of 400 sampled
+    /// two-syllable codes found floor words are mostly
+    /// junk next to a local exact word, while score>=4500
+    /// words carry real frequency. So: a strong cloud
+    /// word (score>=4500) always earns the head; a floor
+    /// word merges only into a coverage gap (no local
+    /// exact candidate for its consumed length) or as a
+    /// 3+ character exact word, where an exact cloud hit
+    /// is itself evidence. Quality first -- only then
+    /// does position get aggressive.
+    private static func cloudWordPassesGate(
+        _ cloud: Candidate, localExactConsumed: Set<Int>
+    ) -> Bool {
+        if cloud.score >= 4500 { return true }
+        if !localExactConsumed.contains(cloud.consumed) {
+            return true
+        }
+        return cloud.text.count >= 3 && cloud.score >= 3800
+    }
+
+    /// Merge stored cloud words into a candidate list:
+    /// quality-gated, then straight into the visible
+    /// head (index 1, or index 0 when a full-consumed
+    /// strong cloud word outscores the local first
+    /// choice on the shared scale). Never duplicates a
+    /// word the list already shows (a local word keeps
+    /// its local identity; the marker means the cloud
+    /// supplied it). Shared by the strip list and the
+    /// expanded grid so the marker and position agree
+    /// on every presentation path. Returns merged count.
+    @discardableResult
+    private func mergeCloudDictCandidates(
+        into list: inout [Candidate]
+    ) -> Int {
         guard cloudDictQuanpin == isQuanpin,
-              cloudDictBuffer == buffer,
-              candidatesBuffer == buffer,
+              let stored = cloudDictBuffer,
+              buffer.hasPrefix(stored),
               !cloudDictCandidates.isEmpty
-        else { return }
-        // Merge even inside the fast-type window: the data has
-        // to be in the list the timer will show. Only the strip
-        // rebuild waits. Cloud-dictionary words still never take index 0.
+        else { return 0 }
         var seen = MergeTable<String, Bool>(
             policy: .firstWins)
-        for candidate in candidates {
+        var localExactConsumed = Set<Int>()
+        for candidate in list {
             seen.offer(candidate.text, true)
+            if candidate.source == .exact {
+                localExactConsumed.insert(candidate.consumed)
+            }
         }
-        var changed = false
-        // Fixed position after the local head, not by score:
-        // cloud scores (3800-5077) and beam sentence scores
-        // (a few hundred after the boundary cost) are not on
-        // one scale, and score insertion let cold cloud-dictionary words
-        // jump ahead of local sentences. Cloud fills coverage
-        // gaps; it does not compete for the front. Index 3,
-        // not 8: the strip shows five or six candidates
-        // before scrolling, so index 8 buried every cloud
-        // word past the visible edge (2026-12-16 device:
-        // yellow cloud never seen in either mode). The
-        // local top three keep their places; at most three
-        // cloud words merge, so a junk-heavy response
-        // cannot flood the strip either.
-        var insertAt = min(3, candidates.count)
+        let gated = cloudDictCandidates
+            .filter {
+                Self.cloudWordPassesGate(
+                    $0,
+                    localExactConsumed: localExactConsumed)
+            }
+            .sorted { $0.score > $1.score }
+        var insertAt = min(1, list.count)
+        if let best = gated.first,
+           best.consumed == buffer.count,
+           best.score >= 4500,
+           let top = list.first,
+           top.source == .exact,
+           best.score > top.score {
+            insertAt = 0
+        }
         var merged = 0
-        for cloud in cloudDictCandidates.sorted(
-            by: { $0.score > $1.score }) {
+        for cloud in gated {
             guard merged < 3,
                   seen.offer(cloud.text, true) else { continue }
-            candidates.insert(cloud, at: insertAt)
+            list.insert(cloud, at: insertAt)
             insertAt += 1
             merged += 1
-            changed = true
         }
-        if merged > 0 {
-            PerfLog.recordCounter("cloudMerged", by: merged)
-        }
-        guard changed else { return }
+        return merged
+    }
+
+    /// Strip-list merge with refresh handling.
+    /// Idempotent: safe to call after every local refresh.
+    private func mergeCloudDictCandidates(refresh: Bool = true) {
+        guard candidatesBuffer == buffer else { return }
+        let merged = mergeCloudDictCandidates(into: &candidates)
+        guard merged > 0 else { return }
+        PerfLog.recordCounter("cloudMerged", by: merged)
         // refresh:false callers rebuild or schedule themselves
         // (local landing, flush, the timer); scheduling here too
         // left a stray timer that rebuilt the strip after commit.
