@@ -2033,7 +2033,6 @@ private var rerankWork: DispatchWorkItem?
             PerfLog.recordStage(
                 quanpin ? "full-qp" : "full-sp", fullT0)
             DispatchQueue.main.async {
-                guard let self else { return }
                 if self.expandFullInFlightKey == key {
                     self.expandFullInFlightKey = ""
                 }
