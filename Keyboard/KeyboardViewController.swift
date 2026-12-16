@@ -702,4 +702,57 @@ var rerankWork: DispatchWorkItem?
     /// committedContextBefore() reads the host and after our
     /// own inserts. Rerank prefers this over a host read.
     var cachedContextBefore: String?
+
+    deinit {
+        memoryPressureSource?.cancel()
+        // A controller deiniting without a final disappear
+        // left its 0.5s clipboard timer in the runloop
+        // forever (weak capture, empty ticks) plus the
+        // pasteboard observer and pending strip work.
+        clipboardTimer?.invalidate()
+        stripRefreshTimer?.invalidate()
+        rerankWork?.cancel()
+        stripResetWork?.cancel()
+        if let pasteboardObserver {
+            NotificationCenter.default.removeObserver(
+                pasteboardObserver)
+        }
+        // Leak fix: live: counters showed a full view tree
+        // (cached letters+numbers keys, strip buttons, last
+        // panel) surviving after this controller deinit.
+        // The root view outlives the controller (held
+        // outside this code), and everything under it
+        // stayed with it. Detach the subtree and the
+        // gesture recognizers (their target is this
+        // controller) so only the empty root can remain.
+        if let root = viewIfLoaded {
+            let detach = {
+                root.gestureRecognizers?.forEach {
+                    root.removeGestureRecognizer($0)
+                }
+                root.subviews.forEach { $0.removeFromSuperview() }
+            }
+            // Return the detached tree's arena pages:
+            // teardown on disappear already relieves, but
+            // a controller deiniting without a final
+            // disappear (or after it) left its freed tree
+            // sitting in the arena.
+            if Thread.isMainThread {
+                detach()
+                ArenaRelief.boundary()
+            } else {
+                DispatchQueue.main.async {
+                    detach()
+                    ArenaRelief.boundary()
+                }
+            }
+        }
+        if countedLive { PerfLog.liveControllers -= 1 }
+        if let overlayObserver {
+            NotificationCenter.default.removeObserver(
+                overlayObserver)
+        }
+        PerfLog.controllerDeinitCount += 1
+        PerfLog.recordLifecycle("deinit")
+    }
 }
