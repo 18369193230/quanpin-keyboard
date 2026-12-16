@@ -984,3 +984,98 @@ Other classes fit: tail-complete 74/131 top1/top5
 Syl-mid remains the weakest position class; the
 remaining gap is re-segmentation competition the
 rerank head must arbitrate. Device owed.
+## Merged-engine stage 2: beam head top5 + English mixed (2026-12-16)
+
+Stage 1 parity (eval_merge, gram on, unified_dict.db):
+merged path top1 182/228 top5 204/228 vs shuangpin
+179/211. Diagnosis: gram-saturated variants filled
+the head (gram extra 25% of taken, up to ~500, on
+top of gram already in the per-syllable average),
+same-prefix sentence paths were pruned mid-buffer
+(prefix cap 3), and long compositions sat below
+the word scale at intercept 2600. A suffix cap in
+beam pruning was swept and rejected (top1 -1, no
+top5 gain); length-scaled intercept was swept and
+rejected (top5 209 max: short sentences need the
+raise too).
+
+Joint refit (merge head + audit fit halves, test
+reported): segBeamIntercept 2600 -> 3400 only
+together with correction lanes moving by the same
+scale -- typoBeamIntercept 1400 -> 2200,
+typoSegBeamIntercept 200 -> 1000, probe penalty
+900 -> 0, final-equivalence 600 penalty -> 400
+bonus, probe margin 500 -> 1300 -- plus gram
+extra 25 -> 5 and beam mid prefix cap 3 -> 5.
+Flat intercept alone: typo fit top1 168 -> 136.
+Exact-correction penalty and diversity stay at
+1200/25: moving either regressed mixed/lowfreq
+fit top1 by 4/2 or the sentence head. Result:
+merge top1/top5 180/211 (target >= 179/211).
+Audit top5 (fit/test) no class regresses:
+short-jianpin 81->82/88, mixed 114/135 held,
+exact-vs-prefix held, typo 192->197/208 held,
+typo-vowel 177->182/168->169, jianpin-units held,
+tail-complete 133->140/146->157, lowfreq held,
+composition 178->185/176->181, typo-long
+59->63/56->59, sp-misinput garbage 10/14 held.
+Small top1 costs: short-jianpin test 33 -> 32,
+tail-complete fit 85 -> 84; typo top16 -2/-1,
+mixed test top16 -1. eval_quanpin sentences
+24/33 -> 26/33 top1 (base db; czg/guandogzhu
+guards fail before and after on this db).
+
+English mixed input retained as a lane, not a
+beam feature: common-English raw letters second,
+Chinese exact-word prefix + exact English
+word-list tail second (Engine position rules,
+shared EnglishWordList.commonEnglish + lookup;
+whole-buffer common/exact evidence suppresses
+the split guess). Merged path runs these lanes
+on the raw code buffer before decoding, so
+hfnice -> 很nice is unchanged; quanpin buffer
+hennice -> 很nice is the same lane on pinyin.
+New audit class en-mixed (common-whole / mixed
+1-2 syllable prefix / noise / incomplete-tail,
+fit/test split): pass 261/262 fit, 263/263 test;
+QP_ENGLISH=0 control passes 140/140 (noise +
+incomplete only). Preview shares the English
+logic in both modes; association after an English
+commit is the existing shared lane (no entry, no
+suggestions). Device owed: English position feel
+in quanpin mode, qp compute (mixed lane word-list
+probes are binary search; dictionary query only
+on a tail hit).
+
+### Stage 2 x prefix-curve joint resolution
+
+Merged on top of the prefix-curve batch: both
+mechanisms kept (partial-final beam edge +
+complete-tail pen 1000, English mixed lane, stage 2
+joint intercept refit). tailCompleteExtra stays 0
+(prefix-curve refit; stage 2 had fitted 2400
+against the pre-curve baseline).
+
+Joint retest (gram on, unified_dict.db): naive
+union merge 179/211 but partial-continuation
+top5 fit/test 399/426 vs prefix batch 413/432 --
+the 3400 intercept boosts beam re-segmentation
+over honest continuation/commit at exact-word
+head + 1-2 letter tail buffers. One unified
+feature fitted on partial-continuation fit,
+checked on test + tail-complete + merge: exact
+<=2-syllable word head + non-particle tail
+(a/ba/ma/ne/sha are finished-reading evidence)
+tapers the seg intercept by 400 and drops the
+partial-final complete-tail pen 1000 -> 600
+there. Result: merge 179/211 held,
+partial-continuation fit 234/414 test 252/442
+(top1/top5, both above the prefix batch),
+en-mixed 261/262 + 263/263 held, all other
+audit classes at stage 2 numbers; tail-complete
+fit/test top5 138/155 vs stage 2 140/156 is the
+recorded cost (corpus4 alternate-parse heads).
+Swept and rejected: flat pen 150/300 (merge top1
+178), flat intercept 3000/3200 (merge top5 209),
+gram extra 10/15, mid prefix 4, typo intercepts
+down -- each broke a held class.

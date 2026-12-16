@@ -224,11 +224,18 @@ final class QuanpinEngine {
     /// penalty onto the word scale (fitted 1400 on
     /// eval_audit typo-long fit; the old normalised
     /// score buried it under prefix exact words and
-    /// the rerank head never saw it). Segmentable
-    /// probe compositions pay the probe penalty
-    /// instead (200, audit-identical 200/800).
-    private static let typoBeamIntercept = 1400
-    private static let typoSegBeamIntercept = 200
+    /// the rerank head never saw it). Merged-engine
+    /// stage 2 joint refit with segBeamIntercept
+    /// 3400: correction lanes move by the same scale
+    /// (2200/1000, probe penalty 0,
+    /// final-equivalence bonus 400, probe margin
+    /// 1300) or the intercept raise buries
+    /// corrections (typo fit top1 168 -> 136 flat,
+    /// held joint; tools/FITTING.md).
+    private static let typoBeamIntercept = 2200
+    private static let typoSegBeamIntercept = 1000
+    /// One-edit exact-word correction penalty.
+    private static let typoExactPenalty = 1200
     /// Per uncovered letter beyond two, corrected
     /// compositions sink: a wrong-mode code still
     /// beams a sentence out of initials edges, and
@@ -301,11 +308,8 @@ final class QuanpinEngine {
     /// per shared neighbour beyond the first, capped.
     /// Breaks variant strings （开/可/快/空数据，
     /// 常见品/拼/贫， X还有） without touching model
-    /// scores. Fitted 45/free-1: audit top-8 max
-    /// same-family count 5-7 -> 3-4, device guards
-    /// （候选词/存在感 ranks) unchanged; 60+ buried
-    /// 候选词. Head-bounded so the greedy pass stays
-    /// off the per-key cost curve.
+    /// scores. Head-bounded so the greedy pass
+    /// stays off the per-key cost curve.
     private static let diversityPenalty = 25
     private static let diversityCap = 480
     private static let diversityFree = 1
@@ -326,18 +330,19 @@ final class QuanpinEngine {
     /// query-cache entries shrink ~4x (fat tail entries
     /// were evicting the span working set).
     private static let tailFetchLimit = 48
-    /// Segmentable-buffer typo probe penalty: 900,
-    /// refitted jointly with the final-equivalence
-    /// probe (600) on the typo-vowel audit including
-    /// the final-swap stratum (tools/FITTING.md).
-    private static let typoSegPenalty = 900
+    /// Segmentable-buffer typo probe penalty: 0 in
+    /// the stage 2 joint refit (was 900; the
+    /// final-equivalence probe carries a 400 bonus
+    /// instead of its old 600 penalty -- both move
+    /// with segBeamIntercept, tools/FITTING.md).
+    private static let typoSegPenalty = 0
     private static let typoSegMaxLetters = 12
     /// Probe admission margin: if the best variant
     /// exact word, penalty paid, still trails the best
     /// full-coverage candidate by more than this, the
     /// buffer is a sentence composition, not a typo --
     /// offer nothing and spend no beam calls.
-    private static let typoSegMargin = 500
+    private static let typoSegMargin = 1300
     /// Foundation review (2026-12-15, zheshisha /
     /// nikande): lane scores are not commensurable --
     /// exact words carry raw dictionary scores (~5500),
@@ -359,8 +364,9 @@ final class QuanpinEngine {
     ///   an intercept onto the word scale. Knee at 2000
     ///   in that batch; refitted to 2600 in the
     ///   foundation-audit batch with the exact-evidence
-    ///   intercept scaling (3200+ buries typo
-    ///   corrections; tools/FITTING.md).
+    ///   intercept scaling; stage 2 joint refit to
+    ///   3400 with the correction lanes moving by
+    ///   the same scale (tools/FITTING.md).
     /// Refitted to 0 on the prefix-curve +
     /// partial-continuation audit (2026-12-16): the
     /// 2400 penalty buried continuation words at
@@ -372,7 +378,21 @@ final class QuanpinEngine {
     /// syllable than a complete typed tail pays this
     /// (fitted: tail-complete guard vs syl-mid curve).
     private static let partialFinalCompletePen = 1000
-    private static let segBeamIntercept = 2600
+    /// Joint stage2 x prefix-curve refit (mirror
+    /// eval_quanpin.py, tools/FITTING.md): an exact
+    /// <=2-syllable word head + 1-2 letter non-particle
+    /// tail is typing the next word, not a finished
+    /// reading -- the beam re-segmentation intercept
+    /// tapers and the partial-final complete-tail
+    /// penalty drops there. Particle tails
+    /// (a/ba/ma/ne/sha) are finished-reading evidence
+    /// and keep both guards at full strength.
+    private static let partialFinalHeadwordPen = 600
+    private static let segHeadwordTaper = 400
+    private static let particleSyllables: Set<String> = [
+        "a", "ba", "ma", "ne", "sha",
+    ]
+    private static let segBeamIntercept = 3400
     /// Prefix-cap anchor evidence (2026-12-16 addon-name
     /// batch, mirror eval_quanpin.py): a full-coverage
     /// candidate whose frequency is the addon neutral
@@ -416,7 +436,7 @@ final class QuanpinEngine {
     /// - initials spans of 5-8 letters enter beam as
     ///   edges above a score floor (10072 rows never
     ///   could before).
-    /// - final-equivalence typo probe penalty per
+    /// - final-equivalence typo probe bonus per
     ///   swapped syllable, same admission margin.
     /// - beam normalised term for a multi-syllable
     ///   final edge vs single-char ending.
@@ -429,7 +449,7 @@ final class QuanpinEngine {
     private static let lowBandReserveMaxScore = 4000
     private static let beamInitialsMaxSpan = 8
     private static let beamInitialsFloor = 4800
-    private static let typoFinalPenalty = 600
+    private static let typoFinalBonus = 400
     private static let beamLastMultiBonus = 0
 
     // MARK: - State
@@ -1073,6 +1093,17 @@ final class QuanpinEngine {
             }
         }
         return reach[chars.count]
+    }
+
+    /// Head is an exact dictionary word of at most two
+    /// syllables (see partialFinalHeadwordPen).
+    private func headIsExactWord(_ head: String) -> Bool {
+        segmentations(head).contains {
+            $0.count <= 2
+                && !byPinyin(
+                    $0.joined(separator: " "),
+                    limit: 1).isEmpty
+        }
     }
 
     // MARK: - Segmentation
@@ -2136,18 +2167,17 @@ final class QuanpinEngine {
         // Syllable-count prior: for the same typed string,
         // jin-tian beats jin-ti-an; without it
         // high-frequency single chars win every split.
-        // Gram evidence counted again at 1/4 outside the
-        // per-syllable average: inside the average an
-        // attested collocation was worth ~167 in a
-        // 3-syllable composition, noise next to saturated
-        // edge scores (czg compositions clustered at
-        // ~4200 regardless of collocation). Fitted with
-        // gramPenalty 400 (unattested) offline: sentences
-        // top1/top3 25/27 -> 26/28, initials unchanged
-        // top1 (tools/FITTING.md).
+        // Gram evidence counted again outside the
+        // per-syllable average (inside it an attested
+        // collocation was worth ~167 in a 3-syllable
+        // composition). 1/4 originally; stage 2 joint
+        // refit to 1/20 on the merged sentence head:
+        // at 1/4 gram-saturated variants filled the
+        // head and the intended sentence fell out of
+        // the top 5 (tools/FITTING.md).
         (total - Self.beamWordPenalty * (words - 1))
             / max(1, syllables) - 350 * syllables
-            + bonusTaken / 4
+            + bonusTaken / 20
             + (lastSyllables >= 2
                ? Self.beamLastMultiBonus : 0)
     }
@@ -2595,12 +2625,12 @@ final class QuanpinEngine {
                         ? state.prefix2 + "\u{1}"
                         : state.prefix2
                     // Final bucket keeps 6 same-prefix
-                    // variants (intermediate 3): at 3 the
-                    // 4th variant （候选词 behind
-                    // 候选此/次/刺） never reached the
-                    // candidate list or rerank head.
+                    // variants, intermediate 5 (stage 2
+                    // refit from 3: same-prefix sentence
+                    // paths were pruned mid-buffer and
+                    // never reached the head).
                     if (perPrefix[prefix] ?? 0)
-                        >= (end == n ? 6 : 3) { continue }
+                        >= (end == n ? 6 : 5) { continue }
                     // Dedupe after the caps: a duplicate
                     // of a kept state shares its group
                     // and prefix, so cap-first ordering
@@ -2682,13 +2712,20 @@ final class QuanpinEngine {
             let topChars = charFreq.sorted {
                 $0.value > $1.value
             }.prefix(4)
+            let completePen = Self.syllables
+                .contains(tail) && tailLength <= 2
+                && !Self.particleSyllables.contains(tail)
+                && headIsExactWord(
+                    String(chars.prefix(pos)))
+                ? Self.partialFinalHeadwordPen
+                : Self.partialFinalCompletePen
             for state in states[pos].prefix(8)
             where !state.corrected && state.textCount > 0 {
                 for (word, freq) in topChars {
                     var eff = 4000
                         + (min(freq, 7500) - 4000) / 4
                     if Self.syllables.contains(tail) {
-                        eff -= Self.partialFinalCompletePen
+                        eff -= completePen
                     }
                     let bonus = min(
                         pairBonus(last: state.last,
@@ -3067,6 +3104,17 @@ final class QuanpinEngine {
                     // composition intent, beam onto the
                     // word scale (see segBeamIntercept).
                     intercept = Self.segBeamIntercept
+                    let chars = Array(buf)
+                    for cut in [n - 1, n - 2]
+                    where cut >= 2
+                        && !Self.particleSyllables
+                            .contains(
+                                String(chars[cut...]))
+                        && headIsExactWord(
+                            String(chars[..<cut])) {
+                        intercept -= Self.segHeadwordTaper
+                        break
+                    }
                 } else {
                     intercept = 0
                 }
@@ -3212,7 +3260,7 @@ final class QuanpinEngine {
                 for (word, score, low) in entry.rows
                     .sorted(by: { $0.1 > $1.1 })
                     .prefix(3) {
-                    offer(word, score - 1200, n, .fuzzy,
+                    offer(word, score - Self.typoExactPenalty, n, .fuzzy,
                           low)
                 }
             }
@@ -3234,12 +3282,12 @@ final class QuanpinEngine {
                     allowInitials: true
                 ).prefix(12)
                 where word.coverage * 2 >= variant.count {
-                    offer(word.word, word.score - 1200, n,
+                    offer(word.word, word.score - Self.typoExactPenalty, n,
                           .fuzzy, word.lowEvidence)
                 }
                 for (word, score, low) in
                     tailWords(variant).prefix(3) {
-                    offer(word, score - 1200, n, .fuzzy,
+                    offer(word, score - Self.typoExactPenalty, n, .fuzzy,
                           low)
                 }
             }
@@ -3292,7 +3340,7 @@ final class QuanpinEngine {
                                    Self.typoSegPenalty))
                 }
             }
-            if Self.typoFinalPenalty > 0 {
+            do {
                 // Final-equivalence variants of the
                 // as-typed segmentation, one swapped
                 // syllable each; same admission margin
@@ -3327,7 +3375,7 @@ final class QuanpinEngine {
                                 .max() {
                                 scored.append((
                                     bestRow, variant, rows,
-                                    Self.typoFinalPenalty))
+                                    -Self.typoFinalBonus))
                             }
                         }
                     }
@@ -3636,10 +3684,88 @@ final class QuanpinEngine {
             placed.append(contentsOf: tail)
             ranked = placed
         }
+        // English mixed input, Engine's position rules
+        // on the pinyin buffer (merged path runs the
+        // same lanes on the raw code buffer before
+        // decoding): common-English raw letters second,
+        // then Chinese+English mixed second, pushing
+        // raw to third. Space still commits the
+        // Chinese first candidate.
+        do {
+            var texts = Set(ranked.map(\.text))
+            let common = EnglishWordList.commonEnglish
+                .contains(buf)
+            if (common || ranked.isEmpty),
+               !texts.contains(buf) {
+                ranked.insert(
+                    Candidate(text: buf, consumed: n,
+                              score: 0),
+                    at: common ? min(1, ranked.count)
+                               : ranked.count)
+                texts.insert(buf)
+            }
+            let mixed = mixedCandidates(buf).filter {
+                !texts.contains($0.text)
+            }
+            if !mixed.isEmpty {
+                ranked.insert(
+                    contentsOf: mixed,
+                    at: min(1, ranked.count))
+            }
+        }
         ranked = Array(ranked.prefix(fullSet ? 400 : 80))
         candidateCache[cacheKey] = ranked
         PerfLog.recordStage("qp-finish", stageT0)
         return ranked
+    }
+
+    /// Chinese exact-word prefix (1-3 syllables of
+    /// full pinyin) + exact English word-list tail
+    /// (>= 3 letters, no completion: hennic gives
+    /// nothing). At most 2, best prefix score first;
+    /// the word list is checked before any dictionary
+    /// query, as in Engine.mixedCandidates. Whole-
+    /// buffer evidence beats a split guess: a common
+    /// English buffer or an exact Chinese whole word
+    /// suppresses the mixed lane.
+    private func mixedCandidates(
+        _ buf: String
+    ) -> [Candidate] {
+        let chars = Array(buf)
+        guard chars.count >= 5,
+              !EnglishWordList.commonEnglish.contains(buf)
+        else { return [] }
+        for seg in segmentations(buf)
+        where !byPinyin(seg.joined(separator: " "),
+                        limit: 1).isEmpty {
+            return []
+        }
+        var found: [Candidate] = []
+        for split in 2...(chars.count - 3) {
+            guard let english = EnglishWordList.shared
+                .lookup(String(chars[split...]))
+            else { continue }
+            var best: (String, Int)?
+            for seg in segmentations(
+                String(chars[..<split]))
+            where seg.count <= 3 {
+                for row in byPinyin(
+                    seg.joined(separator: " "), limit: 8) {
+                    if best == nil
+                        || row.freq > best!.1 {
+                        best = (row.word, row.freq)
+                    }
+                }
+            }
+            if let best {
+                found.append(Candidate(
+                    text: best.0 + english,
+                    consumed: chars.count,
+                    score: best.1))
+            }
+        }
+        found.sort { $0.score > $1.score }
+        return Array(found.prefix(2))
     }
 
     // MARK: - Learning (isolated from shuangpin)

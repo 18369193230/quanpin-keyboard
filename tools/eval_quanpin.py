@@ -122,7 +122,7 @@ BEAM_INTERCEPT_JIANPIN_ONLY = os.environ.get(
 # - beam-internal lane offsets for initials/mixed edges
 #   (a guessed span inside a composition is weaker
 #   evidence than the same span typed whole).
-BEAM_GRAM_EXTRA = _param("QP_BEAM_GRAM_EXTRA", 25)
+BEAM_GRAM_EXTRA = _param("QP_BEAM_GRAM_EXTRA", 5)
 BEAM_SYL_PENALTY = _param("QP_BEAM_SYL_PENALTY", 350)
 BEAM_FINAL_PREFIX_CAP = _param("QP_BEAM_FINAL_PREFIX_CAP", 6)
 BEAM_INITIALS_EXTRA = _param("QP_BEAM_INITIALS_EXTRA", 0)
@@ -224,7 +224,7 @@ BEAM_MID_KEEP = _param("QP_BEAM_MID_KEEP", 32)
 CORR_KEEP_MID = _param("QP_CORR_KEEP_MID", 16)
 CORR_KEEP_FINAL = _param("QP_CORR_KEEP_FINAL", 32)
 BEAM_MID_GROUP = _param("QP_BEAM_MID_GROUP", 24)
-BEAM_MID_PREFIX = _param("QP_BEAM_MID_PREFIX", 3)
+BEAM_MID_PREFIX = _param("QP_BEAM_MID_PREFIX", 5)
 TAIL_EXACT_EXTRA = _param("QP_TAIL_EXACT_EXTRA", 600)
 # 2026-12-15 short-jianpin/typo/learning batch knobs
 # (swept on tools/eval_audit.py fit halves; see
@@ -259,9 +259,9 @@ GUESS_SEG_PENALTY = _param("QP_GUESS_SEG_PENALTY", 600)
 # tokenization cap.
 TYPO_TYPING_GUARD = _param("QP_TYPO_TYPING_GUARD", 1)
 TYPO_GUARD_TAIL_MIN = _param("QP_TYPO_GUARD_TAIL_MIN", 2000)
-TYPO_SEG_MARGIN = _param("QP_TYPO_SEG_MARGIN", 500)
+TYPO_SEG_MARGIN = _param("QP_TYPO_SEG_MARGIN", 1300)
 TYPO_SEG_PROBE = _param("QP_TYPO_SEG_PROBE", 1)
-TYPO_SEG_PENALTY = _param("QP_TYPO_SEG_PENALTY", 900)
+TYPO_SEG_PENALTY = _param("QP_TYPO_SEG_PENALTY", 0)
 TYPO_SEG_MAXN = _param("QP_TYPO_SEG_MAXN", 12)
 TYPO_SEG_ROW_LIMIT = _param("QP_TYPO_SEG_ROW_LIMIT", 4)
 INT_COV_SCALE = _param("QP_INT_COV_SCALE", 1)
@@ -300,11 +300,25 @@ UNIT_PARSE_OFF = _param("QP_UNIT_PARSE_OFF", 0)
 # itself a complete syllable, while the
 # tail-complete guard class held without it.
 TAIL_COMPLETE_EXTRA = _param("QP_TAIL_COMPLETE_EXTRA", 0)
+# Merged-engine stage 2 joint refit (eval_merge
+# sentence head + eval_audit fit halves): intercept
+# 2600 -> 3400 only together with the correction
+# lanes moving by the same scale (TYPO_BEAM_INT
+# 1400 -> 2200, TYPO_SEG_BEAM_INT 200 -> 1000,
+# TYPO_SEG_PENALTY
+# 900 -> 0, TYPO_FINAL_PENALTY 600 -> -400, probe
+# margin 500 -> 1300), gram extra 25 -> 5,
+# beam mid prefix cap 3 -> 5. (Exact-correction
+# penalty and diversity stay: moving either
+# regressed mixed/lowfreq or the sentence head.)
+# Flat intercept alone: typo fit top1 168 -> 136;
+# joint: merge top1/top5 182/204 -> 180/211,
+# audit top5 no class regresses fit or test.
 # Head-length scaling: niha (1-syllable head) is the
 # normal mid-word state, ha -> hao completion must
 # stay; zheshisha (2-syllable head) reads finished.
 TAIL_COMPLETE_HEAD1 = _param("QP_TAIL_COMPLETE_HEAD1", 0)
-SEG_BEAM_INT = _param("QP_SEG_BEAM_INT", 2600)
+SEG_BEAM_INT = _param("QP_SEG_BEAM_INT", 3400)
 # 2026-12-16 foundation audit batch (fitted on the
 # lowfreq/composition audit classes + long-jianpin
 # fit; tools/FITTING.md). Exact-evidence features:
@@ -350,7 +364,7 @@ BEAM_INIT_FLOOR = _param("QP_BEAM_INIT_FLOOR", 4800)
 # per tokenization); swept on audit fit.
 INIT_FETCH = _param("QP_INIT_FETCH", 48)
 MIXED_LIMIT = _param("QP_MIXED_LIMIT", 24)
-TYPO_FINAL_PENALTY = _param("QP_TYPO_FINAL_PENALTY", 600)
+TYPO_FINAL_PENALTY = _param("QP_TYPO_FINAL_PENALTY", -400)
 BEAM_LAST_MULTI = _param("QP_BEAM_LAST_MULTI", 0)
 # Long-composition typo batch (2026-12-16): corrected
 # compositions were scored on the beam normalised
@@ -372,8 +386,13 @@ BEAM_LAST_MULTI = _param("QP_BEAM_LAST_MULTI", 0)
 # correction that does not touch the illegal segment
 # cannot fix it, so whole-buffer variant generation
 # was ~5x wasted work.
-TYPO_BEAM_INT = _param("QP_TYPO_BEAM_INT", 1400)
-TYPO_SEG_BEAM_INT = _param("QP_TYPO_SEG_BEAM_INT", 200)
+TYPO_BEAM_INT = _param("QP_TYPO_BEAM_INT", 2200)
+TYPO_SEG_BEAM_INT = _param("QP_TYPO_SEG_BEAM_INT", 1000)
+# One-edit exact-word correction penalty (fuzzy lane):
+# fitted jointly with the segmentable beam intercept
+# -- raising the intercept without moving this buries
+# corrections under as-typed beam compositions.
+TYPO_EXACT_PENALTY = _param("QP_TYPO_EXACT_PENALTY", 1200)
 TYPO_REGION = _param("QP_TYPO_REGION", 1)
 # Beam garbage admission on non-segmentable buffers:
 # a shuangpin code typed in quanpin mode still beams
@@ -415,6 +434,60 @@ MISINPUT_PEN = _param("QP_MISINPUT_PEN", 900)
 # tail-complete guard class).
 PARTIAL_FINAL_COMPLETE_PEN = _param(
     "QP_PARTIAL_FINAL_COMPLETE_PEN", 1000)
+# Joint stage2 x prefix-curve refit: the complete-tail
+# penalty guards finished readings (tail-complete /
+# sentence head), but when the head before the tail is
+# itself an exact dictionary word the user is typing
+# the next word (partial-continuation comp/cont
+# strata) and the guess is the honest reading; the
+# penalty there is the smaller head-word value.
+PARTIAL_FINAL_HEADWORD_PEN = _param(
+    "QP_PARTIAL_FINAL_HEADWORD_PEN", 600)
+# Exact-word head + 1-2 letter tail = typing the next
+# word; beam re-segmentation intercept tapers there
+# (partial-continuation vs sentence head joint fit).
+SEG_HEADWORD_TAPER = _param(
+    "QP_SEG_HEADWORD_TAPER", 400)
+# English mixed input (merged-engine stage 2, Engine
+# baseline): a common-English buffer offers the raw
+# letters second (space still commits the Chinese
+# first candidate); a Chinese exact-word prefix plus
+# an exact English word-list tail offers the mixed
+# candidate second. Same position rules and word
+# list (Keyboard/en_words.txt) as Engine; in the
+# merged path these lanes run on the raw buffer
+# before code decoding, and on the pinyin buffer
+# here. QP_ENGLISH=0 disables for guard comparison.
+ENGLISH = os.environ.get("QP_ENGLISH", "1") == "1"
+COMMON_ENGLISH = set(
+    "ok hi ai id ip tv pc app web wifi hello world "
+    "iphone android google apple yes no thanks thank "
+    "please sorry good great love happy time today "
+    "tomorrow name user data code test work home life "
+    "day night morning email phone video music photo "
+    "file link text word book food coffee money price "
+    "free new hot cool fun play game team city china "
+    "english chinese online update download upload "
+    "login password account message chat group friend "
+    "family school company project system design "
+    "market health".split())
+_EN_WORDS = None
+
+
+def en_lookup(word):
+    global _EN_WORDS
+    if _EN_WORDS is None:
+        _EN_WORDS = {}
+        path = os.path.join(ROOT, "Keyboard", "en_words.txt")
+        try:
+            with open(path) as f:
+                for line in f:
+                    line = line.strip()
+                    if line:
+                        _EN_WORDS.setdefault(line.lower(), line)
+        except OSError:
+            pass
+    return _EN_WORDS.get(word)
 
 
 class Gram:
@@ -1566,6 +1639,17 @@ class QuanpinEngine:
             top_chars = sorted(
                 chars.items(),
                 key=lambda kv: -kv[1])[:4]
+            complete_pen = PARTIAL_FINAL_COMPLETE_PEN
+            if tail in SYLLABLES and tail_len <= 2 \
+                    and tail not in ("a", "ba", "ma",
+                                     "ne", "sha") \
+                    and any(
+                    self.by_pinyin(" ".join(seg), 1)
+                    for seg in self.segmentations(
+                        buf[:pos])
+                    if len(seg) <= 2):
+                complete_pen = \
+                    PARTIAL_FINAL_HEADWORD_PEN
             for state in states.get(pos, [])[:8]:
                 if state[7] or not state[1]:
                     continue
@@ -1573,7 +1657,7 @@ class QuanpinEngine:
                     eff = int(4000 + (min(freq, 7500)
                                       - 4000) / 4)
                     eff += BEAM_SINGLE_PENALTY \
-                        - (PARTIAL_FINAL_COMPLETE_PEN
+                        - (complete_pen
                            if tail in SYLLABLES else 0)
                     key = (state[4], word, False)
                     if key not in self.pair_memo:
@@ -1859,6 +1943,18 @@ class QuanpinEngine:
                         intercept = intercept * INT_SHORT4 // 100
                 elif segs and not exact_exists:
                     intercept = SEG_BEAM_INT
+                    if SEG_HEADWORD_TAPER and any(
+                            self.by_pinyin(
+                                " ".join(seg), 1)
+                            for cut in (n - 1, n - 2)
+                            if cut >= 2
+                            and buf[cut:] not in (
+                                "a", "ba", "ma", "ne",
+                                "sha")
+                            for seg in self.segmentations(
+                                buf[:cut])
+                            if len(seg) <= 2):
+                        intercept -= SEG_HEADWORD_TAPER
                 else:
                     intercept = 0
                 if intercept and INT_EXACT_MIN < 100 \
@@ -1970,7 +2066,7 @@ class QuanpinEngine:
             for _best_sc, variant, rows in scored[:6]:
                 for word, score, low in sorted(
                         rows, key=lambda r: -r[1])[:3]:
-                    offer(word, score - 1200, n, "fuzzy",
+                    offer(word, score - TYPO_EXACT_PENALTY, n, "fuzzy",
                           low_evidence=low)
             # Tail completion of corrected variants: the
             # typed buffer may also end mid-syllable, so
@@ -1993,12 +2089,12 @@ class QuanpinEngine:
                         self.span_words(
                             variant, allow_initials=True)[:12]:
                     if cov * 2 >= len(variant):
-                        offer(word, score - 1200, n,
+                        offer(word, score - TYPO_EXACT_PENALTY, n,
                               "fuzzy", low_evidence=low)
                 
                 for word, score, low in \
                         self.tail_words(variant)[:3]:
-                    offer(word, score - 1200, n, "fuzzy",
+                    offer(word, score - TYPO_EXACT_PENALTY, n, "fuzzy",
                           low_evidence=low)
             uncov_pen = CORR_UNCOV_W * max(
                 0, n - self.syllable_coverage(buf) - 2)
@@ -2304,8 +2400,59 @@ class QuanpinEngine:
                     suf_count[chosen[0][-2:]] = \
                         suf_count.get(chosen[0][-2:], 0) + 1
             ranked = placed + tail
+        if ENGLISH:
+            # Raw English second for a common word (or
+            # appended when nothing Chinese matched),
+            # then mixed Chinese+English second, pushing
+            # raw to third -- Engine's exact order.
+            texts = {r[0] for r in ranked}
+            if (buf in COMMON_ENGLISH or not ranked) \
+                    and buf not in texts:
+                index = min(1, len(ranked)) \
+                    if buf in COMMON_ENGLISH else len(ranked)
+                ranked.insert(index, (buf, 0, n, "exact"))
+                texts.add(buf)
+            mixed = [m for m in self.mixed_candidates(buf)
+                     if m[0] not in texts]
+            if mixed:
+                at = min(1, len(ranked))
+                ranked[at:at] = mixed
         return [(t, s, c) for t, s, c, _ in
                 ranked[:400 if full_set else 80]]
+
+    def mixed_candidates(self, buf):
+        """Chinese exact-word prefix (1-3 syllables of
+        full pinyin) + exact English word-list tail
+        (>= 3 letters, no completion). At most 2, best
+        prefix score first; the word list is checked
+        before any dictionary query, as in Engine."""
+        if len(buf) < 5 or buf in COMMON_ENGLISH:
+            return []
+        # Whole-buffer evidence beats a split guess:
+        # an exact Chinese word reading the whole
+        # buffer is the intent, not prefix+English.
+        for seg in self.segmentations(buf):
+            if self.by_pinyin(" ".join(seg), 1):
+                return []
+        found = []
+        for split in range(2, len(buf) - 2):
+            english = en_lookup(buf[split:])
+            if english is None:
+                continue
+            best = None
+            for seg in self.segmentations(buf[:split]):
+                if len(seg) > 3:
+                    continue
+                for _p, word, score in self.by_pinyin(
+                        " ".join(seg), 8):
+                    freq = self.freq(score, word)
+                    if best is None or freq > best[1]:
+                        best = (word, freq)
+            if best is not None:
+                found.append((best[0] + english, best[1],
+                              len(buf), "exact"))
+        found.sort(key=lambda r: -r[1])
+        return found[:2]
 
 
 # (buffer, description, check) -- check receives the ranked

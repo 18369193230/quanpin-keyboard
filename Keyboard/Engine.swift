@@ -3756,11 +3756,11 @@ final class Engine {
         // Only for a real English word or when nothing Chinese
         // matched at all: inserting the raw letters into every
         // phrase (gudslp among 股东论/股东伦) is pure noise.
-        if Self.commonEnglish.contains(buffer) || result.isEmpty,
+        if EnglishWordList.commonEnglish.contains(buffer) || result.isEmpty,
            !result.contains(where: {
                $0.text == buffer && $0.consumed == buffer.count
            }) {
-            let index = Self.commonEnglish.contains(buffer)
+            let index = EnglishWordList.commonEnglish.contains(buffer)
                 ? min(1, result.count) : result.count
             result.insert(
                 Candidate(text: buffer, consumed: buffer.count, score: 0),
@@ -3934,29 +3934,6 @@ final class Engine {
         found.sort { $0.score > $1.score }
         return Array(found.prefix(2))
     }
-
-    /// Common English words for mixed input: when the buffer is
-    /// one of these, the raw letters rank second (visible, one
-    /// tap) instead of fifth. Space still commits Chinese first,
-    /// so a buffer that is also a valid double-pinyin code keeps
-    /// its Chinese behaviour.
-    private static let commonEnglish: Set<String> = [
-        "ok", "hi", "ai", "id", "ip", "tv", "pc", "app", "web",
-        "wifi", "hello", "world", "iphone", "android", "google",
-        "apple", "yes", "no", "thanks", "thank", "please", "sorry",
-        "good", "great", "love", "happy", "time", "today",
-        "tomorrow", "name", "user", "data", "code", "test",
-        "work", "home", "life", "day", "night", "morning",
-        "email", "phone", "video", "music", "photo", "file",
-        "link", "text", "word", "book", "food", "coffee",
-        "money", "price", "free", "new", "hot", "cool", "fun",
-        "play", "game", "team", "city", "china", "english",
-        "chinese", "online", "update", "download", "upload",
-        "login", "password", "account", "message", "chat",
-        "group", "friend", "family", "school", "company",
-        "project", "system", "design", "market", "health",
-    ]
-
 
     /// Whole-buffer candidates from replacing one letter with a neighbouring
     /// key (one typo), score penalised so exact matches normally win.

@@ -8,6 +8,31 @@ import Foundation
 final class EnglishWordList {
     static let shared = EnglishWordList()
 
+    /// Common English words for mixed input: when the
+    /// buffer is one of these, the raw letters rank
+    /// second (visible, one tap) instead of fifth.
+    /// Space still commits the Chinese first
+    /// candidate, so a buffer that is also a valid
+    /// code keeps its Chinese behaviour. Shared by
+    /// both engines (merged path: the raw-buffer
+    /// English lanes run before code decoding).
+    static let commonEnglish: Set<String> = [
+        "ok", "hi", "ai", "id", "ip", "tv", "pc", "app", "web",
+        "wifi", "hello", "world", "iphone", "android", "google",
+        "apple", "yes", "no", "thanks", "thank", "please", "sorry",
+        "good", "great", "love", "happy", "time", "today",
+        "tomorrow", "name", "user", "data", "code", "test",
+        "work", "home", "life", "day", "night", "morning",
+        "email", "phone", "video", "music", "photo", "file",
+        "link", "text", "word", "book", "food", "coffee",
+        "money", "price", "free", "new", "hot", "cool", "fun",
+        "play", "game", "team", "city", "china", "english",
+        "chinese", "online", "update", "download", "upload",
+        "login", "password", "account", "message", "chat",
+        "group", "friend", "family", "school", "company",
+        "project", "system", "design", "market", "health",
+    ]
+
     /// Loaded once via static let (thread-safe lazy
     /// initialisation): lookup runs on candidate and
     /// main queues, and the old unsynchronised lazy

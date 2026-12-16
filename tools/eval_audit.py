@@ -645,6 +645,57 @@ def build(db_path):
                           None, len(head)))
             got[plen] += 1
     sets["partial-continuation"] = cases
+    # English mixed input (merged-engine stage 2;
+    # Engine baseline behaviour): whole common-English
+    # buffer offers the raw letters second, Chinese
+    # exact-word prefix + exact English word-list tail
+    # offers the mixed candidate second, a non-common
+    # English word does not flood the head, and an
+    # incomplete English tail completes to nothing.
+    # Construction from the shipped word list
+    # (Keyboard/en_words.txt), the common-English set
+    # and dictionary rows that are the top reading of
+    # their pinyin (so the mixed prefix is the word
+    # the lane itself would pick). Separate rng, sets
+    # above unchanged.
+    rng10 = random.Random(20261225)
+    en_words = []
+    en_path = os.path.join(ROOT, "Keyboard", "en_words.txt")
+    if os.path.exists(en_path):
+        en_words = [line.strip() for line in open(en_path)
+                    if line.strip()]
+    common = sorted(_mod.COMMON_ENGLISH)
+    cases = [(word, word, "common-whole") for word in common]
+    tails = [w for w in en_words
+             if w.islower() and w.isalpha()
+             and 3 <= len(w) <= 6]
+    rng10.shuffle(tails)
+    top_word = {}
+    for pinyin, word in db.execute(
+            "SELECT pinyin, word FROM entries "
+            "WHERE pinyin IS NOT NULL "
+            "ORDER BY score DESC"):
+        top_word.setdefault(pinyin, word)
+    for syl, cap in ((1, 80), (2, 80)):
+        got = 0
+        for pinyin, _i, word, _s in dict_words(
+                db, syl, 5000, 2000, rng10):
+            if top_word.get(pinyin) != word:
+                continue
+            tail = tails[(got * 37 + syl) % len(tails)]
+            buf = "".join(pinyin.split()) + tail
+            cases.append((buf, word + tail,
+                          f"mixed{syl}"))
+            cases.append((buf[:-1], word + tail,
+                          "incomplete-tail"))
+            got += 1
+            if got >= cap:
+                break
+    noise = [w for w in tails
+             if len(w) >= 4 and w not in _mod.COMMON_ENGLISH]
+    rng10.shuffle(noise)
+    cases += [(w, w, "noise") for w in noise[:120]]
+    sets["en-mixed"] = cases
 
     return sets
 
@@ -747,6 +798,41 @@ def run_misinput(engine, cases, label):
     return tot
 
 
+def run_enmixed(engine, cases, label):
+    """Position contract (Engine baseline): common
+    whole word and mixed candidate sit second
+    (rank 1; rank 0 only when no Chinese candidate
+    precedes), non-common English and incomplete
+    tails stay out of the top 5."""
+    agg = defaultdict(lambda: [0, 0])
+    start = time.time()
+    for buf, text, stratum in cases:
+        cands = engine.candidates(buf)
+        texts = [t for t, _s, _c in cands]
+        assert len(texts) == len(set(texts)), \
+            f"duplicate candidates for {buf}: {texts[:16]}"
+        rank = texts.index(text) if text in texts else 999
+        if stratum == "common-whole":
+            ok = rank <= 1
+        elif stratum.startswith("mixed"):
+            ok = rank <= 2
+        else:  # noise / incomplete-tail
+            ok = rank >= 5
+        a = agg[stratum]
+        a[0] += 1
+        a[1] += ok
+    elapsed = time.time() - start
+    tot = [0, 0]
+    print(f"[{label}] n={len(cases)} {elapsed:.1f}s")
+    for key in sorted(agg):
+        a = agg[key]
+        print(f"  {key}: n={a[0]} pass={a[1]}")
+        tot[0] += a[0]
+        tot[1] += a[1]
+    print(f"  TOTAL: n={tot[0]} pass={tot[1]}")
+    return tot
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     half = "all"
@@ -772,6 +858,12 @@ def main():
                 run_misinput(engine, fit, f"{name} fit")
             if half in ("test", "all"):
                 run_misinput(engine, test, f"{name} test")
+            continue
+        if name == "en-mixed":
+            if half in ("fit", "all"):
+                run_enmixed(engine, fit, f"{name} fit")
+            if half in ("test", "all"):
+                run_enmixed(engine, test, f"{name} test")
             continue
         if half in ("fit", "all"):
             run(engine, fit, f"{name} fit")

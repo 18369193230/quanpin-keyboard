@@ -6562,9 +6562,6 @@ private var rerankWork: DispatchWorkItem?
     ///   covers it -> the word as in the list ("hello", "man").
     /// Read-only over candidates; ranking is untouched.
     private func composingPreview() -> String {
-        if isQuanpin {
-            return QuanpinEngine.shared.preview(for: buffer)
-        }
         let chars = Array(buffer)
         let full = chars.count
         for candidate in candidates where candidate.consumed == full
@@ -6572,6 +6569,12 @@ private var rerankWork: DispatchWorkItem?
             let tail = String(candidate.text.reversed()
                 .prefix { $0.isASCII && $0.isLetter }.reversed())
             if tail.count >= 3, tail.count < full {
+                if isQuanpin {
+                    return QuanpinEngine.shared.preview(
+                        for: String(
+                            chars.dropLast(tail.count)))
+                        + " " + tail
+                }
                 return PinyinDisplay.preview(
                     for: buffer, englishTailLetters: tail.count,
                     englishTail: tail)
@@ -6591,7 +6594,9 @@ private var rerankWork: DispatchWorkItem?
                 return english
             }
         }
-        return PinyinDisplay.preview(for: buffer)
+        return isQuanpin
+            ? QuanpinEngine.shared.preview(for: buffer)
+            : PinyinDisplay.preview(for: buffer)
     }
 
     /// Show the composing preview (composingPreview()) in our own label
