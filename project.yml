@@ -15,6 +15,7 @@ targets:
       # shared container, the keyboard only reads. Engine
       # itself stays in Keyboard/ (no file move needed).
       - Keyboard/Engine.swift
+      - Keyboard/QuanpinEngine.swift
       - Keyboard/EnglishWords.swift
       # Word list bundled in the host app too so the
       # whole-buffer English judgment (and its unit

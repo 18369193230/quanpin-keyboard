@@ -1,0 +1,119 @@
+import XCTest
+@testable import Shuangpin
+
+/// 真引擎测试 (框架补强 1): QuanpinEngine over a
+/// fixture subset of the real unified dictionary
+/// (Tests/Fixtures/fixture_dict.db, built by
+/// tools/make_fixture_dict.py from unified_dict.db:
+/// syllable-vocabulary subset, score>=4200 or single
+/// char, word length<=4, top40 per pinyin).
+/// Asserts the final-order invariant on real engine
+/// output: no full-coverage candidate behind a
+/// partial-coverage one, 2/3/4 syllables, fit and
+/// test buffer sets, quanpin path and shuangpin
+/// decode path.
+final class EngineInvariantTests: XCTestCase {
+
+    override class func setUp() {
+        super.setUp()
+        let bundle = Bundle(for: EngineInvariantTests.self)
+        guard let fixture = bundle.url(
+            forResource: "fixture_dict",
+            withExtension: "db") else {
+            XCTFail("fixture_dict.db missing from test bundle")
+            return
+        }
+        let dir = SharedContainer.dictsDirectory()
+        try? FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        let target = dir.appendingPathComponent(
+            "natural-standard.db")
+        try? FileManager.default.removeItem(at: target)
+        do {
+            try FileManager.default.copyItem(
+                at: fixture, to: target)
+        } catch {
+            XCTFail("fixture copy failed: \(error)")
+        }
+        QuanpinEngine.shared.reloadIfDictionaryChanged()
+    }
+
+    private func assertInvariant(
+        _ list: [Candidate], bufferCount: Int,
+        _ label: String
+    ) {
+        XCTAssertFalse(list.isEmpty, "\(label): empty")
+        let ordered = CoverageDiscipline.disciplined(
+            list, bufferCount: bufferCount) { $0 }
+        var seenPartial = false
+        for c in ordered {
+            if c.consumed == bufferCount {
+                XCTAssertFalse(
+                    seenPartial,
+                    "\(label): full \(c.text) behind partial in \(ordered.map(\.text))")
+            } else {
+                seenPartial = true
+            }
+        }
+        XCTAssertEqual(
+            ordered.first?.consumed, bufferCount,
+            "\(label): top not full coverage: \(ordered.prefix(5).map(\.text))")
+    }
+
+    private func quanpin(_ buffers: [String]) {
+        for b in buffers {
+            assertInvariant(
+                QuanpinEngine.shared.candidates(for: b),
+                bufferCount: b.count, "qp \(b)")
+            assertInvariant(
+                QuanpinEngine.shared.fullCandidates(for: b),
+                bufferCount: b.count, "qp-full \(b)")
+        }
+    }
+
+    private func shuangpin(_ codes: [String]) {
+        for code in codes {
+            let (pinyin, boundaries) =
+                PinyinDisplay.decode(code)
+            let ranked = QuanpinEngine.shared.candidates(
+                for: pinyin,
+                boundaries: boundaries.map(\.0))
+            let mapped = ranked.map { c in
+                Candidate(
+                    text: c.text,
+                    consumed: PinyinDisplay.codeOffset(
+                        forPinyinConsumed: c.consumed,
+                        boundaries: boundaries,
+                        bufferCount: code.count),
+                    score: c.score, source: c.source)
+            }
+            assertInvariant(
+                mapped, bufferCount: code.count,
+                "sp \(code)=\(pinyin)")
+        }
+    }
+
+    func testEngine_quanpinFit_invariantHolds() {
+        quanpin(["kaimen", "shenme", "nihao",
+                 "zhongguoren", "womenshi",
+                 "jiejuefangan", "zhongguolishi"])
+    }
+
+    func testEngine_quanpinTest_invariantHolds() {
+        quanpin(["pengyou", "laoshi", "xuexi",
+                 "daxuesheng", "gongzuori",
+                 "jingjifazhan", "womendajia"])
+    }
+
+    func testEngine_shuangpinFit_invariantHolds() {
+        shuangpin(["klmf", "ufme", "nihk",
+                   "vsgorf", "womfui",
+                   "jxjtfhaj", "vsgoliui"])
+    }
+
+    func testEngine_shuangpinTest_invariantHolds() {
+        shuangpin(["pgyb", "lkui", "xtxi",
+                   "daxtug", "gszori",
+                   "jyjifavj", "womfdajw"])
+    }
+}
