@@ -3868,8 +3868,8 @@ final class Engine {
                 String(chars[split...])),
                let best = exact(prefixCode, limit: 8)
                 .lazy.map({ ($0.0,
-                            frequencyScore(prefixCode, $0.0, $0.1)
-                            + codeBoost(prefixCode, $0.0)) })
+                            self.frequencyScore(prefixCode, $0.0, $0.1)
+                            + self.codeBoost(prefixCode, $0.0)) })
                 .max(by: { $0.1 < $1.1 }) {
                 found.append(Candidate(
                     text: best.0 + english, consumed: chars.count,
