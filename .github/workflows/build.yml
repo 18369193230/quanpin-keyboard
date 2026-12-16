@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  test:
+  test-and-build:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -15,6 +15,9 @@ jobs:
       - name: Generate project
         run: xcodegen generate
 
+      # Unit tests gate the package: a red test fails the job here,
+      # before any IPA is built. Same job as build so CI only queues
+      # for a macOS runner once.
       - name: Unit tests
         run: |
           UDID=$(xcrun simctl list devices available \
@@ -25,18 +28,6 @@ jobs:
             -scheme Shuangpin \
             -destination "platform=iOS Simulator,id=$UDID" \
             CODE_SIGNING_ALLOWED=NO
-
-  build:
-    needs: test
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install XcodeGen
-        run: brew install xcodegen
-
-      - name: Generate project
-        run: xcodegen generate
 
       - name: Build unsigned
         run: |
