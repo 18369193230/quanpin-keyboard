@@ -1188,6 +1188,31 @@ final class VimeMLReranker {
         }
     }
 
+    /// Idle-sweep variant of trimPrefill: drop only
+    /// the phrase scratch pool (~7MB), keep the
+    /// cached prefill so the next rerank does not
+    /// re-prefill. Long on-screen sessions never
+    /// hide, so the pool sat resident pinning arena
+    /// pages through every relief (2026-12-16
+    /// long-use mem 51.3/peak 53.7, allocated 80.1
+    /// vs inUse 31.3, reliefs 12, caches <1MB).
+    /// Completion runs on main after the release
+    /// and relief, so the caller's counted sweep
+    /// lands after the pages are actually free.
+    /// Association itself is untouched: the next
+    /// decode re-pools on demand, exactly as after
+    /// a hide.
+    func trimPhraseScratch(
+        completion: @escaping () -> Void
+    ) {
+        queue.async { [weak self] in
+            self?.phraseBoxPool = []
+            self?.phraseStepScratch = nil
+            ArenaRelief.boundary()
+            DispatchQueue.main.async { completion() }
+        }
+    }
+
     var debugState: String {
         // Resident model names encode the tier
         // (score_b16_t8_p32 = small, plus step for

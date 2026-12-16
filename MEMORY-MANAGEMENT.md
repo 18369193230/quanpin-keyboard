@@ -395,3 +395,17 @@ releaseTransientScratch（lastBeam dp/arena ≤12000 节点 + pairMemo 桶表）
   展开池裁剪改走 trimExpandPoolsToQuota(buttonCap:) 单点（原手写
   只裁按钮池、行/分隔/侧栏池 sweep 永不裁），expandFull 改走
   注册表 group 清。未真机验。
+- 长用平台续治（2026-12-16 1.0.14 长用 mem 51.3/peak 53.7/
+  frag 48.8/allocated 80.1 vs inUse 31.3/reliefs 12，冷启 26.7）：
+  逐项归属——caches 合计 <1MB、vc=2/keys=33/panels=1/views=156
+  一棵玻璃树（iosurface 12.7）、学习表与 overlay/wordFreq mmap
+  正常；平台是 arena 碎片 + 在屏常驻 transient 钉页，其中
+  phrase scratch 池约 7MB 只在 hide/release 释放，长用不 hide
+  就整段常驻、每次 relief 都归还不了它钉住的页。修：idle
+  sweep（4 秒无键、8 秒节流）走同一 trimPrefill 机制释放
+  phrase 池（保留 cachedPrefill 免重预填，commit sweep 不释放
+  免联想紧接着重分配），释放后 counted relief；联想照常跑、
+  下次解码按需重池。另 HalfEvictingCache.touch 热条目每键
+  追加 order 对是纯 churn 且 order 容量停峰值，改半窗口内
+  不重复记账（淘汰语义不变）。未真机验，验证看长用停手
+  5 秒后 mem/frag 对照 51.3/48.8 降、联想照出。

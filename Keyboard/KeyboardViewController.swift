@@ -5275,7 +5275,7 @@ private var rerankWork: DispatchWorkItem?
                 self.scheduleIdleArenaRelief()
                 return
             }
-            self.performArenaRelief()
+            self.performArenaRelief(releaseScratch: true)
         }
         idleReliefWork = work
         DispatchQueue.main.asyncAfter(
@@ -5296,7 +5296,9 @@ private var rerankWork: DispatchWorkItem?
     /// cost is paid once per appearance, and every
     /// cache remains byte/count bounded by quota.
     /// Main-thread, throttled by callers to once/8s.
-    private func performArenaRelief() {
+    private func performArenaRelief(
+        releaseScratch: Bool = false
+    ) {
         lastIdleRelief = Date()
         // Expand pool is reuse, not residence: at sweep
         // time keep only a strip-sized warm set (device
@@ -5309,7 +5311,22 @@ private var rerankWork: DispatchWorkItem?
             trimExpandPoolsToQuota(buttonCap: 32)
             cacheRegistry.clear(group: "expandFull")
         }
-        ArenaRelief.boundary(counted: true)
+        // Idle sweep only (never the commit sweep,
+        // which lands right before the next
+        // association decode): release the phrase
+        // scratch pool through the same trimPrefill
+        // mechanism hide uses, then counted relief
+        // after the pages are free. The pool was
+        // the largest on-screen transient resident
+        // (~7MB) and pinned arena pages through
+        // every relief in long sessions.
+        if releaseScratch {
+            VimeMLReranker.shared.trimPhraseScratch {
+                ArenaRelief.boundary(counted: true)
+            }
+        } else {
+            ArenaRelief.boundary(counted: true)
+        }
     }
 
     /// Sentence-boundary sweep (2026-12-15 long-use log

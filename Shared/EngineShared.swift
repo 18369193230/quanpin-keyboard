@@ -319,6 +319,16 @@ struct HalfEvictingCache<Key: Hashable, Value> {
     /// per-key path; a miss is a no-op.
     mutating func touch(_ key: Key) {
         guard var entry = storage[key] else { return }
+        // Hot entries are touched every keystroke;
+        // appending a fresh order pair each time is
+        // pure alloc churn and keeps order capacity
+        // at its peak (limit*4 pairs) resident.
+        // Recency only needs half-window resolution:
+        // an entry stamped within the last limit/2
+        // stamps cannot be in the oldest half.
+        if nextStamp - entry.stamp < limit / 2 {
+            return
+        }
         nextStamp &+= 1
         entry.stamp = nextStamp
         storage[key] = entry
