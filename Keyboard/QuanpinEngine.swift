@@ -3349,7 +3349,7 @@ final class QuanpinEngine {
             } else {
                 anchor = allFullMax
             }
-            guard let anchor,
+            guard var anchor,
                   segmentable
                       || anchor >= Self.fullCredibleFloor
             else { continue }
