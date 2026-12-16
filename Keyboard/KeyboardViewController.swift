@@ -1189,6 +1189,11 @@ private var rerankWork: DispatchWorkItem?
     /// pressure (drop model + all engine caches); hide
     /// keeps the warm half + loaded model for reappear.
     private func trimMemory(full: Bool) {
+        // A delayed model prewarm must not fire
+        // off-screen (hide) or under pressure; the
+        // next appear re-arms it. Loaded-model
+        // residency rules below are unchanged.
+        VimeMLReranker.shared.cancelPendingPrewarm()
         // Background image is pure decoration: first
         // thing dropped under pressure, reloaded on
         // next appear via the signature reset.

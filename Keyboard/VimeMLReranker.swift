@@ -64,9 +64,20 @@ final class VimeMLReranker {
     /// paths republish after every residency change;
     /// the main thread only copies the string out.
     private var debugStateValue = "unloaded"
+    /// Queue-confined: a model load is in flight.
+    /// Without this the log read "ane-ready" during
+    /// the whole prewarm load (aneModels is assigned
+    /// only after MLModel init returns), so a cold
+    /// log at mem 51.7 with no typing looked like
+    /// unexplained growth instead of load transient.
+    private var aneLoading = false
     private func publishDebugState() {
         let value: String
-        if aneMode {
+        if aneLoading {
+            value = "ane-loading["
+                + aneModels.keys.sorted()
+                    .joined(separator: ",") + "]"
+        } else if aneMode {
             value = aneModels.isEmpty ? "ane-ready"
                 : "loaded-ane["
                     + aneModels.keys.sorted()
@@ -197,8 +208,32 @@ final class VimeMLReranker {
     func prewarmTier(hasFullAccess: Bool) {
         guard hasFullAccess, Settings.localRerank
         else { return }
-        queue.async { [weak self] in
-            guard let self else { return }
+        // Stagger behind the appear burst: engine
+        // substrate init (learning tables, overlay,
+        // short-prefix prewarm) and view-tree build
+        // allocate in the same first seconds, and the
+        // serial MLModel loads' transient stacked on
+        // top of them (2026-12-16 cold log: appear
+        // mem 12.0 -> 51.7 with no typing, thermal
+        // fair, load still in flight). A short delay
+        // lets that burst settle and relief first;
+        // typing inside the window enqueues rerank
+        // work ahead of this item on the same serial
+        // queue and lazy-loads exactly as before, so
+        // no function waits on the delay. Hide or
+        // pressure cancels via cancelPendingPrewarm.
+        let generation = currentPrewarmGeneration()
+        queue.asyncAfter(deadline: .now() + 1.5) {
+            [weak self] in
+            guard let self,
+                  self.currentPrewarmGeneration()
+                      == generation,
+                  Settings.localRerank else { return }
+            let memBefore = PerfLog.footprintMB()
+            defer {
+                PerfLog.recordStageDelta(
+                    "prewarm", beforeMB: memBefore)
+            }
             let availMB = Double(
                 os_proc_available_memory()) / 1_048_576
             guard availMB > 28 else { return }
@@ -300,6 +335,25 @@ final class VimeMLReranker {
     private var aneLoadFailedUntil = Date.distantPast
     private var tokenizer: VimeMLTokenizer?
     private var loading = false
+    /// Pending-prewarm generation, guarded by
+    /// stateLock (bumped from the main thread on
+    /// hide/release, read on `queue` when the
+    /// delayed prewarm fires).
+    private var prewarmGeneration = 0
+    private func currentPrewarmGeneration() -> Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return prewarmGeneration
+    }
+    /// Hide/pressure: a delayed prewarm must not
+    /// load the model off-screen or under pressure.
+    /// Already-loaded models keep the existing
+    /// hide/pressure residency rules untouched.
+    func cancelPendingPrewarm() {
+        stateLock.lock()
+        prewarmGeneration += 1
+        stateLock.unlock()
+    }
     /// Failure backoff, persisted so a process restart (the
     /// extension is killed and relaunched often) does not
     /// retry a failing download on every launch.
@@ -412,6 +466,8 @@ final class VimeMLReranker {
         default: return false
         }
         if aneModels[name] != nil { return true }
+        aneLoading = true
+        publishDebugState()
         do {
             let config = MLModelConfiguration()
             config.computeUnits = .cpuAndNeuralEngine
@@ -431,11 +487,14 @@ final class VimeMLReranker {
                 ms: (CFAbsoluteTimeGetCurrent() - loadT0)
                     * 1000,
                 memBefore: memBefore)
+            aneLoading = false
             publishDebugState()
             ArenaRelief.boundary()
             return true
         } catch {
             PerfLog.recordRerankError(error)
+            aneLoading = false
+            publishDebugState()
             aneLoadFailedUntil = Date()
                 .addingTimeInterval(300)
             return false
@@ -1143,6 +1202,7 @@ final class VimeMLReranker {
     }
 
     func release(cooldown: TimeInterval = 0) {
+        cancelPendingPrewarm()
         queue.async { [weak self] in
             if cooldown > 0 {
                 self?.releasedUntil = Date()
@@ -1946,6 +2006,8 @@ final class VimeMLReranker {
         ArenaRelief.boundary()
         let loadT0 = CFAbsoluteTimeGetCurrent()
         let names = ["score_b16_t8_p32", "prefix_t32"]
+        aneLoading = true
+        publishDebugState()
         do {
             var loaded: [String: MLModel] = [:]
             var perFunction: [String] = []
@@ -1961,7 +2023,14 @@ final class VimeMLReranker {
                     format: "%@=%.0f", name,
                     (CFAbsoluteTimeGetCurrent() - fnT0)
                         * 1000))
+                // Each MLModel init's specialization
+                // transient returns before the next
+                // function stacks its own on top --
+                // the cold-appear peak was the sum of
+                // both transients plus resident.
+                ArenaRelief.boundary()
             }
+            aneLoading = false
             aneModels = loaded
             aneTierSmall = small
             recordLoadMs(tier: "small["
@@ -1984,6 +2053,7 @@ final class VimeMLReranker {
             return .ready
         } catch {
             PerfLog.recordRerankError(error)
+            aneLoading = false
             aneModels = [:]
             aneTierSmall = nil
                 aneLoadFailedUntil = Date()
