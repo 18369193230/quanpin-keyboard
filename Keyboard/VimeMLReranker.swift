@@ -945,7 +945,8 @@ final class VimeMLReranker {
             }
             var phrases: [String] = []
             // Admission-aware selection: the caller
-            // dictionary-gates phrases at score >= 4000,
+            // dictionary-gates phrases at the
+            // association floor,
             // but selection capped at 8 BEFORE the gate,
             // so a head of clause fragments （色的感觉/
             // 性的东西/质的恶魔 -- none is a dictionary
@@ -956,7 +957,7 @@ final class VimeMLReranker {
             // whenever the decode produced a real word.
             ranked = ranked.filter {
                 Engine.shared.dictionaryWordScore($0.text)
-                    >= 4000
+                    >= EngineConstants.associationFloor
             }
             // Relative-confidence gate plus an absolute
             // floor: the old "always keep the best two"

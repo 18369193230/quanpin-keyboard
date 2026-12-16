@@ -91,6 +91,11 @@ struct MergeTable<Key: Hashable, Value> {
     var count: Int { table.count }
     var isEmpty: Bool { table.isEmpty }
     var values: [Value] { Array(table.values) }
+    /// Snapshot of (key, value) pairs for lanes that
+    /// post-process the merged table (caps, boosts).
+    var entries: [(key: Key, value: Value)] {
+        table.map { (key: $0.key, value: $0.value) }
+    }
     var orderedValues: [Value] {
         order.compactMap { table[$0] }
     }

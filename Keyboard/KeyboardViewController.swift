@@ -621,6 +621,123 @@ private var rerankWork: DispatchWorkItem?
     private var calcCacheValue: [String] = []
     private var llmConfigCache: (at: Date, config: LLMConfig)?
 
+    /// Every per-controller cache, registered once:
+    /// reclaim (trimMemory / tearDownViewTree) walks
+    /// this registry instead of hand-written lists --
+    /// the hand lists missed modelAssocCache in
+    /// teardown once, and settingsLogoCache /
+    /// cachedContextBefore in both. Trim == clear for
+    /// these (that is what trimMemory always did);
+    /// expand pools stay manual (view-tree objects
+    /// with an open-grid guard, not value caches).
+    private lazy var cacheRegistry: CacheRegistry = {
+        let registry = CacheRegistry()
+        registry.register(
+            "modelAssoc",
+            clear: { [weak self] in
+                self?.modelAssocCache.removeAll() },
+            trim: { [weak self] in
+                self?.modelAssocCache.removeAll() },
+            stats: { [weak self] in
+                (self?.modelAssocCache.count ?? 0,
+                 self?.modelAssocCache.totalCost ?? 0) })
+        registry.register(
+            "llm",
+            clear: { [weak self] in
+                self?.llmCache.removeAll() },
+            trim: { [weak self] in
+                self?.llmCache.removeAll() },
+            stats: { [weak self] in
+                (self?.llmCache.count ?? 0,
+                 self?.llmCache.totalCost ?? 0) })
+        registry.register(
+            "llmSentence",
+            clear: { [weak self] in
+                self?.llmSentenceCache.removeAll() },
+            trim: { [weak self] in
+                self?.llmSentenceCache.removeAll() },
+            stats: { [weak self] in
+                (self?.llmSentenceCache.count ?? 0,
+                 self?.llmSentenceCache.totalCost ?? 0) })
+        registry.register(
+            "stripWidth",
+            clear: { [weak self] in
+                self?.stripWidthCache.removeAll() },
+            trim: { [weak self] in
+                self?.stripWidthCache.removeAll() },
+            stats: { [weak self] in
+                (self?.stripWidthCache.count ?? 0,
+                 self?.stripWidthCache.totalCost ?? 0) })
+        registry.register(
+            "cloudTitle",
+            clear: { [weak self] in
+                self?.cloudTitleCache.removeAll() },
+            trim: { [weak self] in
+                self?.cloudTitleCache.removeAll() },
+            stats: { [weak self] in
+                (self?.cloudTitleCache.count ?? 0,
+                 self?.cloudTitleCache.totalCost ?? 0) })
+        registry.register(
+            "expandFull",
+            clear: { [weak self] in
+                self?.expandFullCache = []
+                self?.expandFullCacheKey = "" },
+            trim: { [weak self] in
+                self?.expandFullCache = []
+                self?.expandFullCacheKey = "" },
+            stats: { [weak self] in
+                let cache = self?.expandFullCache ?? []
+                return (cache.count, cache.reduce(0) {
+                    $0 + 48 + $1.text.utf8.count }) })
+        registry.register(
+            "calc",
+            clear: { [weak self] in
+                self?.calcCacheKey = nil
+                self?.calcCacheValue = [] },
+            trim: { [weak self] in
+                self?.calcCacheKey = nil
+                self?.calcCacheValue = [] },
+            stats: { [weak self] in
+                (self?.calcCacheValue.count ?? 0,
+                 (self?.calcCacheValue ?? []).reduce(0) {
+                     $0 + 48 + $1.utf8.count }) })
+        registry.register(
+            "llmConfig",
+            clear: { [weak self] in
+                self?.llmConfigCache = nil },
+            trim: { [weak self] in
+                self?.llmConfigCache = nil },
+            stats: { [weak self] in
+                (self?.llmConfigCache == nil ? 0 : 1, 256) })
+        registry.register(
+            "settingsLogo",
+            clear: { Self.settingsLogoCache = [:] },
+            trim: { Self.settingsLogoCache = [:] },
+            stats: {
+                (Self.settingsLogoCache.count,
+                 Self.settingsLogoCache.count * 16_384) })
+        registry.register(
+            "cachedContext",
+            clear: { [weak self] in
+                self?.cachedContextBefore = nil },
+            trim: { [weak self] in
+                self?.cachedContextBefore = nil },
+            stats: { [weak self] in
+                let context = self?.cachedContextBefore
+                return (context == nil ? 0 : 1,
+                        context?.utf8.count ?? 0) })
+        return registry
+    }()
+
+    /// Caches trimMemory drops on hide and pressure
+    /// alike (the old hand list, now one named subset
+    /// of the registry; expandFull joins only under
+    /// full pressure with the grid closed).
+    private static let trimCacheNames: Set<String> = [
+        "modelAssoc", "llm", "llmSentence",
+        "stripWidth", "cloudTitle",
+    ]
+
     // Liquid Glass style: translucent material backdrop, glass keys.
     private var backgroundColor: UIColor {
         UIColor { $0.userInterfaceStyle == .dark
@@ -777,26 +894,16 @@ private var rerankWork: DispatchWorkItem?
         expandSignature = ""
         expandPendingBuild = nil
         expandPendingSignature = ""
-        expandFullCache = []
-        expandFullCacheKey = ""
         // Per-controller caches die with the tree: the
         // system retains ~5 controllers (live vc=5 in
         // the 2026-12-15 log) and each kept its strip
         // widths / cloud titles / LLM caches resident
         // off-screen, pinning arena pages no sweep on
-        // the active controller could return.
-        stripWidthCache.removeAll()
-        cloudTitleCache.removeAll()
-        llmCache.removeAll()
-        llmSentenceCache.removeAll()
-        // modelAssocCache was the one per-controller
-        // cache teardown missed (trimMemory cleared it,
-        // teardown did not): retained idle controllers
-        // each kept up to 61 phrase lists resident.
-        modelAssocCache.removeAll()
-        calcCacheKey = nil
-        calcCacheValue = []
-        llmConfigCache = nil
+        // the active controller could return. One
+        // registry walk -- the hand list missed
+        // modelAssocCache here once, and the settings
+        // logo / cached context in every list.
+        cacheRegistry.clearAll()
         stripRefreshTimer?.invalidate()
         stripRefreshTimer = nil
         rerankWork?.cancel()
@@ -1010,14 +1117,19 @@ private var rerankWork: DispatchWorkItem?
         // earlier in the process left qp caches resident
         // through shuangpin use; hide only trimHalf).
         // Switching back to quanpin reloads on that
-        // appear. Engine stays resident in both modes:
-        // association/bigram/frequency are shared.
+        // appear. Engine's shared substrate
+        // (association/bigram/frequency, the one
+        // DictionaryDB connection) stays resident in
+        // both modes, but its shuangpin-only lane
+        // caches release in quanpin mode, symmetric
+        // with quanpin releasing in shuangpin mode.
         if isQuanpin {
             if QuanpinEngine.shared
                 .reloadIfDictionaryChanged(),
                !buffer.isEmpty {
                 scheduleCandidateRefresh()
             }
+            Engine.shared.releaseShuangpinOnlyCaches()
         } else {
             QuanpinEngine.shared.releaseIfResident()
         }
@@ -1112,17 +1224,13 @@ private var rerankWork: DispatchWorkItem?
         // thing dropped under pressure, reloaded on
         // next appear via the signature reset.
         releaseBackgroundImage()
-        llmCache.removeAll()
-        modelAssocCache.removeAll()
-        llmSentenceCache.removeAll()
+        cacheRegistry.clear(Self.trimCacheNames)
         llmTask?.cancel()
         sentenceTask?.cancel()
         cloudDictTask?.cancel()
         cloudDictTask = nil
         cloudDictCandidates = []
         cloudDictBuffer = nil
-        stripWidthCache.removeAll()
-        cloudTitleCache.removeAll()
         GramModel.shared.trimFragmentCache(full: full)
         if full { FallingLeavesView.clearImageCache() }
         if full {
@@ -1144,8 +1252,7 @@ private var rerankWork: DispatchWorkItem?
             // pressure; an open grid keeps its buttons.
             // Rebuilt (re-pooled) on next expansion.
             if !candidateExpanded {
-                expandFullCache = []
-                expandFullCacheKey = ""
+                cacheRegistry.clear(["expandFull"])
                 expandButtonPool = []
                 expandRowPool = []
                 expandSeparatorPool = []
@@ -2202,14 +2309,23 @@ private var rerankWork: DispatchWorkItem?
         // separate sources with separate caps, and the patch
         // skipped single-syllable buffers, so yi lost 105 of
         // its 135 characters in this panel. The 单字 tab is a
-        // filter over the same set: first-syllable singles are
-        // the partial lane (consumed 2), or the completion lane
-        // for a one-letter buffer (consumed 1).
+        // filter over the same set: first-unit singles of
+        // the filtered buffer. Shuangpin unit = one code
+        // pair (consumed 2, or 1 for a one-letter buffer);
+        // quanpin unit = first syllable, whose length
+        // varies (a=1, yi=2, zhang=5) -- the old hardcoded
+        // 2 selected the wrong set for most quanpin
+        // buffers, and buffer.count ignored the sidebar
+        // filter.
+        let singleConsumed = isQuanpin
+            ? (QuanpinEngine.shared.segmentBoundaries(
+                for: filterBuffer).first?.consumed ?? 1)
+            : (filterBuffer.count == 1 ? 1 : 2)
         let shown = expandSingleOnly
             ? baseCandidates
                 .filter {
                     $0.text.count == 1
-                        && $0.consumed == (buffer.count == 1 ? 1 : 2)
+                        && $0.consumed == singleConsumed
                 }
                 .enumerated().map { ($0.offset, $0.element) }
             : baseCandidates.enumerated().map { ($0.offset, $0.element) }
@@ -5412,7 +5528,11 @@ private var rerankWork: DispatchWorkItem?
         // Merge even inside the fast-type window: the data has
         // to be in the list the timer will show. Only the strip
         // rebuild waits. Cloud-dictionary words still never take index 0.
-        var seen = Set(candidates.map(\.text))
+        var seen = MergeTable<String, Bool>(
+            policy: .firstWins)
+        for candidate in candidates {
+            seen.offer(candidate.text, true)
+        }
         var changed = false
         // Fixed position after the local head, not by score:
         // cloud scores (3800-5077) and beam sentence scores
@@ -5423,7 +5543,7 @@ private var rerankWork: DispatchWorkItem?
         var insertAt = min(8, candidates.count)
         for cloud in cloudDictCandidates.sorted(
             by: { $0.score > $1.score }) {
-            guard seen.insert(cloud.text).inserted else { continue }
+            guard seen.offer(cloud.text, true) else { continue }
             candidates.insert(cloud, at: insertAt)
             insertAt += 1
             changed = true
@@ -6684,7 +6804,8 @@ private var rerankWork: DispatchWorkItem?
         // pass the same dictionary floor as model
         // phrases (or a learned-bigram hit), instead of
         // being the one ungated lane.
-        guard Engine.shared.dictionaryWordScore(word) >= 4000
+        guard Engine.shared.dictionaryWordScore(word)
+            >= EngineConstants.associationFloor
             || assocSuggestions.contains(word) else { return }
         let alreadyShown = assocSuggestions.contains(word)
         let cloudShown = assocSuggestions.filter {
@@ -6822,7 +6943,8 @@ private var rerankWork: DispatchWorkItem?
             // shows whenever it produces a real word.
             let phrases = (phrases ?? []).filter {
                 $0 != self.lastCommittedWord
-                    && Engine.shared.dictionaryWordScore($0) >= 4000
+                    && Engine.shared.dictionaryWordScore($0)
+                        >= EngineConstants.associationFloor
             }
             self.modelAssocCache[context] = phrases
             if !phrases.isEmpty {

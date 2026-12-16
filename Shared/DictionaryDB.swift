@@ -39,9 +39,35 @@ final class DictionaryDB {
     private var handle: OpaquePointer?
     private var stmtCache: [String: OpaquePointer] = [:]
     private var openPath: String?
+    private var openStamp: String?
+    private var generationValue = 0
     /// Bumped on every open/close so owners can tell
     /// the file under them changed.
-    private(set) var generation = 0
+    var generation: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return generationValue
+    }
+    /// Stamp (name-size-mtime) of the open file, so
+    /// the other engine can tell "already open, same
+    /// file version" from "file replaced on disk"
+    /// without reopening.
+    var stamp: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return openStamp
+    }
+    static func fileStamp(path: String) -> String? {
+        let attrs = try? FileManager.default
+            .attributesOfItem(atPath: path)
+        guard let attrs,
+              let size = attrs[.size] as? NSNumber,
+              let modified = attrs[.modificationDate]
+                as? Date else { return nil }
+        return "\((path as NSString).lastPathComponent)"
+            + "-\(size.intValue)"
+            + "-\(modified.timeIntervalSince1970)"
+    }
 
     /// Statement-cache bound. SQL text is built from
     /// the one template below with LIMIT and filter
@@ -86,7 +112,7 @@ final class DictionaryDB {
                               nil) == SQLITE_OK,
               let newHandle else {
             if let newHandle { sqlite3_close(newHandle) }
-            generation &+= 1
+            generationValue &+= 1
             return false
         }
         sqlite3_exec(newHandle,
@@ -97,7 +123,8 @@ final class DictionaryDB {
                      nil, nil, nil)
         handle = newHandle
         openPath = path
-        generation &+= 1
+        openStamp = Self.fileStamp(path: path)
+        generationValue &+= 1
         return true
     }
 
@@ -105,7 +132,7 @@ final class DictionaryDB {
         lock.lock()
         defer { lock.unlock() }
         closeLocked()
-        generation &+= 1
+        generationValue &+= 1
     }
 
     private func closeLocked() {
@@ -116,6 +143,7 @@ final class DictionaryDB {
         if let handle { sqlite3_close(handle) }
         handle = nil
         openPath = nil
+        openStamp = nil
     }
 
     /// The one entries-table query template. Lanes
