@@ -393,11 +393,11 @@ final class QuanpinEngine {
         /// merged dictionary buries daily words in
         /// initials lanes (offline top1 18 -> 5).
         var freq: Int {
-            Engine.shared.quanpinFrequencyScore(
+            Engine.shared.frequencyScore(
                 code, word, score)
         }
         var freqIsNeutral: Bool {
-            Engine.shared.quanpinFrequencyIsNeutral(
+            Engine.shared.frequencyScoreIsNeutral(
                 code, word, score)
         }
     }
@@ -591,27 +591,15 @@ final class QuanpinEngine {
         cacheRegistry.clearAll()
     }
 
-    /// Shuangpin-mode residence release, called on every
-    /// keyboard appear when the input mode is not
-    /// quanpin. Mode isolation rule (2026-12-15, user:
-    /// daily driver is shuangpin): the inactive engine
-    /// must hold nothing. Caches drop through the
-    /// registry and the learning table unloads after
-    /// flushing (it reloads lazily on next quanpin
-    /// use; a failed flush keeps it resident rather
-    /// than lose picks). The shared DictionaryDB
-    /// connection stays open for shuangpin -- it is
-    /// one connection now, not quanpin's to close.
-    /// No-op when already released, so the per-appear
-    /// cost in steady shuangpin use is one lock +
-    /// count checks.
+    /// Shuangpin-mode residence release on appear:
+    /// inactive engine holds nothing (mode isolation,
+    /// 2026-12-15). Learning unloads after flushing
+    /// (failed flush keeps it); shared DictionaryDB
+    /// stays open. No-op when already released.
     func releaseIfResident() {
         lock.lock()
         defer { lock.unlock() }
-        guard queryCache.count > 0
-            || edgeCache.count > 0
-            || candidateCache.count > 0
-            || charScoreCache.count > 0
+        guard !cacheRegistry.isEmpty
             || learningLoaded else { return }
         cacheRegistry.clearAll()
         if learningDirty {
@@ -666,15 +654,9 @@ final class QuanpinEngine {
             .appendingPathComponent("\(id).db")
     }
 
-    /// Adopt or reopen the shared connection for the
-    /// active file. Three cases: same file version
-    /// already open (shuangpin opened it) -- adopt,
-    /// dropping derived caches only if the connection
-    /// generation moved since last seen; file replaced
-    /// on disk -- reopen the shared connection and
-    /// notify shuangpin so neither mode serves the old
-    /// dictionary; no file -- caches drop, raw-letter
-    /// fallback as before.
+    /// Adopt/reopen the shared connection: same
+    /// file version adopt; replaced file reopen +
+    /// notify shuangpin; no file drop caches.
     private func openDictionaryIfNeededLocked() {
         dbChecked = true
         let url = dictionaryURL()
@@ -726,11 +708,8 @@ final class QuanpinEngine {
 
     // MARK: - Queries (indexed, LIMITed, cached)
 
-    /// One query through the shared connection and the
-    /// one SQL template. `condition` carries its own
-    /// binds in order; the LIMIT bind is appended
-    /// here. Cache hits return before any SQL text is
-    /// built.
+    /// One query via shared connection/template;
+    /// LIMIT bind appended here. Cache hit first.
     private func query(condition: String,
                        binds: [DictionaryDB.Bind],
                        limit: Int,
@@ -775,14 +754,11 @@ final class QuanpinEngine {
             [.int(syllables - 1)])
     }
 
-    /// Two-page banded fetch, the one shape every
-    /// initials/prefix lane uses: daily band first,
-    /// addon band capped at 20 -- one ORDER BY score
-    /// page is filled by addon rows (8100-9200) and
-    /// daily words never get fetched. Body returns
-    /// false to stop; collecting callers just append,
-    /// the mixed lane iterates without concatenating
-    /// ~320 Row structs per tokenization.
+    /// Two-page banded fetch for initials/prefix
+    /// lanes: daily band first, addon capped at 20
+    /// (one score page fills with addon rows and
+    /// daily words never fetch). Body false = stop;
+    /// mixed lane iterates without concatenating.
     private func forEachBandedRow(
         condition: String, binds: [DictionaryDB.Bind],
         limit: Int, kindDaily: UInt8, kindAddon: UInt8,
@@ -1211,14 +1187,9 @@ final class QuanpinEngine {
         ("in_ing", "in", "ing"),
     ]
 
-    /// One fuzzy-swap application mechanism for every
-    /// fuzzy lane: initial swaps on the prefix, final
-    /// swaps on the suffix, one substitution step,
-    /// deduped first-wins. Lanes differ only in
-    /// validation (legal syllable vs non-empty tail),
-    /// passed in. This used to be three hand copies
-    /// (syllable variants, tail variants, initials
-    /// keys) over the same swap tables.
+    /// One fuzzy-swap mechanism for every fuzzy
+    /// lane (was three hand copies): one substitution
+    /// step, first-wins dedupe, validation passed in.
     private func fuzzySwapVariants(
         _ text: String,
         validate: (String) -> Bool
@@ -1254,29 +1225,21 @@ final class QuanpinEngine {
         return out
     }
 
-    /// Equivalent syllables under the enabled fuzzy
-    /// options, one substitution step, legal syllables
-    /// only. Jianpin initials folding (zh/ch/sh -> z/c/s)
-    /// is separate and always on; these govern whole-word,
-    /// mixed and tail lanes.
+    /// Fuzzy-equivalent syllables, legal only.
+    /// (Jianpin zh/ch/sh folding is separate.)
     private func fuzzyVariants(_ syllable: String) -> [String] {
         fuzzySwapVariants(syllable) {
             Self.syllables.contains($0)
         }
     }
 
-    /// Fuzzy variants of an unfinished tail: same swap
-    /// mechanism, no legality requirement (the tail is
-    /// by definition not a complete syllable yet).
+    /// Fuzzy tail variants: no legality requirement.
     private func fuzzyTailVariants(_ tail: String) -> [String] {
         fuzzySwapVariants(tail) { !$0.isEmpty }
     }
 
-    /// Initials keys under the letter-level fuzzy
-    /// swaps (l/n, f/h, r/l -- zh/ch/sh already share
-    /// the z/c/s initials key), bounded at 8 keys.
-    /// Each enabled swap expands every position of
-    /// every key so far, first-wins deduped.
+    /// Initials keys under letter fuzzy swaps
+    /// (l/n, f/h, r/l), bounded at 8, first-wins.
     private func fuzzyInitialKeys(
         _ initials: String
     ) -> [String] {

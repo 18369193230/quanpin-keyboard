@@ -289,14 +289,8 @@ final class GramModel {
             limit: 8192, byteLimit: 500_000,
             costOf: { _ in 16 })
     /// Shaped pair-bonus memo, one for both modes
-    /// (key carries the per-mode shaper constants).
-    /// Quanpin used to hold its own pairMemo cache and
-    /// shuangpin re-probed through the fragment cache
-    /// per beam; the shaped result depends only on
-    /// the gram table and the constants, so one
-    /// bounded memo serves both and dies with the
-    /// fragment cache on gram reload/trim. Nil gram
-    /// (not installed) is never memoized.
+    /// (key carries shaper constants); dies with
+    /// the fragment cache. Nil gram never memoized.
     private struct PairBonusKey: Hashable {
         let threshold: Double
         let weight: Int

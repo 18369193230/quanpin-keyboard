@@ -1249,27 +1249,14 @@ final class Engine {
         Self.stableHash(code: code, word: word)
     }
 
-    private func isAddonRow(_ code: String, _ word: String) -> Bool {
-        overlay.contains(rowHash(code, word))
-    }
-
     /// Frequency lane. Addon stored scores are source priority, not
     /// frequency: use the displaced base row's score, or the neutral
     /// floor when the addon word is new. Exact full-code does not
     /// call this.
-    /// Quanpin frequency lane shares the overlay shadow
-    /// discipline (see frequencyScore).
-    func quanpinFrequencyScore(_ code: String, _ word: String,
-                               _ stored: Int) -> Int {
-        frequencyScore(code, word, stored)
-    }
-
-    /// True when the frequency lane falls to the neutral
-    /// floor: addon source-priority score with no
-    /// displaced base row to shadow. The score is an
-    /// uncertainty placeholder, not frequency evidence
-    /// (quanpin prefix-cap anchor discipline).
-    func quanpinFrequencyIsNeutral(_ code: String,
+    /// True when frequencyScore falls to the neutral
+    /// floor (addon priority, no shadow): placeholder,
+    /// not frequency evidence (quanpin cap anchor).
+    func frequencyScoreIsNeutral(_ code: String,
                                   _ word: String,
                                   _ stored: Int) -> Bool {
         let hash = rowHash(code, word)
@@ -1285,7 +1272,7 @@ final class Engine {
         return true
     }
 
-    private func frequencyScore(_ code: String, _ word: String, _ stored: Int) -> Int {
+    func frequencyScore(_ code: String, _ word: String, _ stored: Int) -> Int {
         let hash = rowHash(code, word)
         guard overlay.contains(hash) else {
             // Stored score above the daily ceiling on a
@@ -2454,29 +2441,20 @@ final class Engine {
 
     // MARK: - Cache registry
 
-    /// Every memo/scratch this engine holds, registered
-    /// once. Clear/trim/stats walk the registry; no
-    /// call site keeps its own list any more (the hand
-    /// lists漏清 pairFreq on dictionary swap and
-    /// cleared four caches twice on open). A new cache
-    /// adds one registration line here and is then
-    /// reclaimed and logged everywhere automatically.
-    /// Called only under accessLock, like the caches.
+    /// Every memo/scratch, registered once; reclaim
+    /// walks the registry. Under accessLock.
     private lazy var cacheRegistry: CacheRegistry = {
         let registry = CacheRegistry()
-        // Learning invalidation is declared here, once
-        // per cache, by what its contents carry:
-        // seg/corr rows carry codeBoost (seg also
-        // learned phrases), cand lists carry every
-        // boost (targeted by the tracked reads),
-        // bestSent carries code+context boost, lastBeam
-        // dp carries code+bigram boost (context joins
-        // after the dp, so context picks leave it),
-        // assoc carries user bigrams. fuzzy/fuzzyV/
-        // shortPrefix/pair are dictionary-only and
-        // declare no handler: they stay warm.
+        // Invalidation declared per cache by what it
+        // carries: seg/corr codeBoost (+phrases),
+        // cand every boost (targeted), bestSent
+        // code+context, lastBeam code+bigram (context
+        // joins after dp), assoc bigrams. fuzzy/
+        // fuzzyV/shortPrefix/pair dictionary-only:
+        // no handler, stay warm. "shuangpinOnly"
+        // group drops in quanpin mode.
         registry.register("seg", owner: self,
-            \.segmentRowsCache) { event, engine in
+            \.segmentRowsCache, groups: ["shuangpinOnly"]) { event, engine in
             switch event {
             case .code(let code, _), .phrase(let code, _):
                 engine.segmentRowsCache[code] = nil
@@ -2487,7 +2465,7 @@ final class Engine {
             }
         }
         registry.register("corr", owner: self,
-            \.correctedRowsCache) { event, engine in
+            \.correctedRowsCache, groups: ["shuangpinOnly"]) { event, engine in
             // Rows are keyed by the typed (mistyped)
             // code but boosted under variant codes, so
             // a pick cannot target one entry: whole
@@ -2500,7 +2478,7 @@ final class Engine {
             }
         }
         registry.register("cand", owner: self,
-            \.candidateCache) { event, engine in
+            \.candidateCache, groups: ["shuangpinOnly"]) { event, engine in
             switch event {
             case .code(let code, let word):
                 let wordHash = word.hashValue
@@ -2514,13 +2492,8 @@ final class Engine {
                 engine.candidateCache.removeAll {
                     $0.codes.contains(codeHash)
                 }
-            case .context(let context):
-                let contextHash = context.hashValue
-                engine.candidateCache.removeAll {
-                    $0.prevs.contains(contextHash)
-                }
-            case .bigram(let previous):
-                let prevHash = previous.hashValue
+            case .context(let prev), .bigram(let prev):
+                let prevHash = prev.hashValue
                 engine.candidateCache.removeAll {
                     $0.prevs.contains(prevHash)
                 }
@@ -2531,15 +2504,13 @@ final class Engine {
             }
         }
         registry.register("fuzzy", owner: self,
-            \.fuzzyCache)
+            \.fuzzyCache, groups: ["shuangpinOnly"])
         registry.register("fuzzyV", owner: self,
-            \.fuzzyVariantCache)
+            \.fuzzyVariantCache, groups: ["shuangpinOnly"])
         registry.register("shortPrefix", owner: self,
-            \.shortPrefixCache)
-        registry.register("pair", owner: self,
-            \.pairFreqCache)
-        registry.register("assoc", owner: self,
-            \.assocCache) { event, engine in
+            \.shortPrefixCache, groups: ["shuangpinOnly"])
+        registry.register("pair", owner: self, \.pairFreqCache)
+        registry.register("assoc", owner: self, \.assocCache) { event, engine in
             switch event {
             case .bigram(let previous):
                 engine.assocCache[previous] = nil
@@ -2550,7 +2521,7 @@ final class Engine {
             }
         }
         registry.register("bestSent", owner: self,
-            \.bestSentenceCache) { event, engine in
+            \.bestSentenceCache, groups: ["shuangpinOnly"]) { event, engine in
             // Score carries codeBoost + contextBoost
             // over a beam that read user bigrams: any
             // of those picks stales it (the context
@@ -2566,8 +2537,8 @@ final class Engine {
         // Beam scratch: trim drops it whole (per-
         // sentence reuse, not a warm cache).
         registry.register("lastBeam",
+            groups: ["shuangpinOnly", "transient"],
             clear: { [weak self] in self?.lastBeam = nil },
-            trim: { [weak self] in self?.lastBeam = nil },
             stats: { [weak self] in
                 (self?.lastBeam?.arena.count ?? 0,
                  (self?.lastBeam?.arena.count ?? 0) * 48) },
@@ -2580,9 +2551,8 @@ final class Engine {
                 }
             })
         registry.register("pairMemoScratch",
+            groups: ["shuangpinOnly", "transient"],
             clear: { [weak self] in
-                self?.pairMemoScratch.removeAll() },
-            trim: { [weak self] in
                 self?.pairMemoScratch.removeAll() },
             stats: { [weak self] in
                 (self?.pairMemoScratch.count ?? 0,
@@ -2607,36 +2577,22 @@ final class Engine {
         // open. Same reasoning as the overlay mapping.
     }
 
-    /// Quanpin-mode residence release, symmetric with
-    /// QuanpinEngine.releaseIfResident: caches only
-    /// shuangpin lanes read (segment/candidate/fuzzy/
-    /// prefix/beam scratch) drop when the keyboard
-    /// appears in quanpin mode, instead of sitting
-    /// resident through the whole quanpin session.
-    /// Shared state stays: pair/assoc (association bar
-    /// and frequency lane serve both modes), overlay
-    /// and wordFreq mappings (quanpin frequency lane
-    /// reads them), learning tables (bigram/context
-    /// association), and the shared DictionaryDB
-    /// connection itself. Rebuilt lazily on switch
-    /// back; no function is removed.
+    /// Quanpin-mode residence release (symmetric
+    /// with QuanpinEngine.releaseIfResident): drop
+    /// shuangpin-only caches on quanpin appear.
+    /// Shared state stays (pair/assoc, overlay and
+    /// wordFreq mappings, learning, DictionaryDB);
+    /// rebuilt lazily on switch back.
     func releaseShuangpinOnlyCaches() {
         accessLock.lock()
         defer { accessLock.unlock() }
-        cacheRegistry.clear([
-            "seg", "corr", "cand", "fuzzy", "fuzzyV",
-            "shortPrefix", "bestSent", "lastBeam",
-            "pairMemoScratch",
-        ])
+        cacheRegistry.clear(group: "shuangpinOnly")
         pairMemoScratch = [:]
     }
 
-    /// The shared dictionary file changed under this
-    /// engine (quanpin detected a new file on appear
-    /// and reopened DictionaryDB): drop every derived
-    /// cache and reload the overlay, the same
-    /// invalidation openDictionaryUnlocked performs,
-    /// so neither mode serves the old dictionary.
+    /// Dictionary file reopened by quanpin: drop
+    /// derived caches + reload overlay, as
+    /// openDictionaryUnlocked does.
     func noteDictionaryReopenedExternally() {
         accessLock.lock()
         defer { accessLock.unlock() }
@@ -2680,7 +2636,7 @@ final class Engine {
     func releaseTransientScratch() {
         accessLock.lock()
         defer { accessLock.unlock() }
-        cacheRegistry.clear(["lastBeam", "pairMemoScratch"])
+        cacheRegistry.clear(group: "transient")
         pairMemoScratch = [:]
     }
 
@@ -4358,12 +4314,9 @@ final class Engine {
         defer { pairMemoScratch = pairMemo }
         var rowsMs = 0.0
         var expandMs = 0.0
-        // Length-indexed scratch, allocated once per
-        // beam and reused at every position: four
-        // arrays-of-arrays rebuilt per position per
-        // keystroke was pure alloc/free churn. Pool
-        // buffers keep capacity across positions;
-        // rows/corr slots just re-point at cache rows.
+        // Length-indexed scratch reused at every
+        // position (was four arrays-of-arrays rebuilt
+        // per position per keystroke).
         var rowsByLength: [[(String, Int)]] =
             Array(repeating: [], count: 5)
         var corrByLength: [[(String, Int)]] =

@@ -617,87 +617,55 @@ private var rerankWork: DispatchWorkItem?
     private var calcCacheValue: [String] = []
     private var llmConfigCache: (at: Date, config: LLMConfig)?
 
-    /// Every per-controller cache, registered once:
-    /// reclaim (trimMemory / tearDownViewTree) walks
-    /// this registry instead of hand-written lists --
-    /// the hand lists missed modelAssocCache in
-    /// teardown once, and settingsLogoCache /
-    /// cachedContextBefore in both. Trim == clear for
-    /// these (that is what trimMemory always did);
-    /// expand pools stay manual (view-tree objects
-    /// with an open-grid guard, not value caches).
+    /// Every per-controller cache, registered once;
+    /// reclaim walks the registry (hand lists missed
+    /// modelAssoc/settingsLogo/cachedContext).
+    /// Trim == clear here; expand pools stay manual
+    /// (view-tree objects, open-grid guard).
     private lazy var cacheRegistry: CacheRegistry = {
         let registry = CacheRegistry()
         registry.register("modelAssoc", owner: self,
-            \.modelAssocCache, trimIsClear: true)
+            \.modelAssocCache, groups: ["trim"], trimIsClear: true)
         registry.register("llm", owner: self,
-            \.llmCache, trimIsClear: true)
+            \.llmCache, groups: ["trim"], trimIsClear: true)
         registry.register("llmSentence", owner: self,
-            \.llmSentenceCache, trimIsClear: true)
+            \.llmSentenceCache, groups: ["trim"], trimIsClear: true)
         registry.register("stripWidth", owner: self,
-            \.stripWidthCache, trimIsClear: true)
+            \.stripWidthCache, groups: ["trim"], trimIsClear: true)
         registry.register("cloudTitle", owner: self,
-            \.cloudTitleCache, trimIsClear: true)
-        registry.register(
-            "expandFull",
+            \.cloudTitleCache, groups: ["trim"], trimIsClear: true)
+        registry.register("expandFull", groups: ["expandFull"],
             clear: { [weak self] in
-                self?.expandFullCache = []
-                self?.expandFullCacheKey = "" },
-            trim: { [weak self] in
                 self?.expandFullCache = []
                 self?.expandFullCacheKey = "" },
             stats: { [weak self] in
                 let cache = self?.expandFullCache ?? []
                 return (cache.count, cache.reduce(0) {
                     $0 + 48 + $1.text.utf8.count }) })
-        registry.register(
-            "calc",
+        registry.register("calc",
             clear: { [weak self] in
-                self?.calcCacheKey = nil
-                self?.calcCacheValue = [] },
-            trim: { [weak self] in
                 self?.calcCacheKey = nil
                 self?.calcCacheValue = [] },
             stats: { [weak self] in
                 (self?.calcCacheValue.count ?? 0,
                  (self?.calcCacheValue ?? []).reduce(0) {
                      $0 + 48 + $1.utf8.count }) })
-        registry.register(
-            "llmConfig",
-            clear: { [weak self] in
-                self?.llmConfigCache = nil },
-            trim: { [weak self] in
-                self?.llmConfigCache = nil },
+        registry.register("llmConfig",
+            clear: { [weak self] in self?.llmConfigCache = nil },
             stats: { [weak self] in
                 (self?.llmConfigCache == nil ? 0 : 1, 256) })
-        registry.register(
-            "settingsLogo",
+        registry.register("settingsLogo",
             clear: { Self.settingsLogoCache = [:] },
-            trim: { Self.settingsLogoCache = [:] },
-            stats: {
-                (Self.settingsLogoCache.count,
-                 Self.settingsLogoCache.count * 16_384) })
-        registry.register(
-            "cachedContext",
-            clear: { [weak self] in
-                self?.cachedContextBefore = nil },
-            trim: { [weak self] in
-                self?.cachedContextBefore = nil },
+            stats: { (Self.settingsLogoCache.count,
+                      Self.settingsLogoCache.count * 16_384) })
+        registry.register("cachedContext",
+            clear: { [weak self] in self?.cachedContextBefore = nil },
             stats: { [weak self] in
                 let context = self?.cachedContextBefore
                 return (context == nil ? 0 : 1,
                         context?.utf8.count ?? 0) })
         return registry
     }()
-
-    /// Caches trimMemory drops on hide and pressure
-    /// alike (the old hand list, now one named subset
-    /// of the registry; expandFull joins only under
-    /// full pressure with the grid closed).
-    private static let trimCacheNames: Set<String> = [
-        "modelAssoc", "llm", "llmSentence",
-        "stripWidth", "cloudTitle",
-    ]
 
     // Liquid Glass style: translucent material backdrop, glass keys.
     private var backgroundColor: UIColor {
@@ -1185,7 +1153,7 @@ private var rerankWork: DispatchWorkItem?
         // thing dropped under pressure, reloaded on
         // next appear via the signature reset.
         releaseBackgroundImage()
-        cacheRegistry.clear(Self.trimCacheNames)
+        cacheRegistry.clear(group: "trim")
         llmTask?.cancel()
         sentenceTask?.cancel()
         cloudDictTask?.cancel()
@@ -1213,7 +1181,7 @@ private var rerankWork: DispatchWorkItem?
             // pressure; an open grid keeps its buttons.
             // Rebuilt (re-pooled) on next expansion.
             if !candidateExpanded {
-                cacheRegistry.clear(["expandFull"])
+                cacheRegistry.clear(group: "expandFull")
                 expandButtonPool = []
                 expandRowPool = []
                 expandSeparatorPool = []

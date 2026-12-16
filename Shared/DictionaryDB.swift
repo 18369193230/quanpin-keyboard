@@ -3,30 +3,17 @@ import SQLite3
 
 /// The one SQLite connection to the active unified
 /// dictionary, shared by both engines (2026-12-16
-/// reuse rule). Before this, shuangpin and quanpin
-/// each opened the same file: two page caches, two
-/// statement caches, quanpin without mmap, and a
-/// dictionary update that reopened one connection
-/// left the other serving the old file until its own
-/// change check happened to run. Now there is one
-/// handle, one mmap, one 512KiB page cache, one
-/// bounded statement cache, and one query path;
-/// reopening it is visible to both modes at once and
-/// the engines only drop their derived caches.
+/// reuse rule): one handle, one mmap, one 512KiB
+/// page cache, one statement cache, one query path.
+/// Reopening is visible to both modes at once; the
+/// engines only drop derived caches. Transient
+/// handles on other files (import staging, word-
+/// frequency build) stay local to those jobs.
 ///
-/// Transient handles on *other* files (staging /
-/// merging / patching copies during import, the
-/// word-frequency index build) are not this
-/// connection and stay local to those jobs: they read
-/// or write a file that is not the active dictionary.
-///
-/// Threading: every entry point takes `lock`, held
-/// for the whole prepare/bind/step of a query, so a
-/// statement is never stepped by two threads or
-/// finalized under a running query. Lock order is
-/// engine lock -> this lock, never the reverse (this
-/// type calls nothing back). The row-mapping closure
-/// runs under the lock: it must only read columns.
+/// Threading: `lock` is held for the whole query;
+/// lock order is engine lock -> this lock, never
+/// the reverse. The row closure runs under the
+/// lock and must only read columns.
 final class DictionaryDB {
     static let shared = DictionaryDB()
 
@@ -41,17 +28,14 @@ final class DictionaryDB {
     private var openPath: String?
     private var openStamp: String?
     private var generationValue = 0
-    /// Bumped on every open/close so owners can tell
-    /// the file under them changed.
+    /// Bumped on open/close: file-under-me changed.
     var generation: Int {
         lock.lock()
         defer { lock.unlock() }
         return generationValue
     }
-    /// Stamp (name-size-mtime) of the open file, so
-    /// the other engine can tell "already open, same
-    /// file version" from "file replaced on disk"
-    /// without reopening.
+    /// Stamp (name-size-mtime) of the open file:
+    /// same-version vs replaced-on-disk check.
     var stamp: String? {
         lock.lock()
         defer { lock.unlock() }
@@ -69,14 +53,10 @@ final class DictionaryDB {
             + "-\(modified.timeIntervalSince1970)"
     }
 
-    /// Statement-cache bound. SQL text is built from
-    /// the one template below with LIMIT and filter
-    /// values bound, not interpolated, so the distinct
-    /// statements both engines use number in the
-    /// dozens; 64 is headroom, and the valve clears
-    /// whole rather than growing (the old quanpin
-    /// valve, now the only one). Each prepared
-    /// statement is a few KB of SQLite heap.
+    /// Statement-cache bound: template-built SQL
+    /// with bound values keeps distinct statements
+    /// in the dozens; 64 is headroom, valve clears
+    /// whole rather than growing.
     private static let stmtLimit = 64
 
     private init() {}
@@ -93,13 +73,9 @@ final class DictionaryDB {
         return openPath
     }
 
-    /// Open `path` read-only, closing whatever was
-    /// open. Memory shape: the file is memory-mapped
-    /// (OS page cache, clean pages purgeable, not heap
-    /// footprint) and SQLite's heap page cache is cut
-    /// to 512KiB -- one copy of each, for both modes,
-    /// instead of quanpin paying a second page cache
-    /// with no mmap at all.
+    /// Open read-only, closing whatever was open.
+    /// Mapped file (purgeable pages, not heap) +
+    /// 512KiB page cache: one copy for both modes.
     @discardableResult
     func open(path: String) -> Bool {
         lock.lock()
@@ -146,11 +122,9 @@ final class DictionaryDB {
         openStamp = nil
     }
 
-    /// The one entries-table query template. Lanes
-    /// differ only in columns and condition; the
-    /// skeleton (table, score order, bound LIMIT) is
-    /// written once. LIMIT is a bind, not interpolated
-    /// text, so statement-cache keys stay few.
+    /// The one entries query template: lanes pass
+    /// columns/condition only; LIMIT is a bind so
+    /// statement-cache keys stay few.
     static func entriesSQL(columns: String,
                            condition: String,
                            ordered: Bool = true) -> String {
@@ -159,12 +133,8 @@ final class DictionaryDB {
             + " LIMIT ?"
     }
 
-    /// Run a query on the shared connection. `map`
-    /// reads one row's columns; returning nil skips
-    /// the row. Counts into the PerfLog query ledger
-    /// for both modes (prefix/association fetches used
-    /// to bypass the ledger; the log now counts every
-    /// dictionary query, which is what it claimed).
+    /// Run a query; `map` reads one row (nil skips
+    /// it). Counts into the PerfLog query ledger.
     func query<T>(sql: String, binds: [Bind],
                   map: (OpaquePointer) -> T?) -> [T] {
         let perfT0 = CFAbsoluteTimeGetCurrent()
