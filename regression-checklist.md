@@ -3,7 +3,7 @@
 ## 双拼回归门（2026-12-15 用户亲定，全拼开发起每批适用）
 - 用户主力是双拼。全拼与双拼同 App 共享词库/VC/展开/内存/联想/rerank：动共享路径（统一词库与 score、候选合并/多样性/准入、展开懒物化、内存预算与 sweep、联想准入、typo 门控、面板/玻璃树、背景图）必须同批跑双拼回归，数字进汇报，不许只报全拼数字。
 - 双拼离线评测必跑：`python3 tools/eval_rank.py --db <统一词库.db> --samples tools/eval/samples.jsonl`，汇报 top1/top5 与具名案例（nihk/ne/dmha/jibuvu/diyipirf）；基线（2026-12-15 统一词库）top1 175/238、top5 219/238。无 db 跑不了时明说缺什么，不许跳过不提。
-- 模式门控必验：双拼会话日志 qpQuery/qpEdge/qpCand/qpPair/qpChar 必须全 0（appear 时 releaseIfResident 清缓存+关 qp sqlite 句柄）；全拼会话双拼 Engine 缓存可有数据（联想/bigram/frequency 共享），但双拼候选车道不得被全拼 buffer 触发。compute 分模式看 compute-sp/compute-qp，阶段样本量须与 compute 同量级（sp 阶段 + qp- 阶段 + candHit/Miss 计数对账），样本量对不上先补埋点不谈优化。
+- 模式门控必验：双拼会话日志 qpQuery/qpEdge/qpCand/qpChar/qpLearn 必须全 0（appear 时 releaseIfResident 清缓存+卸载学习表；词库是 Shared/DictionaryDB 单连接，双模式共用，不关；qpPair 是 GramModel 共享 pair memo，可有数据）；全拼会话双拼独有车道缓存 seg/corr/cand/fuzzy/fuzzyV/shortPrefix/bestSent 必须全 0（appear 时 releaseShuangpinOnlyCaches），共享基底 pair/assoc 可有数据（联想/bigram/frequency 共享），但双拼候选车道不得被全拼 buffer 触发。compute 分模式看 compute-sp/compute-qp，阶段样本量须与 compute 同量级（sp 阶段 + qp- 阶段 + candHit/Miss 计数对账），样本量对不上先补埋点不谈优化。
 - 共享路径改动先报备影响面：改了哪个共享文件/机制、双拼哪条路径受影响、验证法（离线评测/真机看哪几行日志），再动手；只改全拼语义独有部分（QuanpinEngine 车道/切分）也要说明为什么不影响双拼。
 - 真机双拼验收线：compute-sp<=8 p95、compute-sp<=16 p95、key p95、strip p95/max、mem/peak/frag/allocated vs inUse、live vc/keys/candBtn、iosurface、reliefs 计数，逐项对日志给归属（日志看全，不挑数字）。
 

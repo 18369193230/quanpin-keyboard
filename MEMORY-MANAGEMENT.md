@@ -343,3 +343,41 @@ releaseTransientScratch（lastBeam dp/arena ≤12000 节点 + pairMemo 桶表）
 句间 scratch 不再钉页；句中暂停不释放，保增量 beam 复用。展开首 chunk
 60->30 格（strip max 27.70 == strip-expand max，同步首 chunk 是尖峰；
 可见约 25 格，其余预算随后 runloop 补，懒物化/全集可达不变）。
+
+## 2026-12-16 全部复用批（未打包，未真机验）
+
+机制合并（用户原话：代码没有重复而是重复写的，全部复用；键盘可用内存
+很低，优化到极致）：
+
+- 词库单连接：Shared/DictionaryDB 一条 SQLite 连接供双模式（mmap
+  64MB、page cache 512KiB、stmt cache 上限 64、一份 entries SQL 模板、
+  LIMIT/音节数/词长全部绑定参数）。此前双拼/全拼各开一条、全拼无 mmap、
+  各一份 page cache（512KiB×2）与 stmt cache（全拼上限 128）；现在省
+  一份 page cache + 一份 stmt cache + 重复 OS 页缓存压力。词库文件被
+  替换时任一引擎重开共享连接并通知另一引擎清派生缓存（generation
+  同步），不再有切模式出旧候选。导入/合并/打补丁/wordFreq 建索引的
+  临时句柄操作的是非活跃文件，仍为局部句柄。
+- 缓存注册表：Shared/CacheRegistry。Engine（11 项）、QuanpinEngine
+  （4 项）、VC（10 项）各自注册一次，clear/trim/stats/模式释放全走
+  注册表，不再手写清单（手写清单曾漏清 pairFreq、pairMemo、modelAssoc、
+  settingsLogo、cachedContext）。新增缓存只加一行注册。
+- 合并去重：Shared/MergeTable 一份机制，胜出策略作参数（双拼
+  first-wins、全拼 max-wins，语义不变）。邻键表、7000 日常带上限、
+  4000 联想地板、HalfEvictingCache 全部单点定义（Shared/EngineShared）。
+  同值不同义的 4000（单字压缩锚、学习 key 上限）分别命名，不合并。
+- gram pair bonus：GramModel 共享 shaped memo（8192 条/0.25MB 配额，
+  key 含模式常数），删全拼 pairMemo；双拼 beam 总 bonus 的 per-beam
+  scratch 保留（它含词库搭配+用户 bigram 学习，不能跨选词持久化，
+  gram 分量已走共享 memo）。
+- 模式释放对称：双拼模式全拼缓存全清 + 学习表刷盘后卸载（懒重载，
+  刷盘失败保留驻留不丢数据）；全拼模式双拼独有车道缓存
+  （seg/corr/cand/fuzzy/fuzzyV/shortPrefix/bestSent/lastBeam/
+  pairMemoScratch，配额合计约 4.06MB）释放，共享基底（pair/assoc/
+  overlay/wordFreq/学习/单连接）保留。全拼缓存配额合计约 1.77MB
+  （query 1.0/edge 0.5/cand 0.25/char 0.016），pair memo 移入
+  GramModel 共享 0.25MB。配额是上限估算，非实测 RSS；真机日志前
+  不称达标。
+- 日志口径变化：PerfLog query 账本现在计全部词库查询（此前
+  prefix/联想 fetch 不计）；qpPair 改报共享 memo 占用，双拼会话
+  qpQuery/qpEdge/qpCand/qpChar/qpLearn 须全 0，qpPair 可有数据
+  （双模式共享）。
