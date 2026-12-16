@@ -96,6 +96,30 @@ enum PerfLog {
     // Subsystem occupancy (LLM/cloud caches, model state),
     // published by the gear panel before summary().
     static var subsystemLine = ""
+    // Owner attribution (框架补强 3): who holds what,
+    // published by the gear panel before summary() --
+    // copy-log time only, never per key. Fixed fields,
+    // formatter below caps the line at 160 chars, so
+    // the probe cost is one string format per copy.
+    // bg state separates the three cases the log must
+    // distinguish: image on / deleted / never set;
+    // iosurface total stays in the vmtags line, this
+    // line says how much of it the background bitmap
+    // and the glass tree (viewCount) can explain.
+    static var ownersLine = ""
+
+    static func formatOwners(
+        bgOn: Bool, bgBitmapKB: Int,
+        bgLayerAttached: Bool, viewCount: Int,
+        modelState: String
+    ) -> String {
+        let line = "owners: bg=\(bgOn ? "on" : "off")"
+            + " bgBitmap=\(bgBitmapKB)KB"
+            + " bgLayer=\(bgLayerAttached ? "attached" : "detached")"
+            + " views=\(viewCount)"
+            + " model=\(modelState)"
+        return String(line.prefix(160))
+    }
     // Panel open/close footprint snapshots (last 12), so a
     // footprint jump can be attributed to a panel transition
     // instead of guessed from the final number alone.
@@ -610,6 +634,8 @@ enum PerfLog {
                 cacheLine.isEmpty ? "caches: n/a" : cacheLine,
                 subsystemLine.isEmpty
                     ? "subsys: n/a" : subsystemLine,
+                ownersLine.isEmpty
+                    ? "owners: n/a" : ownersLine,
                 String(format: "memtrack: rerank n=%d "
                     + "first=%.1f last=%.1f peak=%.1f@%d "
                     + "deltaSum=%.1f deltaLast=%.2f deltaN=%d "

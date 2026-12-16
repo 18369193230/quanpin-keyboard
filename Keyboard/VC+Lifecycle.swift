@@ -517,6 +517,17 @@ extension KeyboardViewController {
             + " stripWidth \(stripWidthCache.count)"
             + " model \(VimeMLReranker.shared.debugState)"
             + " urlCacheMem \(URLCache.shared.currentMemoryUsage / 1024)KB"
+        let bgImage = backgroundImageView.image
+        let bgBitmapKB = bgImage?.cgImage.map {
+            $0.bytesPerRow * $0.height / 1024
+        } ?? 0
+        PerfLog.ownersLine = PerfLog.formatOwners(
+            bgOn: bgImage != nil,
+            bgBitmapKB: bgBitmapKB,
+            bgLayerAttached:
+                backgroundImageView.superview != nil,
+            viewCount: PerfLog.currentViewCount,
+            modelState: VimeMLReranker.shared.debugState)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
