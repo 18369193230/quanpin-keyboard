@@ -200,6 +200,73 @@ final class KeyboardViewController: UIInputViewController {
     }
     private var letterKeyButtons: [KeyButton] = []
 
+    /// Final-order coverage discipline, the one place
+    /// both modes' display order passes through
+    /// (engine list, expand full set, rerank order):
+    /// the best full-coverage clean candidate (exact /
+    /// clean beam covering the whole buffer) never
+    /// sits behind a partial-coverage candidate.
+    /// Lane-local discipline was not enough -- device
+    /// order still surfaced single chars over the
+    /// whole phrase through learning boost in the
+    /// engine list and rerank slot reordering, neither
+    /// of which a pin/merge rule can see. Only that
+    /// one guarantee, no full partition: partials
+    /// ahead of the anchor move to just behind it
+    /// (segment-commit picks stay visible, beam
+    /// garbage full-coverage rows gain nothing), and
+    /// correction full-coverage rows ahead of the
+    /// anchor keep their relative order against it
+    /// (correction reaching the head must not
+    /// regress). Raw/mixed English, cloud and learned
+    /// phrase pins are not anchors -- their deliberate
+    /// second-place / pin placement is preserved as
+    /// other-full rows between anchor and partials.
+    private static func coverageDisciplined<T>(
+        _ list: [T], bufferCount: Int,
+        candidate: (T) -> Candidate?
+    ) -> [T] {
+        func isAnchor(_ item: T) -> Bool {
+            guard let c = candidate(item) else {
+                return false
+            }
+            return c.consumed == bufferCount
+                && (c.source == .exact
+                    || c.source == .beamClean)
+                && c.score < 100_000
+                && !c.text.contains(where: {
+                    $0.isASCII && $0.isLetter
+                })
+        }
+        guard let anchorAt = list.firstIndex(
+            where: isAnchor), anchorAt > 0 else {
+            return list
+        }
+        let prefix = list[..<anchorAt]
+        let partials = prefix.filter {
+            (candidate($0)?.consumed ?? bufferCount)
+                < bufferCount
+        }
+        guard !partials.isEmpty else { return list }
+        let corrections = prefix.filter {
+            guard let c = candidate($0) else {
+                return false
+            }
+            return c.consumed >= bufferCount
+                && c.source.isCorrection
+        }
+        let otherFull = prefix.filter {
+            guard let c = candidate($0) else {
+                return true
+            }
+            return c.consumed >= bufferCount
+                && !c.source.isCorrection
+        }
+        return corrections + [list[anchorAt]]
+            + otherFull + partials
+            + Array(list[(anchorAt + 1)...])
+    }
+
     /// Candidate generation routed by input mode. Gram
     /// collocation, local-model rerank/association and
     /// cloud LLM association/sentence are wired into
@@ -219,24 +286,28 @@ final class KeyboardViewController: UIInputViewController {
         for buffer: String, previousWord: String,
         quanpin: Bool? = nil
     ) -> [Candidate] {
-        (quanpin ?? isQuanpin)
+        let ranked = (quanpin ?? isQuanpin)
             ? QuanpinEngine.shared.candidates(
                 for: buffer, previousWord: previousWord)
             : shuangpinCandidates(
                 for: buffer, previousWord: previousWord,
                 fullSet: false)
+        return Self.coverageDisciplined(
+            ranked, bufferCount: buffer.count) { $0 }
     }
 
     private func engineFullCandidates(
         for buffer: String, previousWord: String,
         quanpin: Bool? = nil
     ) -> [Candidate] {
-        (quanpin ?? isQuanpin)
+        let ranked = (quanpin ?? isQuanpin)
             ? QuanpinEngine.shared.fullCandidates(
                 for: buffer, previousWord: previousWord)
             : shuangpinCandidates(
                 for: buffer, previousWord: previousWord,
                 fullSet: true)
+        return Self.coverageDisciplined(
+            ranked, bufferCount: buffer.count) { $0 }
     }
 
     /// Merged engine, shuangpin side: decode the code
@@ -6340,6 +6411,22 @@ private var rerankWork: DispatchWorkItem?
                 guard at > target else { continue }
                 order.remove(at: at)
                 order.insert(word, at: target)
+            }
+            // Final-order coverage discipline (see
+            // coverageDisciplined): rerank slot
+            // reordering ranks within consumed groups,
+            // so a partial group holding head slots can
+            // still surface single chars over the whole
+            // phrase; the applied order passes the same
+            // guarantee as the engine list.
+            var byText: [String: Candidate] = [:]
+            for c in self.candidates
+            where byText[c.text] == nil {
+                byText[c.text] = c
+            }
+            order = Self.coverageDisciplined(
+                order, bufferCount: snapshot.count) {
+                byText[$0]
             }
             PerfLog.recordRerankDetail(Self.rerankDetailText(
                 buffer: snapshot, context: context, meta: meta,

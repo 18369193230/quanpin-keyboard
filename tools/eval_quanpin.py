@@ -616,6 +616,39 @@ class Gram:
         return best or 0
 
 
+def coverage_discipline(ranked, n):
+    """Mirror of KeyboardViewController.coverageDisciplined:
+    best full-coverage clean (exact/beam, whole buffer)
+    never behind a partial-coverage candidate. Partials
+    ahead of the anchor move to just behind it (no full
+    partition); correction full rows ahead keep their
+    relative order against the anchor; raw/mixed English
+    rows are not anchors. ranked rows are
+    (text, score, consumed, source)."""
+    def is_anchor(r):
+        return (r[2] == n and r[3] in ("exact", "beam")
+                and r[1] < 100000
+                and not any(ch.isascii() and ch.isalpha()
+                            for ch in r[0]))
+    anchor_at = next((i for i, r in enumerate(ranked)
+                      if is_anchor(r)), None)
+    if not anchor_at:
+        return ranked
+    prefix = ranked[:anchor_at]
+    partials = [r for r in prefix if r[2] < n]
+    if not partials:
+        return ranked
+    corrections = [r for r in prefix
+                   if r[2] >= n
+                   and r[3] in ("fuzzy", "corrected")]
+    other_full = [r for r in prefix
+                  if r[2] >= n
+                  and r[3] not in ("fuzzy", "corrected")]
+    return (corrections + [ranked[anchor_at]]
+            + other_full + partials
+            + ranked[anchor_at + 1:])
+
+
 class QuanpinEngine:
     def __init__(self, db_path, fuzzy=frozenset()):
         self.fuzzy = set(fuzzy)
@@ -2703,6 +2736,7 @@ class QuanpinEngine:
             if mixed:
                 at = min(1, len(ranked))
                 ranked[at:at] = mixed
+        ranked = coverage_discipline(ranked, n)
         return [(t, s, c) for t, s, c, _ in
                 ranked[:400 if full_set else 80]]
 

@@ -34,8 +34,9 @@ fit, report test):
                   decode path); top1 must be
                   full-coverage, never a single char /
                   partial prefix (veuiua mechanism),
-                  also with a simulated learned first
-                  char
+                  also with strong simulated learning
+                  (every char + prefix word, count 10);
+                  partialAboveBestFull must be 0
   typo            one adjacent-key substitution /
                   deletion / transposition at first /
                   middle / last letter of a common
@@ -745,14 +746,29 @@ def rank_of(cands, text, consumed):
 
 
 def run(engine, cases, label, learn_sim=False):
-    agg = defaultdict(lambda: [0, 0, 0, 0, 0, 0])
+    agg = defaultdict(lambda: [0, 0, 0, 0, 0, 0, 0])
     start = time.time()
     for case in cases:
         buf, text, stratum = case[:3]
         if learn_sim:
-            # Simulate the device mechanism: first char
-            # picked twice under its own syllable code.
-            engine.learning = {case[3]: {text[0]: 2}}
+            # Strong learning simulation (device
+            # mechanism): every char of the word picked
+            # habitually under its own syllable code,
+            # plus the prefix word -- learning boost
+            # must not lift partial coverage over the
+            # best full-coverage clean candidate.
+            bounds0 = case[5] if len(case) > 5 else None
+            if bounds0:
+                parts = [buf[bounds0[i]:bounds0[i + 1]]
+                         for i in range(len(bounds0) - 1)]
+                learn = {part: {text[i]: 10}
+                         for i, part in enumerate(parts)}
+                if len(parts) >= 3:
+                    learn["".join(parts[:2])] = {
+                        text[:2]: 10}
+                engine.learning = learn
+            else:
+                engine.learning = {case[3]: {text[0]: 10}}
         bounds = case[5] if len(case) > 5 else None
         cands = engine.candidates(buf, boundaries=bounds)
         texts = [t for t, _s, _c in cands]
@@ -770,21 +786,28 @@ def run(engine, cases, label, learn_sim=False):
         a[3] += rank < 5
         a[4] += rank < 16
         a[5] += bool(cands) and cands[0][2] < len(buf)
+        first_full = next(
+            (i for i, c in enumerate(cands)
+             if c[2] == len(buf)), None)
+        a[6] += first_full is not None and any(
+            c[2] < len(buf) for c in cands[:first_full])
     if learn_sim:
         engine.learning = {}
     elapsed = time.time() - start
-    tot = [0] * 6
+    tot = [0] * 7
     print(f"[{label}] n={len(cases)} {elapsed:.1f}s")
     for key in sorted(agg):
         a = agg[key]
         print(f"  {key}: n={a[0]} top1={a[1]} top3={a[2]} "
               f"top5={a[3]} top16={a[4]} "
-              f"partialTop1={a[5]}")
-        for j in range(5):
+              f"partialTop1={a[5]} "
+              f"partialAboveBestFull={a[6]}")
+        for j in range(7):
             tot[j] += a[j]
     print(f"  TOTAL: n={tot[0]} top1={tot[1]} top3={tot[2]} "
           f"top5={tot[3]} top16={tot[4]} "
-          f"partialTop1={tot[5]}")
+          f"partialTop1={tot[5]} "
+          f"partialAboveBestFull={tot[6]}")
     return tot
 
 
