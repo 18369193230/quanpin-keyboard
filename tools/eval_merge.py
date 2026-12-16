@@ -8,7 +8,11 @@ same arrangement eval_quanpin/eval_rank already use).
 
 Usage: eval_merge.py [path/to/unified_dict.db]
 Prints top1/top5; compare with eval_rank's shuangpin
-caliber before flipping candidate routing.
+caliber before flipping candidate routing. Gram state
+is printed and must match the shuangpin side: the
+mirror silently runs gram-off when .eval/
+wanxiang-gram-v1.bin is absent (worth ~26 top1 here),
+so set QP_GRAM_FILE explicitly outside a full checkout.
 """
 import os
 import sys
@@ -149,7 +153,8 @@ def main():
         if text in texts[:5]:
             top5 += 1
     elapsed = time.time() - started
-    print(f"merged-path top1 {hit}/{len(samples)} "
+    print(f"gram_on={engine.gram.data is not None} "
+          f"merged-path top1 {hit}/{len(samples)} "
           f"top5 {top5}/{len(samples)} "
           f"({elapsed:.1f}s, {elapsed / max(1, len(samples)) * 1000:.0f}ms/sentence offline)")
     for miss in misses[:20]:
