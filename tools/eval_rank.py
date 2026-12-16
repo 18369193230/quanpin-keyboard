@@ -87,6 +87,7 @@ GRAM_W=int(_os.environ.get('GRAM_W','400'))
 NONCOLL_PENALTY=int(_os.environ.get('NONCOLL_PENALTY','400'))
 GRAM_T=float(_os.environ.get('GRAM_T','0'))
 GRAM_LONG=_os.environ.get('GRAM_LONG','1')=='1'
+SP_DIVERSITY=int(_os.environ.get('SP_DIVERSITY','200'))
 def load_gram(path):
     global GRAM_DATA,GRAM_SLOTS
     GRAM_DATA=open(path,'rb').read()
@@ -543,6 +544,35 @@ def keep_rows(ranked, n):
     return ranked[:n]
 
 
+def diversity_order(rows):
+    """MMR over the final beam pool (quanpin mechanism):
+    homophone variants sharing first/last two chars
+    flood the pool and the intended combination sits
+    below the rerank head; penalise shared prefix2 /
+    suffix2 beyond the first. Scores untouched."""
+    if not SP_DIVERSITY or len(rows) <= 2:
+        return rows
+    placed, rest = [], list(rows)
+    pre, suf = {}, {}
+    while rest:
+        best_i, best_key = 0, None
+        for i, (text, sc) in enumerate(rest):
+            shared = 0
+            if len(text) >= 2:
+                shared = pre.get(text[:2], 0) + suf.get(text[-2:], 0)
+            pen = min(4 * SP_DIVERSITY,
+                      max(0, shared - 1) * SP_DIVERSITY)
+            key = sc - pen
+            if best_key is None or key > best_key:
+                best_i, best_key = i, key
+        text, sc = rest.pop(best_i)
+        placed.append((text, sc))
+        if len(text) >= 2:
+            pre[text[:2]] = pre.get(text[:2], 0) + 1
+            suf[text[-2:]] = suf.get(text[-2:], 0) + 1
+    return placed
+
+
 def beam(code, by_code, boundary, bigram, overlay, keep=None,
          bigram_cap=1000, stats=None):
     """Approximate Engine.bestSentences (clean only): dp indexed by
@@ -615,14 +645,14 @@ def beam(code, by_code, boundary, bigram, overlay, keep=None,
         stats["expansions"] = stats.get("expansions", 0) + expansions
         stats["final_states"] = stats.get("final_states", 0) + len(dp[syllables])
         stats["calls"] = stats.get("calls", 0) + 1
-    out, seen = [], set()
+    pool, seen = [], set()
     for sc, text, _, _ in sorted(dp[syllables], key=lambda r: -r[0]):
         if text and text not in seen:
             seen.add(text)
-            out.append(text)
-        if len(out) == 5:
+            pool.append((text, sc))
+        if len(pool) == 20:
             break
-    return out
+    return [t for t, _ in diversity_order(pool)[:5]]
 
 
 def by_code_best(by_code, word):
@@ -790,7 +820,7 @@ def beam_corrected(code, by_code, boundary, overlay, penalty,
             continue
         seen.add(text)
         (corr_out if corrected else clean_out).append((text, sc))
-    return clean_out[:16], corr_out[:10]
+    return diversity_order(clean_out[:20])[:16], corr_out[:10]
 
 
 def assemble(code, by_code, boundary, exact_n, beam_n, sentences,
@@ -1064,6 +1094,72 @@ def run(by_code, samples, boundary, bigram, overlay, keep=None,
     return hit, top5, len(ranked), detail, stats
 
 
+def odd_partial_audit(by_code, overlay):
+    """Whole syllable(s) + next syllable's first letter
+    (odd buffer): the word being typed must stay
+    reachable. Mirrors the engine lane order: nested
+    even-part head 5, partial word completion top 8
+    (code one letter longer than the buffer, multi-char
+    words, frequency order), nested tail. Samples are
+    dictionary 2-syllable words by score band, split
+    fit/test by code hash; no device case is targeted.
+    Also asserts the assembled list has no duplicate
+    text (the text-only dedupe rule)."""
+    import hashlib
+    rows = []
+    for code, entries in by_code.items():
+        if len(code) != 4:
+            continue
+        for word, score in entries:
+            if len(word) >= 2 and 4000 <= score <= 7000:
+                rows.append((code, word, score))
+    rows.sort(key=lambda r: hashlib.md5(
+        (r[0] + r[1]).encode()).hexdigest())
+    rows = rows[:600]
+    # Completion index: 3-letter prefix -> rows.
+    completion = {}
+    for code, entries in by_code.items():
+        if len(code) != 4:
+            continue
+        for word, score in entries:
+            if len(word) >= 2:
+                completion.setdefault(code[:3], []).append(
+                    (word, frequency_score(
+                        code, word, score, overlay)))
+    for key in completion:
+        best = {}
+        for word, freq in completion[key]:
+            if freq > best.get(word, -1):
+                best[word] = freq
+        completion[key] = sorted(
+            best.items(), key=lambda r: -r[1])[:64]
+    stats = {"fit": [0, 0, 0, 0], "test": [0, 0, 0, 0]}
+    for i, (code, word, _score) in enumerate(rows):
+        half = "fit" if i % 2 == 0 else "test"
+        buffer = code[:3]
+        nested = [w for w, _ in exact_ranked(
+            by_code, code[:2], overlay, limit=64, keep=32)]
+        comp = [w for w, _ in completion.get(buffer, [])[:8]]
+        assembled = []
+        seen = set()
+        for text in nested[:1] + comp + nested[1:]:
+            if text not in seen:
+                seen.add(text)
+                assembled.append(text)
+        assert len(assembled) == len(set(assembled)), buffer
+        stats[half][3] += 1
+        if word in assembled[:5]:
+            stats[half][0] += 1
+        if word in assembled[:8]:
+            stats[half][1] += 1
+        if word in assembled[:16]:
+            stats[half][2] += 1
+    for half in ("fit", "test"):
+        top5, top8, top16, total = stats[half]
+        print(f"odd-partial {half}: top5={top5}/{total} "
+              f"top8={top8}/{total} top16={top16}/{total}")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--db", required=True)
@@ -1076,6 +1172,9 @@ def main():
                    help="keep counts for length 1,2,3,4")
     p.add_argument("--addon-json", action="append", default=[])
     p.add_argument("--gram-bin", help="distilled wanxiang gram table (Engine beam mirror)")
+    p.add_argument("--odd-partial", action="store_true",
+                   help="report odd-buffer partial word "
+                        "completion audit")
     p.add_argument("--inject", action="store_true",
                    help="report one-typo recovery; see inject_error")
     args = p.parse_args()
@@ -1120,6 +1219,8 @@ def main():
     if stats["calls"]:
         print(f"  expansions/sentence={stats['expansions']/stats['calls']:.0f} "
               f"final_states/sentence={stats['final_states']/stats['calls']:.1f}")
+    if args.odd_partial:
+        odd_partial_audit(by_code, overlay)
     if args.inject:
         # One adjacent-key typo per sentence sample, position
         # (index*3+1) % len, first neighbour (inject_error).

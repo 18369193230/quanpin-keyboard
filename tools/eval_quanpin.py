@@ -217,6 +217,12 @@ TYPO_EXACT_ONLY = os.environ.get("QP_TYPO_EXACT", "1") == "1"
 BEAM_EDGE_KEEP = _param("QP_BEAM_EDGE_KEEP", 12)
 SINGLE_KEEP = _param("QP_SINGLE_KEEP", 6)
 BEAM_MID_KEEP = _param("QP_BEAM_MID_KEEP", 32)
+# Corrected states keep their own pool (shuangpin
+# 32 clean + 8 corrected shape): sharing the keep cap
+# let corrected variants displace clean paths and
+# tail-complete fit top1 fell 85 -> 78.
+CORR_KEEP_MID = _param("QP_CORR_KEEP_MID", 16)
+CORR_KEEP_FINAL = _param("QP_CORR_KEEP_FINAL", 32)
 BEAM_MID_GROUP = _param("QP_BEAM_MID_GROUP", 24)
 BEAM_MID_PREFIX = _param("QP_BEAM_MID_PREFIX", 3)
 TAIL_EXACT_EXTRA = _param("QP_TAIL_EXACT_EXTRA", 600)
@@ -235,7 +241,6 @@ BOOST_BEFORE_CAP = os.environ.get(
     "QP_BOOST_BEFORE_CAP", "1") == "1"
 TYPO_GATE_NEW = os.environ.get("QP_TYPO_GATE", "new") == "new"
 TYPO_TAIL = os.environ.get("QP_TYPO_TAIL", "1") == "1"
-TYPO_BEAM_EXTRA = _param("QP_TYPO_BEAM_EXTRA", -1000)
 INT_A = os.environ.get("QP_INT_A", "2200")
 INT_B = os.environ.get("QP_INT_B", "100")
 BEAM_MIN_LOWCOV = _param("QP_BEAM_MIN_LOWCOV", 3)
@@ -254,13 +259,10 @@ GUESS_SEG_PENALTY = _param("QP_GUESS_SEG_PENALTY", 600)
 # tokenization cap.
 TYPO_TYPING_GUARD = _param("QP_TYPO_TYPING_GUARD", 1)
 TYPO_GUARD_TAIL_MIN = _param("QP_TYPO_GUARD_TAIL_MIN", 2000)
-TYPO_SEG_BEAM_CAP = _param("QP_TYPO_SEG_BEAM_CAP", 2)
 TYPO_SEG_MARGIN = _param("QP_TYPO_SEG_MARGIN", 500)
 TYPO_SEG_PROBE = _param("QP_TYPO_SEG_PROBE", 1)
 TYPO_SEG_PENALTY = _param("QP_TYPO_SEG_PENALTY", 900)
 TYPO_SEG_MAXN = _param("QP_TYPO_SEG_MAXN", 12)
-TYPO_VARIANT_CAP = _param("QP_TYPO_VARIANT_CAP", 16)
-TYPO_TAIL_CAP = _param("QP_TYPO_TAIL_CAP", 8)
 TYPO_SEG_ROW_LIMIT = _param("QP_TYPO_SEG_ROW_LIMIT", 4)
 INT_COV_SCALE = _param("QP_INT_COV_SCALE", 1)
 GUESS_NONSEG = _param("QP_GUESS_NONSEG", 150)
@@ -338,6 +340,53 @@ BEAM_INIT_MAXLEN = _param("QP_BEAM_INIT_MAXLEN", 8)
 BEAM_INIT_FLOOR = _param("QP_BEAM_INIT_FLOOR", 4800)
 TYPO_FINAL_PENALTY = _param("QP_TYPO_FINAL_PENALTY", 600)
 BEAM_LAST_MULTI = _param("QP_BEAM_LAST_MULTI", 0)
+# Long-composition typo batch (2026-12-16): corrected
+# compositions were scored on the beam normalised
+# scale (~800) against prefix exact words on the raw
+# dictionary scale (~4000), and the prefix cap was
+# exempt below the credibility floor, so a corrected
+# sentence never reached the rerank head. The typo
+# audit class only had dictionary words (exact path,
+# raw scale) -- composition typo was never measured.
+# TYPO_BEAM_INT / TYPO_SEG_BEAM_INT: intercept added
+# to a corrected composition, the segBeamIntercept
+# analogue minus a correction penalty (one formula
+# both lanes; Swift had the two lanes' penalties
+# swapped vs this mirror). TYPO_BEAM_CAP: beam calls
+# per keystroke in the illegal-segment lane (was 8,
+# the qp-typo p95 cohort). TYPO_REGION: one-edit
+# variants only at positions touching the uncovered
+# (illegal) span of a non-segmentable buffer -- a
+# correction that does not touch the illegal segment
+# cannot fix it, so whole-buffer variant generation
+# was ~5x wasted work.
+TYPO_BEAM_INT = _param("QP_TYPO_BEAM_INT", 1400)
+TYPO_SEG_BEAM_INT = _param("QP_TYPO_SEG_BEAM_INT", 200)
+TYPO_REGION = _param("QP_TYPO_REGION", 1)
+# Beam garbage admission on non-segmentable buffers:
+# a shuangpin code typed in quanpin mode still beams
+# a composition out of bare-initial / vowel edges
+# (ybuiuxian -> garbage sentence at 1021, prefix
+# segment-commit capped under it). Uncovered letters
+# are evidence against the as-typed beam reading;
+# penalise per uncovered letter (jianpin buffers
+# exempt: initials intent, intercept already fitted;
+# typo corrections ride variant beams, unaffected).
+BEAM_UNCOV_W = _param("QP_BEAM_UNCOV_W", 400)
+# Corrected-edge beam (shuangpin mechanism: one DP,
+# state carries a corrected flag, adjacent-key edges
+# inside the beam) replacing the quanpin parallel
+# lane of ~150 variants x span/tail probes + up to 8
+# variant beams per keystroke (qp-typo p95 44.85ms
+# device). CORR_EDGE_PENALTY is paid in the corrected
+# edge's eff total; the offer intercept above puts
+# the composition on the word scale.
+CORR_BEAM = _param("QP_CORR_BEAM", 1)
+CORR_EDGE_PENALTY = _param("QP_CORR_EDGE_PENALTY", 0)
+CORR_CHAR_KEEP = _param("QP_CORR_CHAR_KEEP", 6)
+CORR_EVID_MINUS = _param("QP_CORR_EVID_MINUS", 2)
+CORR_WORD_EDGES = _param("QP_CORR_WORD_EDGES", 1)
+CORR_UNCOV_W = _param("QP_CORR_UNCOV_W", 300)
 
 
 class Gram:
@@ -350,6 +399,12 @@ class Gram:
         self.cache = {}
         self.probes = 0
         self.budget = None
+        # Corrected edges probe from their own pool:
+        # sharing the clean budget starved the clean
+        # beam of gram evidence (tail-complete fit
+        # top1 85 -> 78; budget 5000 restored 85).
+        self.corr_probes = 0
+        self.corr_budget = None
         if os.environ.get("QP_GRAM", "1") == "0":
             return
         try:
@@ -365,16 +420,23 @@ class Gram:
         self.data = data
         self.slots = slots
 
-    def fragment_score(self, fragment):
+    def fragment_score(self, fragment, corr=False):
         length = len(fragment)
         lengths = (3, 4, 6, 7) if GRAM_LONG else (3, 4)
         if self.data is None or length not in lengths:
             return None
         if fragment in self.cache:
             return self.cache[fragment]
-        if self.budget is not None and self.probes >= self.budget:
-            return None
-        self.probes += 1
+        if corr:
+            if self.corr_budget is not None and \
+                    self.corr_probes >= self.corr_budget:
+                return None
+            self.corr_probes += 1
+        else:
+            if self.budget is not None and \
+                    self.probes >= self.budget:
+                return None
+            self.probes += 1
         h = 14695981039346656037
         for byte in fragment.encode("utf-8"):
             h ^= byte
@@ -404,7 +466,7 @@ class Gram:
         self.cache[fragment] = score
         return score
 
-    def pair_bonus(self, last, word):
+    def pair_bonus(self, last, word, corr=False):
         """Collocation bonus for appending word after last:
         whole joined pair, plus half-weight last-char suffix
         pair (boundary straddle), max not stacked -- same
@@ -413,7 +475,15 @@ class Gram:
             return 0
         def shaped(gram):
             if gram <= 0:
-                return -GRAM_PENALTY
+                # Corrected paths pay no unattested
+                # penalty: the fragment table is sparse
+                # and absence is weak evidence against a
+                # correction hypothesis that already
+                # pays the intercept penalty. (Probing
+                # the corr pool at all otherwise demoted
+                # intended corrections below prefix rows
+                # the rerank head cannot rescue.)
+                return 0 if corr else -GRAM_PENALTY
             if GRAM_THRESHOLD > 0:
                 return min(int(max(0.0, gram - GRAM_THRESHOLD)
                                * GRAM_WEIGHT2), GRAM_CAP)
@@ -423,7 +493,7 @@ class Gram:
         joined = last + word
         lengths = (3, 4, 6, 7) if GRAM_LONG else (3, 4)
         if len(joined) in lengths:
-            gram = self.fragment_score(joined)
+            gram = self.fragment_score(joined, corr)
             if gram is not None:
                 if gram > 0 or len(joined) in (3, 4):
                     best = shaped(gram)
@@ -438,7 +508,7 @@ class Gram:
                 continue
             if suffix == joined:
                 continue
-            gram = self.fragment_score(suffix)
+            gram = self.fragment_score(suffix, corr)
             if gram is not None and gram > 0:
                 bonus = shaped(gram) // 2
                 best = bonus if best is None else max(best, bonus)
@@ -1028,9 +1098,110 @@ class QuanpinEngine:
             self.edge_cache[cache_key] = result
         return result
 
+    def uncovered_positions(self, buf):
+        """Positions left uncovered by an optimal
+        syllable tiling (the illegal segment), expanded
+        by one letter each side. Empty when segmentable."""
+        n = len(buf)
+        if self.is_segmentable(buf):
+            return set()
+        best = [0] * (n + 1)
+        choice = [0] * (n + 1)
+        for pos in range(n):
+            if best[pos] > best[pos + 1]:
+                best[pos + 1] = best[pos]
+                choice[pos + 1] = 0
+            for length in range(1, min(6, n - pos) + 1):
+                if buf[pos:pos + length] in SYLLABLES \
+                        and best[pos] + length \
+                        > best[pos + length]:
+                    best[pos + length] = best[pos] + length
+                    choice[pos + length] = length
+        covered = [False] * n
+        pos = n
+        while pos > 0:
+            step = choice[pos]
+            if step:
+                for i in range(pos - step, pos):
+                    covered[i] = True
+                pos -= step
+            else:
+                pos -= 1
+        allowed = set()
+        for i in range(n):
+            if not covered[i]:
+                allowed.update(j for j in (i - 1, i, i + 1)
+                               if 0 <= j < n)
+        return allowed
+
+    def syllable_variants(self, span):
+        """Legal syllables one edit from a typed span:
+        neighbour/vowel substitution, delete, transpose,
+        vowel insertion, final-equivalence swap. The
+        corrected-edge generator; set lookups only."""
+        neighbours = {
+            "q": "wa", "w": "qeas", "e": "wrds",
+            "r": "etdf", "t": "ryfg", "y": "tugh",
+            "u": "yijh", "i": "uokj", "o": "iplk",
+            "p": "ol", "a": "qwsz", "s": "awedxz",
+            "d": "serfcx", "f": "drtgcv", "g": "ftyhvb",
+            "h": "gyujnb", "j": "huiknm", "k": "jiolm",
+            "l": "kop", "z": "asx", "x": "zsdc",
+            "c": "xdfv", "v": "cfgb", "b": "vghn",
+            "n": "bhjm", "m": "njk",
+        }
+        out = set()
+        n = len(span)
+        for i in range(n):
+            for ch in neighbours.get(span[i], ""):
+                out.add(span[:i] + ch + span[i + 1:])
+            if span[i] in "aeiou":
+                for ch in "aeiou":
+                    out.add(span[:i] + ch + span[i + 1:])
+            out.add(span[:i] + span[i + 1:])
+            if i + 1 < n:
+                out.add(span[:i] + span[i + 1]
+                        + span[i] + span[i + 2:])
+        for i in range(n + 1):
+            for ch in "aeiou":
+                out.add(span[:i] + ch + span[i:])
+        finals = [("uan", "un"), ("un", "uan"),
+                  ("iang", "ian"), ("ian", "iang"),
+                  ("uang", "uan"), ("uan", "uang"),
+                  ("iong", "ong"), ("ong", "iong"),
+                  ("ang", "an"), ("an", "ang"),
+                  ("eng", "en"), ("en", "eng"),
+                  ("ing", "in"), ("in", "ing")]
+        for src, dst in finals:
+            if span.endswith(src) and len(span) > len(src):
+                out.add(span[:-len(src)] + dst)
+        return [s for s in out
+                if s in SYLLABLES and s != span]
+
+    def typing_in_progress(self, buf, exact_full):
+        """Segmentable head + unfinished-syllable tail
+        is the normal mid-word state, not an illegal
+        segment. Long buffers suppress outright;
+        word-length buffers suppress when the completed
+        head already reads as an exact word."""
+        n = len(buf)
+        for i in range(1, n):
+            tail = buf[i:]
+            if tail not in SYLLABLE_PREFIXES \
+                    or tail in SYLLABLES:
+                continue
+            head = buf[:i]
+            if not self.is_segmentable(head):
+                continue
+            if n >= 9 or exact_full or any(
+                    self.by_pinyin(" ".join(seg), 1)
+                    for seg in self.segmentations(head)):
+                return True
+        return False
+
     # ---- beam sentence composition ----
 
-    def beam(self, buf, previous=""):
+    def beam(self, buf, previous="", corrected=False):
         """DP over buffer positions; edges are span_words.
         Returns (full_candidates, prefix_candidates), each
         (text, score, consumed). Score is per-syllable
@@ -1048,13 +1219,176 @@ class QuanpinEngine:
         # Past the budget pair bonuses degrade to 0.
         self.gram.budget = self.gram.probes + int(
             os.environ.get("QP_GRAM_BUDGET", "500"))
+        self.gram.corr_budget = self.gram.corr_probes + int(
+            os.environ.get("QP_CORR_GRAM_BUDGET", "1500"))
         # states[pos] = [(total, text, words, syllables,
-        # last_word, gram_bonus_taken)]
-        states = {0: [(0, "", 0, 0, previous, 0, 0)]}
+        # last_word, gram_bonus_taken, last_syl,
+        # corrected)] -- corrected flag as in the
+        # shuangpin beam: clean and corrected paths share
+        # one DP, prune groups keep them apart.
+        states = {0: [(0, "", 0, 0, previous, 0, 0, 0, 0)]}
+        corr_region = (self.uncovered_positions(buf)
+                       if corrected else set())
+        # Syllable-boundary positions for corrected word
+        # edges: prefix/suffix segmentable, or touching
+        # the illegal region.
+        pref_reach = [False] * (n + 1)
+        pref_reach[0] = True
+        for pos in range(n):
+            if pref_reach[pos]:
+                for ln in range(1, min(6, n - pos) + 1):
+                    if buf[pos:pos + ln] in SYLLABLES:
+                        pref_reach[pos + ln] = True
+        suff_reach = [False] * (n + 1)
+        suff_reach[n] = True
+        for pos in range(n - 1, -1, -1):
+            for ln in range(1, min(6, n - pos) + 1):
+                if suff_reach[pos + ln] and \
+                        buf[pos:pos + ln] in SYLLABLES:
+                    suff_reach[pos] = True
+                    break
         for pos in range(n):
             current = states.get(pos)
             if not current:
                 continue
+            if corrected and any(not s[7] for s in current):
+                # Corrected syllable edges: typed span
+                # within one edit of a legal syllable,
+                # touching the illegal region (segmentable
+                # probe buffers have no region: any span).
+                for end in range(pos + 1,
+                                 min(n, pos + 7) + 1):
+                    if corr_region and not any(
+                            i in corr_region
+                            for i in range(pos, end)):
+                        continue
+                    span = buf[pos:end]
+                    if span in SYLLABLES:
+                        continue
+                    bucket = states.setdefault(end, [])
+                    for syl in self.syllable_variants(span):
+                        rows = self.by_pinyin(syl, 60)
+                        chars = {}
+                        for _p, word, score in rows:
+                            if len(word) == 1:
+                                freq = self.freq(score, word)
+                                if freq > chars.get(word, -1):
+                                    chars[word] = freq
+                        top = sorted(
+                            chars.items(),
+                            key=lambda kv: -kv[1]
+                        )[:CORR_CHAR_KEEP]
+                        for total, text, words, syln, last, \
+                                taken, _lw, corr, evid in current:
+                            if corr:
+                                continue
+                            for word, freq in top:
+                                eff = int(
+                                    4000 + (min(freq, 7500)
+                                            - 4000) / 4)
+                                eff += BEAM_SINGLE_PENALTY
+                                eff -= CORR_EDGE_PENALTY
+                                key = (last, word, True)
+                                if key not in self.pair_memo:
+                                    if len(self.pair_memo) > 8192:
+                                        self.pair_memo.clear()
+                                    self.pair_memo[key] = \
+                                        self.gram.pair_bonus(
+                                            last, word,
+                                            corr=True)
+                                bonus = min(
+                                    self.pair_memo[key],
+                                    max(0, 2000 - taken))
+                                bucket.append((
+                                    total + eff + bonus,
+                                    text + word, words + 1,
+                                    syln + 1, word,
+                                    taken + bonus, 1, 1,
+                                    evid + (end - pos)))
+                # Corrected word edges: a multi-syllable
+                # word whose pinyin is one edit from the
+                # typed span (word-edge collocation must
+                # not be lost to single-char corrected
+                # edges). Spans start/end at syllable
+                # boundaries or the illegal region;
+                # segmentable variants only, full typed
+                # evidence rows only.
+                if CORR_WORD_EDGES and (
+                        pref_reach[pos]
+                        or pos in corr_region
+                        or pos - 1 in corr_region):
+                    for end in range(pos + 4,
+                                     min(n, pos + 14) + 1):
+                        if not (suff_reach[end]
+                                or end in corr_region
+                                or end - 1 in corr_region):
+                            continue
+                        if corr_region and not any(
+                                i in corr_region
+                                for i in range(pos, end)):
+                            continue
+                        span = buf[pos:end]
+                        if self.is_segmentable(span):
+                            continue
+                        bucket = states.setdefault(end, [])
+                        seen_var = set()
+                        for variant in self.typo_variants(
+                                span):
+                            if variant in seen_var or not \
+                                    self.is_segmentable(
+                                        variant):
+                                continue
+                            seen_var.add(variant)
+                            for word, score, wsyl, cov, \
+                                    _low in self.span_words(
+                                        variant,
+                                        for_beam=True,
+                                        allow_initials=False
+                                    )[:BEAM_EDGE_KEEP]:
+                                if wsyl < 2 or cov < \
+                                        len(variant):
+                                    continue
+                                capped = min(
+                                    score, BEAM_EDGE_CAP)
+                                if BEAM_EDGE_SOFT and \
+                                        score > BEAM_EDGE_CAP:
+                                    capped += (
+                                        score
+                                        - BEAM_EDGE_CAP) \
+                                        // BEAM_EDGE_SOFT
+                                eff = capped + 1800 * (
+                                    wsyl - 1) \
+                                    - CORR_EDGE_PENALTY
+                                for total, text, words, \
+                                        syln, last, taken, \
+                                        _lw, corr, evid in \
+                                        current:
+                                    if corr:
+                                        continue
+                                    key = (last, word, True)
+                                    if key not in \
+                                            self.pair_memo:
+                                        if len(
+                                                self.pair_memo
+                                        ) > 8192:
+                                            self.pair_memo \
+                                                .clear()
+                                        self.pair_memo[key] = \
+                                            self.gram \
+                                            .pair_bonus(
+                                                last, word,
+                                                corr=True)
+                                    bonus = min(
+                                        self.pair_memo[key],
+                                        max(0, 2000 - taken))
+                                    bucket.append((
+                                        total + eff + bonus,
+                                        text + word,
+                                        words + 1,
+                                        syln + wsyl, word,
+                                        taken + bonus, wsyl,
+                                        1,
+                                        evid + (end - pos)))
             for end in range(pos + 1, min(n, pos + 14) + 1):
                 span = buf[pos:end]
                 # A span that is neither segmentable nor
@@ -1064,7 +1398,7 @@ class QuanpinEngine:
                 if not edges:
                     continue
                 bucket = states.setdefault(end, [])
-                for total, text, words, syl, last, taken, _lw in current:
+                for total, text, words, syl, last, taken, _lw, corr, evid in current:
                     for word, score, wsyl, _cov, _low in edges[:BEAM_EDGE_KEEP]:
                         if wsyl >= 2:
                             capped = min(score, BEAM_EDGE_CAP)
@@ -1081,12 +1415,14 @@ class QuanpinEngine:
                             if pos > 0 and span[0] in "aeo" \
                                     and span in SYLLABLES:
                                 eff += BEAM_ZERO_INITIAL_PENALTY
-                        key = (last, word)
+                        key = (last, word, bool(corr))
                         if key not in self.pair_memo:
                             if len(self.pair_memo) > 8192:
                                 self.pair_memo.clear()
                             self.pair_memo[key] = \
-                                self.gram.pair_bonus(last, word)
+                                self.gram.pair_bonus(
+                                    last, word,
+                                    corr=bool(corr))
                         # Sentence-wide cap, as shuangpin:
                         # overlapping pairs must not
                         # double-count past 2000.
@@ -1095,7 +1431,8 @@ class QuanpinEngine:
                         bucket.append((
                             total + eff + bonus, text + word,
                             words + 1, syl + wsyl, word,
-                            taken + bonus, wsyl))
+                            taken + bonus, wsyl, corr,
+                            evid + _cov))
                 # Keep the bucket bounded: best 10 distinct.
                 # Prune by the final normalised score, not
                 # raw total: raw total always favours more
@@ -1109,21 +1446,31 @@ class QuanpinEngine:
                 # not flood out the word-edge path that
                 # only wins at the end of the buffer.
                 seen, kept, per_group, per_prefix = set(), [], {}, {}
+                kept_clean = kept_corr = 0
                 for state in bucket:
-                    if state[1] in seen:
+                    if (state[1], state[7]) in seen:
                         continue
-                    group = (state[2], state[3])
+                    group = (state[2], state[3], state[7])
                     if per_group.get(group, 0) >= (48 if end == n else BEAM_MID_GROUP):
                         continue
-                    prefix = state[1][:2]
+                    prefix = (state[1][:2], state[7])
                     if per_prefix.get(prefix, 0) >= (BEAM_FINAL_PREFIX_CAP if end == n else BEAM_MID_PREFIX):
                         continue
                     per_group[group] = per_group.get(group, 0) + 1
                     per_prefix[prefix] = per_prefix.get(prefix, 0) + 1
-                    seen.add(state[1])
+                    if state[7]:
+                        if kept_corr >= (CORR_KEEP_FINAL
+                                         if end == n
+                                         else CORR_KEEP_MID):
+                            continue
+                        kept_corr += 1
+                    else:
+                        if kept_clean >= (96 if end == n
+                                          else BEAM_MID_KEEP):
+                            continue
+                        kept_clean += 1
+                    seen.add((state[1], state[7]))
                     kept.append(state)
-                    if len(kept) >= (96 if end == n else BEAM_MID_KEEP):
-                        break
                 states[end] = kept
 
         def normalised(state):
@@ -1138,17 +1485,23 @@ class QuanpinEngine:
                 + (BEAM_LAST_MULTI if state[6] >= 2 else 0)
 
         full = []
+        corr_full = []
         for state in states.get(n, []):
             if state[2] >= 2:  # 1-word paths are the exact lane
-                full.append((state[1], normalised(state), n))
+                row = (state[1], normalised(state), n)
+                if state[7]:
+                    if state[8] >= n - CORR_EVID_MINUS:
+                        corr_full.append(row)
+                else:
+                    full.append(row)
         prefix = []
         for pos in range(2, n):
             for state in states.get(pos, [])[:3]:
-                if state[1]:
+                if state[1] and not state[7]:
                     prefix.append((state[1],
                                    normalised(state) + OFF_PREFIX,
                                    pos))
-        return full, prefix
+        return full, prefix, corr_full
 
     # ---- tail completion (niha -> ni hao) ----
 
@@ -1219,8 +1572,18 @@ class QuanpinEngine:
             "m": "njk",
         }
         n = len(buf)
+        # Region restriction: positions an edit may
+        # touch. Segmentable buffer (probe lane): all.
+        # Non-segmentable: the uncovered span of an
+        # optimal syllable tiling, expanded by one
+        # letter each side (boundary shifts).
+        allowed = None
+        if TYPO_REGION:
+            allowed = self.uncovered_positions(buf) or None
         variants = []
         for i in range(n):
+            if allowed is not None and i not in allowed:
+                continue
             for ch in neighbours.get(buf[i], ""):
                 variants.append(buf[:i] + ch + buf[i + 1:])
             if buf[i] in "aeiou":
@@ -1229,11 +1592,18 @@ class QuanpinEngine:
                         variants.append(
                             buf[:i] + ch + buf[i + 1:])
         for i in range(n):
+            if allowed is not None and i not in allowed \
+                    and i + 1 not in allowed:
+                continue
             if i + 1 < n:
                 variants.append(buf[:i] + buf[i + 1]
                                 + buf[i] + buf[i + 2:])
-            variants.append(buf[:i] + buf[i + 1:])
+            if allowed is None or i in allowed:
+                variants.append(buf[:i] + buf[i + 1:])
         for i in range(n + 1):
+            if allowed is not None and i not in allowed \
+                    and i - 1 not in allowed:
+                continue
             for ch in "aeiou":
                 variants.append(buf[:i] + ch + buf[i:])
         return list(dict.fromkeys(variants))
@@ -1266,6 +1636,7 @@ class QuanpinEngine:
             return []
         n = len(buf)
         best = {}
+        corr_rows = []
 
         def offer(text, score, consumed, source="exact",
                   low_evidence=False):
@@ -1345,7 +1716,21 @@ class QuanpinEngine:
                                 and BEAM_MIN_JIANPIN <= n <= 36) \
                     or (BEAM_MIN_LOWCOV <= n <= 36
                         and not segs and coverage * 2 <= n):
-                full, prefix = self.beam(buf, previous)
+                # Corrected edges ride the same DP when
+                # correction intent is established before
+                # the beam: illegal segment near-covered
+                # with no exact-full reading (typing guard
+                # applies), or segmentable probe buffer.
+                corr_intent = bool(CORR_BEAM) and n >= 5 and (
+                    (not segs and coverage * 2 >= n
+                     and not full_exact_cov
+                     and not (TYPO_TYPING_GUARD and self
+                              .typing_in_progress(
+                                  buf, full_exact_cov)))
+                    or (segs and not full_exact_cov
+                        and n <= TYPO_SEG_MAXN))
+                full, prefix, corr_rows = self.beam(
+                    buf, previous, corrected=corr_intent)
                 # Unified length-scaled intercept for
                 # jianpin / low-coverage initials intent
                 # at any length (fitted on eval_audit
@@ -1372,9 +1757,12 @@ class QuanpinEngine:
                         // max(1, INT_EXACT_SPAN)
                     pct = max(INT_EXACT_MIN, min(100, pct))
                     intercept = intercept * pct // 100
+                uncov_pen = (BEAM_UNCOV_W * (n - coverage)
+                             if not segs and not jianpin
+                             else 0)
                 for text, score, consumed in full:
-                    offer(text, score + intercept, consumed,
-                          "beam")
+                    offer(text, score + intercept
+                          - uncov_pen, consumed, "beam")
                 for text, score, consumed in prefix:
                     offer(text, score, consumed, "beam")
             # Longest-prefix word lane: segment commit must
@@ -1434,82 +1822,75 @@ class QuanpinEngine:
         _typo_run = (not _full_now or _dead_end or (
             TYPO_GATE_NEW and not self.is_segmentable(buf)
             and not _exact_full))
-        if TYPO_TYPING_GUARD and _typo_run and n >= 5:
-            # Typing-in-progress: segmentable head +
-            # unfinished-syllable tail is the normal
-            # mid-word state (haowand, xiaomaon), not an
-            # illegal segment. Suppress correction when
-            # the lanes already produced a credible
-            # full-coverage reading; guandog (no exact,
-            # no tail) still corrects.
-            typing = False
-            for i in range(1, n):
-                tail = buf[i:]
-                if tail not in SYLLABLE_PREFIXES \
-                        or tail in SYLLABLES:
+        if TYPO_TYPING_GUARD and _typo_run and n >= 5 \
+                and self.typing_in_progress(buf, _exact_full):
+            _typo_run = False
+        if n >= 5 and _near_segmentable \
+                and _typo_run:
+            # Exact-word correction via the probe
+            # mechanism (segmentable region variants,
+            # indexed byPinyin, scored sort) plus the
+            # corrected compositions from the main beam
+            # pass. Replaces variant span/tail probes and
+            # up to 8 variant beams.
+            scored = []
+            variants = list(dict.fromkeys(
+                self.typo_variants(buf)))
+            for variant in variants:
+                if not self.is_segmentable(variant):
                     continue
-                head = buf[:i]
-                if not self.is_segmentable(head):
-                    continue
-                # Credible head: the completed part
-                # already reads as an exact word
-                # (zheshiyige+h, xiaomao+n). A head with
-                # no exact reading may itself carry the
-                # typo, so correction still runs.
-                if n >= 9 or _exact_full or any(
-                        self.by_pinyin(" ".join(seg), 1)
-                        for seg in self.segmentations(head)):
-                    typing = True
-                    break
-            if typing:
-                _typo_run = False
-        if n >= 5 and _near_segmentable and _typo_run:
-            variants = self.typo_variants(buf)
-            # Variant priority: fully segmentable variants
-            # first (yongfianxin -> yongdianxin), then by
-            # syllable coverage. Left-to-right order spent
-            # the 8 beam calls on early-position variants
-            # and the correction that mattered never ran.
-            ordered = sorted(
-                dict.fromkeys(variants),
-                key=lambda v: (
-                    not self.is_segmentable(v),
-                    -self.syllable_coverage(v)))
-            if TYPO_VARIANT_CAP:
-                ordered = ordered[:TYPO_VARIANT_CAP]
-            beam_calls = 0
-            tail_calls = 0
-            for variant in ordered:
-                words = self.span_words(variant)
-                if TYPO_EXACT_ONLY:
-                    # Admission by typed evidence: at
-                    # least half the variant's letters
-                    # matched as full syllables （点心
-                    # 7/7 exact, 管道工 4/6 mixed pass;
-                    # initials-matched garbage like
-                    # 成熟性 0/9 does not). Syllable
-                    # count was the wrong unit: it
-                    # rejected every long-syllable word.
-                    words = [w for w in words
-                             if w[3] * 2 >= len(variant)]
-                if TYPO_TAIL and (not TYPO_TAIL_CAP
-                                  or tail_calls < TYPO_TAIL_CAP):
-                    tail_calls += 1
-                    for word, score, _low in self.tail_words(variant)[:3]:
-                        offer(word, score - 1200, n, "fuzzy",
-                              low_evidence=_low)
-                if words:
-                    for word, score, _s, _c, _low in words[:3]:
-                        offer(word, score - 1200, n, "fuzzy",
-                              low_evidence=_low)
-                elif beam_calls < 8 and \
-                        self.syllable_coverage(variant) \
-                        >= len(variant) - 1:
-                    beam_calls += 1
-                    full, _ = self.beam(variant)
-                    for text, score, _ in full[:6]:
-                        offer(text, score - 1200
-                              - TYPO_BEAM_EXTRA, n, "fuzzy")
+                rows = []
+                for seg in self.segmentations(variant):
+                    for _p, word, score in self.by_pinyin(
+                            " ".join(seg), TYPO_SEG_ROW_LIMIT):
+                        rows.append(
+                            (word, self.freq(score, word)
+                             + (EXACT_MULTI_BONUS
+                                if len(seg) >= 2 else 0),
+                             self.freq_is_neutral(
+                                 score, word)))
+                if rows:
+                    scored.append((max(r[1] for r in rows),
+                                   variant, rows))
+            scored.sort(key=lambda r: -r[0])
+            for _best_sc, variant, rows in scored[:6]:
+                for word, score, low in sorted(
+                        rows, key=lambda r: -r[1])[:3]:
+                    offer(word, score - 1200, n, "fuzzy",
+                          low_evidence=low)
+            # Tail completion of corrected variants: the
+            # typed buffer may also end mid-syllable, so
+            # the intended word is one tail guess past a
+            # variant that itself does not segment (the
+            # trailing partial syllable). The old variant
+            # lane's tail probe carried this class;
+            # dropping it lost it whole. Variants ranked
+            # by syllable coverage, top 6 probed.
+            tail_variants = sorted(
+                variants,
+                key=lambda v: -self.syllable_coverage(v))[:6]
+            for variant in tail_variants:
+                # Mixed span words of the variant: a word
+                # whose full syllables plus initials match
+                # the corrected variant (typed evidence
+                # at least half the letters). The old
+                # variant lane carried this class too.
+                for word, score, _syl, cov, low in \
+                        self.span_words(
+                            variant, allow_initials=True)[:12]:
+                    if cov * 2 >= len(variant):
+                        offer(word, score - 1200, n,
+                              "fuzzy", low_evidence=low)
+                
+                for word, score, low in \
+                        self.tail_words(variant)[:3]:
+                    offer(word, score - 1200, n, "fuzzy",
+                          low_evidence=low)
+            uncov_pen = CORR_UNCOV_W * max(
+                0, n - self.syllable_coverage(buf) - 2)
+            for text, score, _c in corr_rows[:24]:
+                offer(text, score + TYPO_BEAM_INT
+                      - uncov_pen, n, "corrected")
         if (TYPO_SEG_PROBE and 5 <= n <= TYPO_SEG_MAXN
                 and self.is_segmentable(buf)
                 and not full_exact_cov):
@@ -1595,11 +1976,10 @@ class QuanpinEngine:
                         rows, key=lambda r: -r[1])[:3]:
                     offer(word, score - penalty,
                           n, "fuzzy")
-            for _best_sc, variant, _rows, _pen in scored[:TYPO_SEG_BEAM_CAP]:
-                full, _pfx = self.beam(variant, previous)
-                for text, score, _ in full[:6]:
-                    offer(text, score - 200 + 0 * TYPO_BEAM_EXTRA
-                          - 1000, n, "fuzzy")
+            if scored:
+                for text, score, _c in corr_rows[:24]:
+                    offer(text, score + TYPO_SEG_BEAM_INT,
+                          n, "corrected")
         if not best:
             # Candidate list is never empty: fall back to the
             # commonest character for the first letter,
@@ -1647,6 +2027,11 @@ class QuanpinEngine:
         # evidence) or beam garbage must not bury a
         # high-frequency word guess (addon-vs-common
         # audit class).
+        # Correction guesses do not anchor the prefix
+        # cap (same rule as the admission floor): a
+        # corrected composition at intercept scale
+        # buried segment-commit prefix rows that the
+        # as-typed reading could not cover credibly.
         all_full = [v[0] for (_, c), v in best.items()
                     if c == n]
         ev_full = [v[0] for (_, c), v in best.items()
@@ -1738,7 +2123,8 @@ class QuanpinEngine:
             # (wuanan -> wan an) evicted the legitimate
             # beam composition from the full set.
             ref = max((r[1] for r in ranked
-                       if r[3] != "fuzzy" and r[2] == n),
+                       if r[3] not in ("fuzzy", "corrected")
+                       and r[2] == n),
                       default=ranked[0][1])
             floor = ref - ADMISSION_WINDOW
             kept = [r for i, r in enumerate(ranked)

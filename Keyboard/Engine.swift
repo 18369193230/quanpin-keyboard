@@ -2856,7 +2856,8 @@ final class Engine {
     }
 
     private func prefix(_ code: String, limit: Int,
-                        singleCharacterOnly: Bool = false) -> [(String, Int)] {
+                        singleCharacterOnly: Bool = false,
+                        codeLength: Int? = nil) -> [(String, Int)] {
         if code.count <= 2 {
             // Limit-independent entry: the tail path asks
             // limit 60 for a lone initial, the
@@ -2886,11 +2887,13 @@ final class Engine {
             return rows
         }
         return prefixUncached(code, limit: limit,
-                              singleCharacterOnly: singleCharacterOnly)
+                              singleCharacterOnly: singleCharacterOnly,
+                              codeLength: codeLength)
     }
 
     private func prefixUncached(_ code: String, limit: Int,
-                                singleCharacterOnly: Bool = false) -> [(String, Int)] {
+                                singleCharacterOnly: Bool = false,
+                                codeLength: Int? = nil) -> [(String, Int)] {
         // Range scan on the code index: [code, code + "{") covers all completions.
         guard DictionaryDB.shared.isOpen else { return [] }
         // One-letter single-character completion (the odd-
@@ -2931,11 +2934,16 @@ final class Engine {
         // a second lookup. Two fetches: the raw top (addon packs
         // score 8100–9200 and would fill a single LIMIT) and the
         // daily band (score <= 7000), merged after capping.
-        let condition = singleCharacterOnly
+        // codeLength pins completions to exactly one
+        // more letter (odd-buffer word completion: the
+        // next syllable's first letter is typed, its
+        // second is the only guess allowed).
+        let condition = (singleCharacterOnly
             ? "code >= ? AND code < ? AND code != ?"
                 + " AND length(code) = 2"
                 + " AND length(word) = 1"
-            : "code >= ? AND code < ? AND code != ?"
+            : "code >= ? AND code < ? AND code != ?")
+            + (codeLength != nil ? " AND length(code) = ?" : "")
         func fetch(dailyOnly: Bool)
             -> [(String, String, Int)] {
             DictionaryDB.shared.query(
@@ -2947,7 +2955,9 @@ final class Engine {
                                 + "\(EngineConstants.dailyScoreCeiling)"
                             : "")),
                 binds: [.text(code), .text(code + "{"),
-                        .text(code), .int(limit)]) { stmt in
+                        .text(code)]
+                    + (codeLength.map { [.int($0)] } ?? [])
+                    + [.int(limit)]) { stmt in
                 guard let codeText =
                         sqlite3_column_text(stmt, 0),
                       let wordText =
@@ -3256,22 +3266,19 @@ final class Engine {
         }
         var result: [Candidate] = []
         result.reserveCapacity(fullSet ? 192 : 64)
-        // Dedupe key as a value type: interpolating
-        // "\(text)|\(consumed)" allocated a fresh string
-        // (and hashed it) for every lane row on every
-        // keystroke -- hundreds of allocations once the
-        // full set landed in generation.
-        struct RowKey: Hashable {
-            let text: String
-            let consumed: Int
-        }
-        // First-wins: lane order is the priority rule.
-        var seen = MergeTable<RowKey, Bool>(policy: .firstWins)
+        // Dedupe by text alone, first-wins: lane order
+        // is the priority rule, so the first row for a
+        // text is its highest-priority lane. Keying by
+        // (text, consumed) let the same character ride
+        // two lanes at different consumed lengths (odd
+        // buffer: nested segment row consumed 2 and
+        // fuzzy deletion row consumed 3) and show twice
+        // in the strip.
+        var seen = MergeTable<String, Bool>(policy: .firstWins)
         seen.reserveCapacity(fullSet ? 192 : 64)
         func add(_ text: String, _ consumed: Int, _ score: Int,
                  source: Candidate.Source = .exact) {
-            let key = RowKey(text: text, consumed: consumed)
-            guard seen.offer(key, true) else { return }
+            guard seen.offer(text, true) else { return }
             result.append(Candidate(text: text, consumed: consumed,
                                     score: score, source: source))
         }
@@ -3628,11 +3635,52 @@ final class Engine {
             let nested = candidatesLocked(
                 for: evenPart, previousWord: context,
                 fullSet: fullSet)
-            for candidate in nested {
+            for candidate in nested.prefix(1) {
                 add(candidate.text, candidate.consumed,
                     candidate.score, source: candidate.source)
             }
             PerfLog.recordStage("tail-nested", subT0)
+            subT0 = CFAbsoluteTimeGetCurrent()
+            // Partial word completion: whole syllable(s)
+            // plus the next syllable's first letter typed
+            // completes to dictionary words one letter
+            // longer (shi+p -> words whose code is uipX).
+            // This lane did not exist: the odd buffer
+            // showed only nested single characters, the
+            // predictive sentence and fuzzy rows, so a
+            // word being typed vanished mid-syllable.
+            // Same tail-completion semantics as quanpin:
+            // consumed = typed letters, only the final
+            // letter is guessed. Placed after the nested
+            // head row only (segment commit default stays
+            // first) and before the nested tail: typing
+            // the next initial is word-continuation
+            // evidence, and nested single characters
+            // filling the strip buried the completion
+            // lane entirely (odd-partial audit top8
+            // 266 -> 443/600 at head 1 vs head 5).
+            // Raw rows memoised in the registered prefix
+            // cache; learning boost applied per key.
+            let partialKey = buffer + "|partial"
+            let partialRows: [(String, Int)]
+            if let hit = shortPrefixCache[partialKey] {
+                partialRows = hit
+            } else {
+                partialRows = prefix(
+                    buffer, limit: 64,
+                    codeLength: buffer.count + 1)
+                    .filter { $0.0.count >= 2 }
+                shortPrefixCache[partialKey] = partialRows
+            }
+            for row in boostedSegment(buffer, partialRows)
+                .prefix(8) {
+                add(row.0, buffer.count, row.1)
+            }
+            for candidate in nested.dropFirst(1) {
+                add(candidate.text, candidate.consumed,
+                    candidate.score, source: candidate.source)
+            }
+            PerfLog.recordStage("tail-partial", subT0)
             subT0 = CFAbsoluteTimeGetCurrent()
             // Predictive base sentence: the cached beam
             // best when present, else the nested list's
@@ -3724,8 +3772,7 @@ final class Engine {
         // learnPhrase puts it first for this exact code.
         let mixedT0 = CFAbsoluteTimeGetCurrent()
         let mixed = mixedCandidates(buffer).filter {
-            !seen.contains(RowKey(text: $0.text,
-                                  consumed: $0.consumed))
+            !seen.contains($0.text)
         }
         if !mixed.isEmpty {
             result.insert(contentsOf: mixed, at: min(1, result.count))
@@ -3801,14 +3848,14 @@ final class Engine {
         }
         // Dedupe before the guarantee, so the guarantee counts
         // the list the user actually sees.
-        var covered = Set<RowKey>()
+        var covered = Set<String>()
         covered.reserveCapacity(result.count)
         var deduped: [Candidate] = []
         deduped.reserveCapacity(result.count)
         for row in result {
-            let key = RowKey(text: row.text,
-                             consumed: row.consumed)
-            if covered.insert(key).inserted { deduped.append(row) }
+            if covered.insert(row.text).inserted {
+                deduped.append(row)
+            }
         }
         result = deduped
         // Full-coverage guarantee. A candidate covers the buffer
@@ -4665,9 +4712,57 @@ final class Engine {
             else { continue }
             clean[keptClean] = row
             keptClean += 1
-            if keptClean == 16 { break }
+            if keptClean == 20 { break }
         }
         clean.removeLast(clean.count - keptClean)
+        // Diversity order over the pool (same MMR
+        // mechanism as quanpin's final list; penalty
+        // 200 on the raw sentence-score scale here vs
+        // 25 on quanpin's normalised scale -- same
+        // mechanism, mode-passed constant): homophone
+        // variants sharing first/last two characters
+        // flood the pool and push distinct combinations
+        // below the rerank head. Scores untouched;
+        // fitted on eval_rank (top1 unchanged, top5
+        // +1 at 200, negative at 800).
+        if clean.count > 2 {
+            var placed: [(String, Int)] = []
+            placed.reserveCapacity(16)
+            var rest = clean
+            var pre: [String: Int] = [:]
+            var suf: [String: Int] = [:]
+            while !rest.isEmpty, placed.count < 16 {
+                var bestIndex = 0
+                var bestKey = Int.min
+                for index in rest.indices {
+                    let (text, score) = rest[index]
+                    var shared = 0
+                    if text.count >= 2 {
+                        shared = (pre[String(text.prefix(2))]
+                                  ?? 0)
+                            + (suf[String(text.suffix(2))]
+                               ?? 0)
+                    }
+                    let penalty = min(
+                        800, max(0, shared - 1) * 200)
+                    if score - penalty > bestKey {
+                        bestKey = score - penalty
+                        bestIndex = index
+                    }
+                }
+                let row = rest.remove(at: bestIndex)
+                placed.append(row)
+                if row.0.count >= 2 {
+                    pre[String(row.0.prefix(2)),
+                        default: 0] += 1
+                    suf[String(row.0.suffix(2)),
+                        default: 0] += 1
+                }
+            }
+            clean = placed
+        } else if clean.count > 16 {
+            clean.removeLast(clean.count - 16)
+        }
         var corrected: [(String, Int)] = []
         corrected.reserveCapacity(8)
         for state in dp[syllables] where state.corrected {

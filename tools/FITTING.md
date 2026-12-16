@@ -812,3 +812,77 @@ device), gram probes +0.7%, ms/case unchanged
 within noise. Device verification owed: candidate
 feel, compute p95, model prewarm loadMs, diagnose
 footprint attribution.
+
+## 2026-12-16 correction-unification batch
+
+Foundation assumptions found wrong:
+- The typo audit only contained dictionary words, so
+  corrected compositions (not dictionary entries) were
+  never fitted: they rode a normalised beam score
+  (~800) minus penalty against prefix exact words on
+  the raw scale (~4000), with the prefix cap exempted
+  below the credibility floor. Intended corrections
+  ranked 12-19, outside the rerank head.
+- Quanpin correction was a parallel lane (~150
+  variants x span/tail probes + up to 8 variant beams
+  per key; device qp-typo p95 44.85ms) while shuangpin
+  already had corrected edges inside one DP. Swift and
+  the mirror also paid swapped penalties per lane.
+- Gram fragment absence was treated as evidence
+  against corrected paths, and corrected probes spent
+  the clean beam's gram budget (tail-complete fit
+  top1 85 -> 78 until pools were separated).
+- Shuangpin dedupe keyed by (text, consumed), so one
+  character rode two lanes at different consumed
+  lengths and showed twice; and no partial-word lane
+  existed for whole-syllable + next-initial buffers.
+
+New audit class typo-long: 3-5 char corpus
+compositions with no exact entry, full pinyin + one
+edit (sub/delete/insert/transpose), fit/test 160
+each. Baseline fit top1/top5/top16 3/8/59, test
+4/8/56. After: fit 38/63/75, test 35/56/68.
+
+Mechanism (mirror + Swift lockstep):
+- Corrected syllable/word edges inside the quanpin
+  beam (shuangpin shape: state flag + typed evidence,
+  own prune pool 16/32, region-restricted to the
+  illegal segment). Corrected composition intercept
+  1400 (= segBeamIntercept 2600 - correction 1200;
+  swept 600/1400/2200, knee 1400), segmentable probe
+  intercept 200. Uncovered-letter evidence:
+  corrected compositions -300/letter beyond two,
+  as-typed beam -400/uncovered (jianpin exempt).
+  Hard uncovered gate and budget caps were swept and
+  rejected (top5 63 -> 42-48).
+- Exact-word correction via the probe mechanism
+  (region variants ~42 vs ~150, indexed byPinyin)
+  plus mixed-span/tail probes on the top 6 variants
+  by coverage (both classes the old lane carried).
+- Corrected gram probes: own pool (1500) and no
+  unattested penalty (sparse table absence is weak
+  evidence against a correction already paying the
+  intercept penalty).
+- Shuangpin: text-only first-wins dedupe; partial
+  word completion lane (code one letter longer,
+  nested head 1 + completion top 8; odd-partial
+  audit fit top5/top8/top16 168/225/238 of 300,
+  test 159/218/234); beam pool diversity MMR 200
+  (same mechanism as quanpin, raw-score scale;
+  eval_rank top1 185/238 held, top5 221 -> 222).
+  Homophone composition rescue remains with the
+  rerank model: gram fragments for the competing
+  combinations are all unattested offline.
+
+Audit after (fit/test top1/top5/top16): typo
+168/192/213, 185/208/216 (baseline 170/195/215,
+188/214/222); typo-vowel unchanged 158/177/190,
+150/168/176; short-jianpin, mixed, exact-vs-prefix,
+jianpin-units, tail-complete, composition unchanged;
+lowfreq test top16 223 -> 222. eval_quanpin guards:
+sentences 25/33 -> 24/33 (one homophone sentence
+rank 0 -> 1, gram cache state), segment-commit
+guards now see corrected compositions first instead
+of prefix rows. Python typo-long fit 91.7s -> 23.1s;
+device qp-typo p95 and compute p95 <= 18 owed on
+device, not claimed here.

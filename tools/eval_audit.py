@@ -477,6 +477,72 @@ def build(db_path):
             got += 1
     sets["composition"] = cases
 
+    # Long-composition typo (2026-12-16): a multi-
+    # syllable composition (corpus segment, no exact
+    # whole-word entry) typed in full pinyin with one
+    # edit -- neighbour substitution / letter deletion
+    # / extra neighbour letter / transposition -- that
+    # leaves an illegal syllable segment. The typo
+    # class above only had dictionary words, whose
+    # correction rides the exact lane on the raw
+    # dictionary scale; a corrected composition rides
+    # the beam normalised scale against prefix exact
+    # words and was never measured. Device buffers
+    # excluded. Separate rng, sets above unchanged.
+    rng8 = random.Random(20261223)
+    cases = []
+    pool = [r["expect"] for r in corpus
+            if 3 <= len(r["expect"]) <= 5
+            and all(c in char_py for c in r["expect"])]
+    rng8.shuffle(pool)
+    per = {"sub": 80, "delete": 80,
+           "insert": 80, "transpose": 80}
+    got = dict.fromkeys(per, 0)
+    for text in pool:
+        if all(got[k] >= per[k] for k in per):
+            break
+        full = " ".join(char_py[c] for c in text)
+        if full in exact_py:
+            continue
+        buf = "".join(full.split())
+        if len(buf) < 7:
+            continue
+        kind = min(per, key=lambda k: got[k] / per[k])
+        order = list(range(len(buf)))
+        rng8.shuffle(order)
+        typed = None
+        for pos in order:
+            if kind == "sub":
+                cand = (buf[:pos]
+                        + NEIGHBOURS[buf[pos]][0]
+                        + buf[pos + 1:])
+            elif kind == "delete":
+                cand = buf[:pos] + buf[pos + 1:]
+            elif kind == "insert":
+                cand = (buf[:pos]
+                        + NEIGHBOURS[buf[pos]][0]
+                        + buf[pos:])
+            else:
+                if pos + 1 >= len(buf):
+                    continue
+                cand = (buf[:pos] + buf[pos + 1]
+                        + buf[pos] + buf[pos + 2:])
+            if cand == buf or cand in (
+                    "haobuhaoyobg", "youdiabla",
+                    "yiudianla"):
+                continue
+            # Illegal-segment class only: typed buffer
+            # does not segment, coverage stays high.
+            if segmentable(cand):
+                continue
+            typed = cand
+            break
+        if typed is None:
+            continue
+        cases.append((typed, text, f"long-{kind}"))
+        got[kind] += 1
+    sets["typo-long"] = cases
+
     return sets
 
 
@@ -509,6 +575,9 @@ def run(engine, cases, label, learn_sim=False):
             # picked twice under its own syllable code.
             engine.learning = {case[3]: {text[0]: 2}}
         cands = engine.candidates(buf)
+        texts = [t for t, _s, _c in cands]
+        assert len(texts) == len(set(texts)), \
+            f"duplicate candidates for {buf}: {texts[:16]}"
         # Cases may carry an expected consumed length
         # (prefix-guess intended readings); default is
         # the whole buffer.

@@ -174,6 +174,13 @@ final class QuanpinEngine {
     private static let gramCap = 1000
     private static let gramSentenceCap = 2000
     private static let gramProbeBudget = 500
+    /// Corrected paths probe gram fragments from
+    /// their own pool: sharing the clean budget
+    /// starved the clean beam of gram evidence
+    /// (tail-complete fit top1 85 -> 78 offline;
+    /// separate 1500 pool restored 85 and lifted
+    /// typo-long). Probes are mmap slot reads.
+    private static let gramCorrProbeBudget = 1500
     private static let beamEdgeCap = 5200
     /// Single-char beam edge compression anchor/cap:
     /// value = anchor + (min(score, cap) - anchor)/4.
@@ -211,13 +218,25 @@ final class QuanpinEngine {
     /// Mixed-lane penalty per bare-initial token when
     /// the span segmentable as full pinyin (shuozhe).
     private static let guessSegPenalty = 600
-    /// Typo beam compositions pay a smaller correction
-    /// penalty than typo exact words: exact words pay
-    /// 1200 on a raw dictionary score (~5500), beam
-    /// normalised scores sit near 1300, so 1200 crushed
-    /// corrected compositions （用点心 132) under the
-    /// uncorrected buffer's beam garbage （用典型 1201).
-    private static let typoBeamPenalty = 200
+    /// Corrected-composition intercept: a corrected
+    /// sentence is a composition intent with one edit,
+    /// scored segBeamIntercept minus the correction
+    /// penalty onto the word scale (fitted 1400 on
+    /// eval_audit typo-long fit; the old normalised
+    /// score buried it under prefix exact words and
+    /// the rerank head never saw it). Segmentable
+    /// probe compositions pay the probe penalty
+    /// instead (200, audit-identical 200/800).
+    private static let typoBeamIntercept = 1400
+    private static let typoSegBeamIntercept = 200
+    /// Per uncovered letter beyond two, corrected
+    /// compositions sink: a wrong-mode code still
+    /// beams a sentence out of initials edges, and
+    /// its uncovered span is the evidence against it.
+    private static let corrUncovWeight = 300
+    /// Same evidence against the as-typed beam on a
+    /// non-segmentable buffer (jianpin exempt).
+    private static let beamUncovWeight = 400
     /// Composition evidence for guessed lanes
     /// (initials/mixed): abbreviation typing signals a
     /// spoken productive phrase （先给/你给）, but the
@@ -291,24 +310,12 @@ final class QuanpinEngine {
     /// query-cache entries shrink ~4x (fat tail entries
     /// were evicting the span working set).
     private static let tailFetchLimit = 48
-    /// Typo lane budgets (2026-12-15 log batch): the
-    /// lane ran every one-edit variant (~7n) x
-    /// spanWords + tailWords + up to 8 beams, on every
-    /// mid-syllable keystroke -- the compute p95/max
-    /// cohort and the arena churn source. Variants are
-    /// priority-ordered (segmentable first); the top
-    /// 16 span probes / 8 tail probes recover MORE
-    /// than the unbounded lane (audit typo fit top1
-    /// 171 -> 189: later variants only flood garbage).
-    private static let typoVariantCap = 16
-    private static let typoTailCap = 8
     /// Segmentable-buffer typo probe penalty: 900,
     /// refitted jointly with the final-equivalence
     /// probe (600) on the typo-vowel audit including
     /// the final-swap stratum (tools/FITTING.md).
     private static let typoSegPenalty = 900
     private static let typoSegMaxLetters = 12
-    private static let typoSegBeamCap = 2
     /// Probe admission margin: if the best variant
     /// exact word, penalty paid, still trails the best
     /// full-coverage candidate by more than this, the
@@ -508,6 +515,7 @@ final class QuanpinEngine {
             $0 + 48 + $1.text.utf8.count } })
     /// New fragment probes spent this candidates() call.
     private var gramProbesUsed = 0
+    private var gramCorrProbesUsed = 0
     /// Typo/probe lanes bypass cache writes: one-edit
     /// variants are one-off strings, and caching them
     /// flushed the typing working set out of the FIFO
@@ -1025,6 +1033,139 @@ final class QuanpinEngine {
             }
         }
         return best[n]
+    }
+
+    /// Positions left uncovered by an optimal syllable
+    /// tiling (the illegal segment), expanded by one
+    /// letter each side. Empty when segmentable. A
+    /// correction that does not touch this span cannot
+    /// fix the buffer, so variant/edge generation is
+    /// restricted to it (whole-buffer generation was
+    /// the qp-typo cost cohort).
+    private func uncoveredPositions(
+        _ buf: String
+    ) -> Set<Int> {
+        if isSegmentable(buf) { return [] }
+        let chars = Array(buf)
+        let n = chars.count
+        var best = [Int](repeating: 0, count: n + 1)
+        var choice = [Int](repeating: 0, count: n + 1)
+        for pos in 0..<n {
+            if best[pos] > best[pos + 1] {
+                best[pos + 1] = best[pos]
+                choice[pos + 1] = 0
+            }
+            for length in 1...min(6, n - pos)
+            where Self.isSyllable(chars, pos, length)
+                && best[pos] + length > best[pos + length] {
+                best[pos + length] = best[pos] + length
+                choice[pos + length] = length
+            }
+        }
+        var covered = [Bool](repeating: false, count: n)
+        var pos = n
+        while pos > 0 {
+            let step = choice[pos]
+            if step > 0 {
+                for i in (pos - step)..<pos {
+                    covered[i] = true
+                }
+                pos -= step
+            } else {
+                pos -= 1
+            }
+        }
+        var allowed = Set<Int>()
+        for i in 0..<n where !covered[i] {
+            for j in [i - 1, i, i + 1] where j >= 0 && j < n {
+                allowed.insert(j)
+            }
+        }
+        return allowed
+    }
+
+    /// Legal syllables one edit from a typed span:
+    /// neighbour/vowel substitution, delete, transpose,
+    /// vowel insertion, final-equivalence swap. The
+    /// corrected-edge generator; set lookups only,
+    /// neighbour table shared with shuangpin.
+    private func syllableVariants(
+        _ span: String
+    ) -> [String] {
+        let chars = Array(span)
+        let n = chars.count
+        var out: [String] = []
+        var seen = MergeTable<String, Bool>(
+            policy: .firstWins)
+        func add(_ candidate: [Character]) {
+            let text = String(candidate)
+            if text != span,
+               Self.syllables.contains(text),
+               seen.offer(text, true) {
+                out.append(text)
+            }
+        }
+        for i in 0..<n {
+            for ch in QwertyNeighbours.table[chars[i]] ?? "" {
+                var sub = chars
+                sub[i] = ch
+                add(sub)
+            }
+            if "aeiou".contains(chars[i]) {
+                for ch in "aeiou" where ch != chars[i] {
+                    var sub = chars
+                    sub[i] = ch
+                    add(sub)
+                }
+            }
+            var deleted = chars
+            deleted.remove(at: i)
+            add(deleted)
+            if i + 1 < n {
+                var swapped = chars
+                swapped.swapAt(i, i + 1)
+                add(swapped)
+            }
+        }
+        for i in 0...n {
+            for ch in "aeiou" {
+                var inserted = chars
+                inserted.insert(ch, at: i)
+                add(inserted)
+            }
+        }
+        for variant in typoFinalVariants(span)
+        where seen.offer(variant, true) {
+            out.append(variant)
+        }
+        return out
+    }
+
+    /// Segmentable head + unfinished-syllable tail is
+    /// the normal mid-word state, not an illegal
+    /// segment. Long buffers suppress correction
+    /// outright; word-length buffers suppress when the
+    /// completed head already reads as an exact word.
+    private func typingInProgress(
+        _ buf: String, exactFull: Bool
+    ) -> Bool {
+        let n = buf.count
+        for i in 1..<n {
+            let tail = String(buf.suffix(n - i))
+            guard Self.syllablePrefixes.contains(tail),
+                  !Self.syllables.contains(tail)
+            else { continue }
+            let head = String(buf.prefix(i))
+            guard isSegmentable(head) else { continue }
+            if n >= 9 || exactFull
+                || segmentations(head).contains(where: {
+                    !byPinyin($0.joined(separator: " "),
+                              limit: 1).isEmpty
+                }) {
+                return true
+            }
+        }
+        return false
     }
 
     /// All ways to split `buf` into legal syllables,
@@ -1757,22 +1898,41 @@ final class QuanpinEngine {
     /// and GramModel fragment-cache hits are free; only
     /// pairs that would probe the mmap count, capped
     /// per candidates() call (13PM).
-    private func pairBonus(last: String, word: String) -> Int {
+    private func pairBonus(
+        last: String, word: String,
+        corrected: Bool = false
+    ) -> Int {
         guard !last.isEmpty, !word.isEmpty else { return 0 }
+        // Corrected paths pay no unattested penalty:
+        // the fragment table is sparse and absence is
+        // weak evidence against a correction that
+        // already pays the intercept penalty. The
+        // shaper is part of the shared memo key, so
+        // clean and corrected bonuses stay separate.
         let shaper = GramPairShaper(
             threshold: Self.gramThreshold,
             weight: Self.gramWeight, cap: Self.gramCap,
-            penalty: Self.gramPenalty, suffixHalf: true)
+            penalty: corrected ? 0 : Self.gramPenalty,
+            suffixHalf: true)
         // Shared shaped-pair memo (GramModel, both
         // modes): hits are free against the budget.
         if let memo = GramModel.shared.cachedPairBonus(
             shaper, last: last, word: word) {
             return memo
         }
-        guard gramProbesUsed < Self.gramProbeBudget else {
-            return 0
+        if corrected {
+            guard gramCorrProbesUsed
+                < Self.gramCorrProbeBudget else {
+                return 0
+            }
+            gramCorrProbesUsed += 1
+        } else {
+            guard gramProbesUsed
+                < Self.gramProbeBudget else {
+                return 0
+            }
+            gramProbesUsed += 1
         }
-        gramProbesUsed += 1
         // Nil = gram unavailable: do not memoize the 0,
         // or pairs probed before install stay 0 after
         // it lands (GramModel.pairBonus discipline).
@@ -1814,6 +1974,12 @@ final class QuanpinEngine {
         /// any segmentation hashes alike). Prune dedupe
         /// used to join full text per passing state.
         let textHash: UInt64
+        /// Corrected path (one corrected edge taken),
+        /// as in the shuangpin beam state.
+        let corrected: Bool
+        /// Typed letters matched as full syllables
+        /// along the path; corrected admission floor.
+        let evidence: Int
     }
 
     private static func beamTextHash(
@@ -1855,9 +2021,11 @@ final class QuanpinEngine {
     /// ranks on the same scale as whole-word scores.
     private func beam(
         _ buf: String, previous: String = "",
-        allowInitials knownAllowInitials: Bool? = nil
+        allowInitials knownAllowInitials: Bool? = nil,
+        corrected: Bool = false
     ) -> (full: [(String, Int, Int)],
-          prefix: [(String, Int, Int)]) {
+          prefix: [(String, Int, Int)],
+          corrFull: [(String, Int, Int)]) {
         let chars = Array(buf)
         let n = chars.count
         // A buffer that splits cleanly into syllables is
@@ -1884,7 +2052,8 @@ final class QuanpinEngine {
             parentPos: 0, parentIdx: 0, word: "",
             lastSyllables: 0,
             textCount: 0, prefix2: "",
-            textHash: 14_695_981_039_346_656_037)]
+            textHash: 14_695_981_039_346_656_037,
+            corrected: false, evidence: 0)]
         func text(of state: BeamState) -> String {
             var parts: [String] = []
             var current = state
@@ -1900,6 +2069,35 @@ final class QuanpinEngine {
         var seen = Set<UInt64>()
         var perGroup: [Int: Int] = [:]
         var perPrefix: [String: Int] = [:]
+        // Corrected edges (shuangpin mechanism: one DP,
+        // state carries the corrected flag) only where
+        // correction intent is established by the
+        // caller, touching the illegal region.
+        let corrRegion = corrected
+            ? uncoveredPositions(buf) : []
+        var prefReach = [Bool](repeating: false,
+                               count: n + 1)
+        prefReach[0] = true
+        for pos in 0..<n where prefReach[pos] {
+            for length in 1...min(6, n - pos)
+            where Self.isSyllable(chars, pos, length) {
+                prefReach[pos + length] = true
+            }
+        }
+        var suffReach = [Bool](repeating: false,
+                               count: n + 1)
+        suffReach[n] = true
+        if n > 0 {
+            for pos in stride(from: n - 1, through: 0,
+                              by: -1) {
+                for length in 1...min(6, n - pos)
+                where suffReach[pos + length]
+                    && Self.isSyllable(chars, pos, length) {
+                    suffReach[pos] = true
+                    break
+                }
+            }
+        }
         for pos in 0..<n {
             let current = states[pos]
             if current.isEmpty { continue }
@@ -1910,16 +2108,166 @@ final class QuanpinEngine {
             // budget consumption identical.
             var lastIndex: [String: Int] = [:]
             var lasts: [String] = []
+            var lastCorrOnly: [Bool] = []
             var stateLast: [Int] = []
             stateLast.reserveCapacity(current.count)
             for state in current {
                 if let index = lastIndex[state.last] {
                     stateLast.append(index)
+                    if !state.corrected {
+                        lastCorrOnly[index] = false
+                    }
                 } else {
                     lastIndex[state.last] = lasts.count
                     stateLast.append(lasts.count)
                     lasts.append(state.last)
+                    lastCorrOnly.append(state.corrected)
                 }
+            }
+            if corrected,
+               current.contains(where: { !$0.corrected }) {
+                // Corrected syllable edges: typed span
+                // within one edit of a legal syllable,
+                // touching the illegal region
+                // (segmentable probe buffers have no
+                // region: any span). Variant queries
+                // bypass cache writes (one-off strings).
+                func appendCorr(
+                    _ end: Int, _ word: String,
+                    _ eff: Int, _ syllables: Int
+                ) {
+                    for (parentIdx, state)
+                        in current.enumerated()
+                    where !state.corrected {
+                        let bonus = min(
+                            pairBonus(last: state.last,
+                                      word: word,
+                                      corrected: true),
+                            max(0, Self.gramSentenceCap
+                                - state.bonusTaken))
+                        let total = state.total + eff + bonus
+                        let words = state.words + 1
+                        let syl = state.syllables + syllables
+                        let bonusTaken = state.bonusTaken
+                            + bonus
+                        let prefix2: String
+                        if state.textCount >= 2 {
+                            prefix2 = state.prefix2
+                        } else if state.textCount == 1 {
+                            prefix2 = state.prefix2
+                                + word.prefix(1)
+                        } else {
+                            prefix2 = String(word.prefix(2))
+                        }
+                        states[end].append(BeamState(
+                            total: total, words: words,
+                            syllables: syl, last: word,
+                            bonusTaken: bonusTaken,
+                            norm: Self.beamNormalised(
+                                total: total, words: words,
+                                syllables: syl,
+                                bonusTaken: bonusTaken,
+                                lastSyllables: syllables),
+                            parentPos: pos,
+                            parentIdx: parentIdx,
+                            word: word,
+                            lastSyllables: syllables,
+                            textCount: state.textCount
+                                + word.count,
+                            prefix2: prefix2,
+                            textHash: Self.beamTextHash(
+                                state.textHash, word),
+                            corrected: true,
+                            evidence: state.evidence
+                                + (end - pos)))
+                    }
+                }
+                func touchesRegion(
+                    _ end: Int
+                ) -> Bool {
+                    corrRegion.isEmpty
+                        || (pos..<end).contains {
+                            corrRegion.contains($0)
+                        }
+                }
+                cacheBypass = true
+                for end in (pos + 1)...min(n, pos + 7)
+                where touchesRegion(end) {
+                    let span = String(chars[pos..<end])
+                    if Self.syllables.contains(span) {
+                        continue
+                    }
+                    for syl in syllableVariants(span) {
+                        var charsByWord: [String: Int] = [:]
+                        for row in byPinyin(syl, limit: 60)
+                        where row.word.count == 1 {
+                            if row.freq
+                                > (charsByWord[row.word]
+                                    ?? -1) {
+                                charsByWord[row.word] =
+                                    row.freq
+                            }
+                        }
+                        let top = charsByWord
+                            .sorted { $0.value > $1.value }
+                            .prefix(6)
+                        for (word, freq) in top {
+                            let eff = Self
+                                .singleCharScoreAnchor
+                                + (min(freq, Self
+                                    .singleCharScoreCap)
+                                   - Self
+                                    .singleCharScoreAnchor)
+                                / 4
+                            appendCorr(end, word, eff, 1)
+                        }
+                    }
+                }
+                // Corrected word edges: a multi-syllable
+                // word whose pinyin is one edit from the
+                // typed span, at syllable boundaries or
+                // the illegal region, full typed
+                // evidence rows only.
+                if pos + 4 <= n, prefReach[pos]
+                    || corrRegion.contains(pos)
+                    || corrRegion.contains(pos - 1) {
+                    for end in (pos + 4)...min(n, pos + 14)
+                    where end > pos + 3
+                        && touchesRegion(end)
+                        && (suffReach[end]
+                            || corrRegion.contains(end)
+                            || corrRegion.contains(end - 1)) {
+                        let span = String(chars[pos..<end])
+                        if isSegmentable(span) { continue }
+                        var seenVar = Set<String>()
+                        for variant in typoVariants(span)
+                        where seenVar.insert(variant)
+                            .inserted
+                            && isSegmentable(variant) {
+                            for edge in spanWords(
+                                variant, forBeam: true,
+                                allowInitials: false
+                            ).prefix(12)
+                            where edge.syllables >= 2
+                                && edge.coverage
+                                    >= variant.count {
+                                let capped = edge.score
+                                    <= Self.beamEdgeCap
+                                    ? edge.score
+                                    : Self.beamEdgeCap
+                                        + (edge.score - Self
+                                            .beamEdgeCap)
+                                        / Self.beamEdgeSoftDiv
+                                appendCorr(
+                                    end, edge.word,
+                                    capped + 1800
+                                        * (edge.syllables - 1),
+                                    edge.syllables)
+                            }
+                        }
+                    }
+                }
+                cacheBypass = false
             }
             let maxEnd = min(n, pos + 14)
             guard maxEnd > pos else { continue }
@@ -1966,10 +2314,11 @@ final class QuanpinEngine {
                 var bonuses: [Int] = []
                 bonuses.reserveCapacity(
                     lasts.count * beamEdges.count)
-                for last in lasts {
+                for (lastIdx, last) in lasts.enumerated() {
                     for edge in beamEdges {
                         bonuses.append(pairBonus(
-                            last: last, word: edge.word))
+                            last: last, word: edge.word,
+                            corrected: lastCorrOnly[lastIdx]))
                     }
                 }
                 var bucket = states[end]
@@ -2022,7 +2371,10 @@ final class QuanpinEngine {
                                 + edge.word.count,
                             prefix2: prefix2,
                             textHash: Self.beamTextHash(
-                                state.textHash, edge.word)))
+                                state.textHash, edge.word),
+                            corrected: state.corrected,
+                            evidence: state.evidence
+                                + edge.coverage))
                     }
                 }
                 // Prune by final normalised score, not raw
@@ -2051,15 +2403,24 @@ final class QuanpinEngine {
                 // Mid keep 32 (was 48): audit-identical
                 // on fit, expansions per key drop ~1/3.
                 let keepCap = end == n ? 96 : 32
-                kept.reserveCapacity(keepCap)
+                // Corrected states keep their own pool
+                // (shuangpin 32 clean + 8 corrected
+                // shape), never displacing clean paths.
+                let corrKeepCap = end == n ? 32 : 16
+                kept.reserveCapacity(keepCap + corrKeepCap)
+                var keptClean = 0
+                var keptCorr = 0
                 for index in order {
                     let state = bucket[index]
                     let group = state.words << 8
                         | state.syllables
+                        | (state.corrected ? 1 << 16 : 0)
                     if (perGroup[group] ?? 0) >= groupCap {
                         continue
                     }
-                    let prefix = state.prefix2
+                    let prefix = state.corrected
+                        ? state.prefix2 + "\u{1}"
+                        : state.prefix2
                     // Final bucket keeps 6 same-prefix
                     // variants (intermediate 3): at 3 the
                     // 4th variant （候选词 behind
@@ -2071,33 +2432,56 @@ final class QuanpinEngine {
                     // of a kept state shares its group
                     // and prefix, so cap-first ordering
                     // keeps/rejects identically.
-                    if seen.contains(state.textHash) { continue }
+                    let seenKey = state.corrected
+                        ? state.textHash ^ 0x9E37_79B9_7F4A_7C15
+                        : state.textHash
+                    if seen.contains(seenKey) { continue }
+                    if state.corrected {
+                        if keptCorr >= corrKeepCap {
+                            continue
+                        }
+                        keptCorr += 1
+                    } else {
+                        if keptClean >= keepCap { continue }
+                        keptClean += 1
+                    }
                     perGroup[group, default: 0] += 1
                     perPrefix[prefix, default: 0] += 1
-                    seen.insert(state.textHash)
+                    seen.insert(seenKey)
                     kept.append(state)
-                    if kept.count >= keepCap { break }
                 }
                 states[end] = kept
             }
         }
         var full: [(String, Int, Int)] = []
+        var corrFull: [(String, Int, Int)] = []
         for state in states[n] where state.words >= 2 {
             // 1-word paths are the exact lane.
-            full.append((text(of: state), state.norm, n))
+            if state.corrected {
+                // Typed-evidence admission: initials
+                // garbage paths cover too few letters
+                // as full syllables to be a correction.
+                if state.evidence >= n - 2 {
+                    corrFull.append(
+                        (text(of: state), state.norm, n))
+                }
+            } else {
+                full.append((text(of: state), state.norm, n))
+            }
         }
         var prefix: [(String, Int, Int)] = []
         if n > 2 {
             for pos in 2..<n {
                 for state in states[pos].prefix(3)
-                where state.textCount > 0 {
+                where state.textCount > 0
+                    && !state.corrected {
                     prefix.append((text(of: state),
                                    state.norm + Self.offPrefix,
                                    pos))
                 }
             }
         }
-        return (full, prefix)
+        return (full, prefix, corrFull)
     }
 
     // MARK: - Tail completion (niha -> ni hao)
@@ -2186,7 +2570,14 @@ final class QuanpinEngine {
         func add(_ v: String) {
             if seen.offer(v, true) { variants.append(v) }
         }
-        for i in 0..<n {
+        // Region restriction: edits only at positions
+        // touching the illegal segment (segmentable
+        // probe buffers have no region: all positions).
+        let allowed = uncoveredPositions(buf)
+        func touches(_ i: Int) -> Bool {
+            allowed.isEmpty || allowed.contains(i)
+        }
+        for i in 0..<n where touches(i) {
             for ch in QwertyNeighbours.table[chars[i]] ?? "" {
                 var sub = chars
                 sub[i] = ch
@@ -2200,17 +2591,19 @@ final class QuanpinEngine {
                 }
             }
         }
-        for i in 0..<n {
+        for i in 0..<n where touches(i) || touches(i + 1) {
             if i + 1 < n {
                 var swapped = chars
                 swapped.swapAt(i, i + 1)
                 add(String(swapped))
             }
-            var deleted = chars
-            deleted.remove(at: i)
-            add(String(deleted))
+            if touches(i) {
+                var deleted = chars
+                deleted.remove(at: i)
+                add(String(deleted))
+            }
         }
-        for i in 0...n {
+        for i in 0...n where touches(i) || touches(i - 1) {
             for ch in "aeiou" {
                 var inserted = chars
                 inserted.insert(ch, at: i)
@@ -2263,6 +2656,7 @@ final class QuanpinEngine {
         PerfLog.recordCounter("qpCandMiss")
         loadLearningIfNeededLocked()
         gramProbesUsed = 0
+        gramCorrProbesUsed = 0
         let n = buf.count
         // Buffer-class features computed once and shared
         // by the lanes below (jianpin verdict, typo
@@ -2299,6 +2693,7 @@ final class QuanpinEngine {
         // the buffer that produced them (haowjd).
         var fullExactCoverage = false
         var bestExactEvidence: Int?
+        var corrRows: [(String, Int, Int)] = []
 
         // Stage attribution (qp- prefix): this engine had
         // zero stage samples while compute counted every
@@ -2399,9 +2794,23 @@ final class QuanpinEngine {
             if n <= 36, n >= 4 || (jianpin && n >= 2)
                 || (n >= 3 && segs.isEmpty
                     && coverage * 2 <= n) {
-                let (full, prefix) = beam(
+                // Corrected edges ride the same DP when
+                // correction intent is established:
+                // illegal segment near-covered with no
+                // exact-full reading (typing guard
+                // applies), or segmentable probe buffer.
+                let corrIntent = n >= 5 && (
+                    (segs.isEmpty && coverage * 2 >= n
+                     && !fullExactCoverage
+                     && !typingInProgress(
+                         buf, exactFull: fullExactCoverage))
+                    || (!segs.isEmpty && !fullExactCoverage
+                        && n <= Self.typoSegMaxLetters))
+                let (full, prefix, corr) = beam(
                     buf, previous: previousWord,
-                    allowInitials: segs.isEmpty)
+                    allowInitials: segs.isEmpty,
+                    corrected: corrIntent)
+                corrRows = corr
                 let intercept: Int
                 if jianpin || (segs.isEmpty
                                && coverage * 2 <= n) {
@@ -2450,8 +2859,12 @@ final class QuanpinEngine {
                 } else {
                     scaledIntercept = intercept
                 }
+                let uncovPenalty = segs.isEmpty && !jianpin
+                    ? Self.beamUncovWeight * (n - coverage)
+                    : 0
                 for (text, score, consumed) in full {
-                    offer(text, score + scaledIntercept,
+                    offer(text, score + scaledIntercept
+                          - uncovPenalty,
                           consumed, .beamClean)
                 }
                 for (text, score, consumed) in prefix {
@@ -2527,112 +2940,85 @@ final class QuanpinEngine {
         // correction entirely.
         var typoRun = deadEnd
             || (!segmentable && !fullExactCoverage)
-        if typoRun, n >= 5 {
-            // Typing-in-progress guard: segmentable head
-            // + unfinished-syllable tail is the normal
-            // mid-word state (zheshiyige+h, xiaomao+n,
-            // haowan+d), not an illegal segment. The
-            // lane fired on every such keystroke (9 beam
-            // calls/key in incremental simulation). Long
-            // buffers (>= 9, sentence typing) suppress
-            // outright; word-length buffers suppress when
-            // the completed head already reads as an
-            // exact word. guandog has no such split and
-            // still corrects; audit typo fit top1
-            // 189 -> 174 is the measured cost, against
-            // ~4x less work on typing keys.
-            for i in 1..<n {
-                let tail = String(buf.suffix(n - i))
-                guard Self.syllablePrefixes.contains(tail),
-                      !Self.syllables.contains(tail)
-                else { continue }
-                let head = String(buf.prefix(i))
-                guard isSegmentable(head) else { continue }
-                if n >= 9 || fullExactCoverage
-                    || segmentations(head).contains(where: {
-                        !byPinyin($0.joined(separator: " "),
-                                  limit: 1).isEmpty
-                    }) {
-                    typoRun = false
-                    break
-                }
-            }
+        if typoRun, n >= 5,
+           typingInProgress(buf,
+                            exactFull: fullExactCoverage) {
+            typoRun = false
         }
         if n >= 5, typoRun, coverage * 2 >= n {
-            // Variant priority: fully segmentable
-            // variants first (yongfianxin ->
-            // yongdianxin), then by syllable coverage,
-            // keys precomputed once (the sort comparator
-            // used to re-run both DPs per comparison).
-            // Budgeted to the top variants; later ones
-            // only flooded garbage (audit typo fit top1
-            // rises under the cap). Cache-bypassed: see
-            // cacheBypass note.
-            var ordered: [(variant: String,
-                           segmentable: Bool,
-                           coverage: Int)] = []
-            let variants = typoVariants(buf)
-            ordered.reserveCapacity(variants.count)
-            for variant in variants {
-                ordered.append((
-                    variant: variant,
-                    segmentable: isSegmentable(variant),
-                    coverage: syllableCoverage(variant)))
-            }
-            ordered.sort { a, b in
-                if a.segmentable != b.segmentable {
-                    return a.segmentable
-                }
-                return a.coverage > b.coverage
-            }
+            // Exact-word correction via the probe
+            // mechanism (segmentable region variants,
+            // indexed byPinyin, scored sort) plus the
+            // corrected compositions from the main beam
+            // pass. Replaces variant span/tail probes
+            // and up to 8 variant beams per keystroke
+            // (qp-typo p95 44.85ms device cohort).
             cacheBypass = true
-            var beamCalls = 0
-            var tailCalls = 0
-            for entry in ordered.prefix(Self.typoVariantCap) {
-                let variant = entry.variant
-                if tailCalls < Self.typoTailCap {
-                    tailCalls += 1
-                    for (word, score, low) in tailWords(variant)
-                        .prefix(3) {
-                        offer(word, score - 1200, n, .fuzzy,
-                              low)
+            var scored: [(best: Int,
+                          rows: [(String, Int, Bool)])] = []
+            let variants = typoVariants(buf)
+            for variant in variants
+            where isSegmentable(variant) {
+                var rows: [(String, Int, Bool)] = []
+                for seg in segmentations(variant) {
+                    for row in byPinyin(
+                        seg.joined(separator: " "),
+                        limit: 4) {
+                        rows.append((row.word, row.freq
+                            + (seg.count >= 2
+                               ? Self.exactMultiBonus : 0),
+                            row.freqIsNeutral))
                     }
                 }
-                // Admission by typed evidence: at least
-                // half the variant's letters matched as
-                // full syllables （点心 7/7 exact, 管道工
-                // 4/6 mixed pass; initials-matched
-                // garbage like 成熟性 0/9 does not).
-                // Syllable count was the wrong unit: it
-                // rejected every long-syllable word.
-                let words = spanWords(variant, forBeam: false,
-                                      allowInitials: true)
-                    .filter { $0.coverage * 2 >= variant.count }
-                if !words.isEmpty {
-                    for word in words.prefix(3) {
-                        offer(word.word, word.score - 1200,
-                              n, .fuzzy, word.lowEvidence)
-                    }
-                } else if beamCalls < 8,
-                          entry.coverage
-                              >= variant.count - 1 {
-                    beamCalls += 1
-                    let (full, _) = beam(
-                        variant, previous: previousWord)
-                    for (text, score, _) in full.prefix(6) {
-                        // Probe beam pays the full
-                        // correction penalty (mirror
-                        // eval_quanpin.py -1200); the
-                        // illegal-segment lane above
-                        // pays typoBeamPenalty only.
-                        offer(text,
-                              score - Self.typoBeamPenalty
-                                  - 1000,
-                              n, .fuzzy)
-                    }
+                if let bestRow = rows.map(\.1).max() {
+                    scored.append((bestRow, rows))
+                }
+            }
+            scored.sort { $0.best > $1.best }
+            for entry in scored.prefix(6) {
+                for (word, score, low) in entry.rows
+                    .sorted(by: { $0.1 > $1.1 })
+                    .prefix(3) {
+                    offer(word, score - 1200, n, .fuzzy,
+                          low)
+                }
+            }
+            // Mixed span words + tail completions of
+            // the best-coverage variants: the intended
+            // word may match a corrected variant as
+            // full syllables plus initials, or sit one
+            // tail guess past a variant that itself
+            // does not segment. The old variant lane
+            // carried both classes; bounded to the
+            // top 6 variants by syllable coverage.
+            let tailVariants = variants
+                .map { ($0, syllableCoverage($0)) }
+                .sorted { $0.1 > $1.1 }
+                .prefix(6)
+            for (variant, _) in tailVariants {
+                for word in spanWords(
+                    variant, forBeam: false,
+                    allowInitials: true
+                ).prefix(12)
+                where word.coverage * 2 >= variant.count {
+                    offer(word.word, word.score - 1200, n,
+                          .fuzzy, word.lowEvidence)
+                }
+                for (word, score, low) in
+                    tailWords(variant).prefix(3) {
+                    offer(word, score - 1200, n, .fuzzy,
+                          low)
                 }
             }
             cacheBypass = false
+            let uncovPenalty = Self.corrUncovWeight
+                * max(0, n - coverage - 2)
+            for (text, score, _) in corrRows.prefix(24) {
+                offer(text,
+                      score + Self.typoBeamIntercept
+                          - uncovPenalty,
+                      n, .corrected)
+            }
         } else if segmentable, !fullExactCoverage,
                   n >= 5, n <= Self.typoSegMaxLetters {
             // Segmentable-buffer typo probe: a vowel typo
@@ -2731,16 +3117,10 @@ final class QuanpinEngine {
                               n, .fuzzy, low)
                     }
                 }
-                for entry in scored
-                    .prefix(Self.typoSegBeamCap) {
-                    let (full, _) = beam(
-                        entry.variant,
-                        previous: previousWord)
-                    for (text, score, _) in full.prefix(6) {
-                        offer(text,
-                              score - Self.typoBeamPenalty,
-                              n, .fuzzy)
-                    }
+                for (text, score, _) in corrRows.prefix(24) {
+                    offer(text,
+                          score + Self.typoSegBeamIntercept,
+                          n, .corrected)
                 }
             }
             cacheBypass = false
@@ -2924,6 +3304,7 @@ final class QuanpinEngine {
             var foundReference = false
             for cand in ranked
             where cand.source != .fuzzy
+                && cand.source != .corrected
                 && cand.consumed == n {
                 if !foundReference
                     || cand.score > reference {
