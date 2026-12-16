@@ -350,7 +350,7 @@ final class VimeMLReranker {
                     > rerankTotalBefore)
             if PerfLog.rerankTotal > 0,
                PerfLog.rerankTotal % 16 == 0 {
-                malloc_zone_pressure_relief(nil, 0)
+                ArenaRelief.boundary()
             }
             DispatchQueue.main.async { completion(scores, metaText) }
         }
@@ -379,7 +379,7 @@ final class VimeMLReranker {
             // Beam transients (step inputs/outputs, per-row
             // KV boxes) are dead here; hand arena pages
             // back instead of sitting on the peak.
-            malloc_zone_pressure_relief(nil, 0)
+            ArenaRelief.boundary()
             let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
             PerfLog.phraseLine = String(
                 format: "phrase: n=%d %.0fms mem=%.1fMB %@",
@@ -432,7 +432,7 @@ final class VimeMLReranker {
                     * 1000,
                 memBefore: memBefore)
             publishDebugState()
-            malloc_zone_pressure_relief(nil, 0)
+            ArenaRelief.boundary()
             return true
         } catch {
             PerfLog.recordRerankError(error)
@@ -1158,7 +1158,7 @@ final class VimeMLReranker {
             self?.phraseStepScratch = nil
             self?.tokenizer = nil
             self?.publishDebugState()
-            malloc_zone_pressure_relief(nil, 0)
+            ArenaRelief.boundary()
         }
     }
 
@@ -1943,7 +1943,7 @@ final class VimeMLReranker {
         aneModels = [:]
         aneTierSmall = nil
         cachedPrefill = nil
-        malloc_zone_pressure_relief(nil, 0)
+        ArenaRelief.boundary()
         let loadT0 = CFAbsoluteTimeGetCurrent()
         let names = ["score_b16_t8_p32", "prefix_t32"]
         do {
@@ -1970,7 +1970,7 @@ final class VimeMLReranker {
                          ms: (CFAbsoluteTimeGetCurrent()
                              - loadT0) * 1000,
                          memBefore: memBefore)
-            malloc_zone_pressure_relief(nil, 0)
+            ArenaRelief.boundary()
             PerfLog.tierSwitches += 1
             PerfLog.tierSwitchLine = String(
                 format: "lastSwitch=%@ %.1f->%.1fMB@rerank%d",
@@ -1989,7 +1989,7 @@ final class VimeMLReranker {
                 aneLoadFailedUntil = Date()
                 .addingTimeInterval(300)
             publishDebugState()
-            malloc_zone_pressure_relief(nil, 0)
+            ArenaRelief.boundary()
             return .loadFailed
         }
     }
@@ -2045,7 +2045,7 @@ final class VimeMLReranker {
                      memBefore: memBefore)
         publishDebugState()
         setState(.ready)
-        malloc_zone_pressure_relief(nil, 0)
+        ArenaRelief.boundary()
     }
 
     /// Diagnosis only: ask Core ML where score/prefix
@@ -2092,7 +2092,7 @@ final class VimeMLReranker {
                     parts.append("\(name): plan failed "
                         + String(describing: error))
                 }
-                malloc_zone_pressure_relief(nil, 0)
+                ArenaRelief.boundary()
             }
             let line = "ane: "
                 + parts.joined(separator: " | ")
@@ -2106,7 +2106,7 @@ final class VimeMLReranker {
             if !line.contains("plan failed") {
                 Settings.defaults.set(line, forKey: cacheKey)
             }
-            malloc_zone_pressure_relief(nil, 0)
+            ArenaRelief.boundary()
         }
     }
 

@@ -984,11 +984,11 @@ private var rerankWork: DispatchWorkItem?
             // sitting in the arena.
             if Thread.isMainThread {
                 detach()
-                malloc_zone_pressure_relief(nil, 0)
+                ArenaRelief.boundary()
             } else {
                 DispatchQueue.main.async {
                     detach()
-                    malloc_zone_pressure_relief(nil, 0)
+                    ArenaRelief.boundary()
                 }
             }
         }
@@ -1027,7 +1027,7 @@ private var rerankWork: DispatchWorkItem?
             shedOther = true
         }
         if shedOther {
-            malloc_zone_pressure_relief(nil, 0)
+            ArenaRelief.boundary()
         }
         // Rebuild after an off-screen teardown before
         // anything below touches views (leaves, paste
@@ -1093,7 +1093,7 @@ private var rerankWork: DispatchWorkItem?
                 .releaseIfResident()
         }
         if modeFreed {
-            malloc_zone_pressure_relief(nil, 0)
+            ArenaRelief.boundary()
         }
         letterKeyButtons = letterKeyButtons.filter {
             $0.superview != nil
@@ -1246,7 +1246,7 @@ private var rerankWork: DispatchWorkItem?
         if !full || panel != .clipboard {
             ClipboardStore.shared.unload()
         }
-        malloc_zone_pressure_relief(nil, 0)
+        ArenaRelief.boundary()
     }
 
     /// Occupancy line for PerfLog, published by the gear
@@ -1334,7 +1334,7 @@ private var rerankWork: DispatchWorkItem?
         // above still sees the built tree.
         isOnScreen = false
         tearDownViewTree()
-        malloc_zone_pressure_relief(nil, 0)
+        ArenaRelief.boundary()
         // Recorded so a footprint spike at the next
         // controller's viewDidLoad can be attributed
         // (disappear teardown vs allocation between
@@ -2124,7 +2124,7 @@ private var rerankWork: DispatchWorkItem?
                     $0.removeFromSuperview()
                 }
                 trimExpandPoolsToQuota()
-                malloc_zone_pressure_relief(nil, 0)
+                ArenaRelief.boundary()
             }
             expandSignature = ""
             return
@@ -3273,7 +3273,7 @@ private var rerankWork: DispatchWorkItem?
         // heavy tree builds over them.
         if closingHeavy
             || (newPanel != .letters && newPanel != .numbers) {
-            malloc_zone_pressure_relief(nil, 0)
+            ArenaRelief.boundary()
         }
         let built: UIView
         switch newPanel {
@@ -3361,7 +3361,7 @@ private var rerankWork: DispatchWorkItem?
         let label = "\(newPanel)"
         DispatchQueue.main.async {
             if closingHeavy {
-                malloc_zone_pressure_relief(nil, 0)
+                ArenaRelief.boundary()
             }
             PerfLog.recordPanel(label, phase: "after")
             PerfLog.recordStageDelta(
@@ -5162,7 +5162,6 @@ private var rerankWork: DispatchWorkItem?
     /// Main-thread, throttled by callers to once/8s.
     private func performArenaRelief() {
         lastIdleRelief = Date()
-        PerfLog.arenaReliefCount += 1
         // Expand pool is reuse, not residence: at sweep
         // time keep only a strip-sized warm set (device
         // candBtn 108 in the mem 55.3 log, pool quota 96
@@ -5182,7 +5181,7 @@ private var rerankWork: DispatchWorkItem?
         if buffer.isEmpty {
             Engine.shared.releaseTransientScratch()
         }
-        malloc_zone_pressure_relief(nil, 0)
+        ArenaRelief.boundary(counted: true)
     }
 
     /// Sentence-boundary sweep (2026-12-15 long-use log

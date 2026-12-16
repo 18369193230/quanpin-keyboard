@@ -131,7 +131,7 @@ final class ClipboardStore {
         guard loadState == .loading else {
             loadCompletions = []
             pendingOps = []
-            malloc_zone_pressure_relief(nil, 0)
+            ArenaRelief.boundary()
             return
         }
         items = history
@@ -152,7 +152,7 @@ final class ClipboardStore {
         // now instead of carrying them as fragmentation
         // until panel close (frag 73.8 on device, 1.1.30
         // log). Panel open is not the typing hot path.
-        malloc_zone_pressure_relief(nil, 0)
+        ArenaRelief.boundary()
     }
 
     /// Drop the decoded history. The file (plus journal) is
@@ -175,7 +175,7 @@ final class ClipboardStore {
         pendingOps = []
         loadCompletions = []
         publishStats()
-        malloc_zone_pressure_relief(nil, 0)
+        ArenaRelief.boundary()
     }
 
     /// The shared history was rewritten externally:

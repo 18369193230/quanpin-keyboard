@@ -1265,7 +1265,7 @@ final class Engine {
         }
         // The JSON decode peak is dead now; hand its pages
         // back instead of sitting at the peak footprint.
-        malloc_zone_pressure_relief(nil, 0)
+        ArenaRelief.boundary()
     }
 
     private func rowHash(_ code: String, _ word: String) -> Int {
@@ -2645,7 +2645,7 @@ final class Engine {
     /// cache (warm half stays for the next appearance) --
     /// full clear on hide was removed earlier because it
     /// made every reappear cold. Caller follows with
-    /// malloc_zone_pressure_relief so the arena actually
+    /// ArenaRelief.boundary so the arena actually
     /// returns pages; phys_footprint otherwise stays at
     /// the session peak.
     func trimCaches() {
@@ -4173,7 +4173,7 @@ final class Engine {
             entries = []
             try? data.write(to: outURL, options: .atomic)
             data = Data()
-            malloc_zone_pressure_relief(nil, 0)
+            ArenaRelief.boundary()
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.accessLock.lock()
@@ -5178,7 +5178,7 @@ final class Engine {
             let now = Date()
             if now.timeIntervalSince(Engine.lastPersistRelief) >= 30 {
                 Engine.lastPersistRelief = now
-                malloc_zone_pressure_relief(nil, 0)
+                ArenaRelief.boundary()
             }
             PerfLog.recordStageDelta(
                 "persist", beforeMB: persistBeforeMB)

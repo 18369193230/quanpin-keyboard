@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 /// Mechanisms both input modes share (2026-12-16
@@ -20,6 +21,24 @@ enum EngineConstants {
     /// in Engine) despite today's equal value.
     static let associationRestFloor = 3500
     static let associationSingleRestFloor = 4500
+}
+
+/// Single entry for arena pressure relief
+/// (2026-12-16: 26 bare malloc_zone_pressure_relief
+/// calls across VC/engines/clipboard/model meant the
+/// boundary rule -- release, then relief -- had no
+/// one place to live, which is how mode release
+/// shipped clearing caches without relief).
+/// Every release boundary calls boundary(); timing
+/// and conditions stay at the call sites.
+/// counted: only the idle/commit sweep passes true,
+/// preserving the PerfLog reliefs caliber (sweeps
+/// landed, not relief calls).
+enum ArenaRelief {
+    static func boundary(counted: Bool = false) {
+        if counted { PerfLog.arenaReliefCount += 1 }
+        malloc_zone_pressure_relief(nil, 0)
+    }
 }
 
 /// QWERTY adjacency, one table for both typo lanes
