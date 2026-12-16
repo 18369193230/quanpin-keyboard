@@ -57,9 +57,9 @@ enum CatPawStyle: String, CaseIterable {
 /// allocation beyond the restore work item. stop()
 /// releases the images, every layer and the clips.
 ///
-/// Perch (user 2026-12-16): above the G key, head
-/// overlapping the top row's lower half, shoulders
-/// at the second row's top edge, rest paws on G.
+/// Perch (user 2026-12-16): above the G key, body
+/// bottom flush with G's top edge, head overlapping
+/// the top row, rest paws reaching down onto G.
 /// Pressing a key above the cat (top row) turns it
 /// around -- back artwork (back-cats.zip, same
 /// 712x739 geometry/shoulders, styles 1-5 =
@@ -174,10 +174,14 @@ final class CatPawView: UIView {
                              arm: CGImage?)?
 
     // Geometry, fractions of the supplied artwork:
-    // cat layer 712x739 displayed 48pt wide, shifted
-    // down so the body sits flush on G
-    // instead of floating at the top edge (user
-    // 2026-12-15); shoulders at (253, 642) / (459, 642);
+    // cat layer 712x739 displayed 48pt wide; body
+    // artwork alpha spans y 153-198 of the bundled
+    // 192x199 crop (all five styles, front and
+    // back), and the layer is placed so that body
+    // bottom lands exactly on G's top edge (user
+    // 2026-12-16: it sat 10.3pt too low, body over
+    // the G key face); shoulders at (253, 642) /
+    // (459, 642), i.e. 6.3pt above G's top edge;
     // neck pivot (356, 640) just under the collar; arm
     // 128x724, pivot (64, 110), sock line at y=520.
     // Only the below-pivot part is drawn (contentsRect
@@ -190,9 +194,9 @@ final class CatPawView: UIView {
     /// spacing; G is the fifth key, near screen
     /// center at any width. Rows: 54pt top bar, then
     /// four equal rows (4pt top / 6pt bottom margins,
-    /// 10pt spacing), so the second row's top edge --
-    /// shoulders just below it -- derives from the
-    /// keyboard height.
+    /// 10pt spacing), so the second row's top edge
+    /// (G's top edge, the body-bottom line) derives
+    /// from the keyboard height.
     private var centerX: CGFloat {
         let keyW = (bounds.width - 98) / 9
         return 29 + 4 * (keyW + 5) + keyW / 2
@@ -205,7 +209,10 @@ final class CatPawView: UIView {
     }
     private let catWidth: CGFloat = 48
     private var catYOffset: CGFloat {
-        secondRowTop + 4 - 642.0 / 739 * catHeight
+        // Body bottom (alpha y=198 of 199) flush with
+        // G's top edge: layer top sits one body-bottom
+        // fraction above secondRowTop.
+        secondRowTop - 198.0 / 199 * catHeight
     }
     private var catHeight: CGFloat { catWidth * 739 / 712 }
     private var shoulderDX: CGFloat { 103.0 / 712 * catWidth }
@@ -225,8 +232,9 @@ final class CatPawView: UIView {
         (724.0 - 520.0) / 712 * catWidth
     }
     /// Rest pose: shaft nearly fully retracted and the
-    /// paw slightly squashed, total leg ~14pt below the
-    /// shoulder, paws resting on the G key top --
+    /// paw slightly squashed, total leg ~14.3pt below
+    /// the shoulder (6.3pt above G's top edge), so
+    /// paw tips rest ~8pt down the G key face --
     /// not the 41pt stilts of the full-length arm.
     private let restShaftScale: CGFloat = 0.12
     private let restPawScale: CGFloat = 0.8
@@ -246,25 +254,23 @@ final class CatPawView: UIView {
     /// cannot fight).
     private let maxHeadTilt: CGFloat = 0.22
     /// Ducked: clip keeps only above the body's
-    /// bottom edge visible. The body artwork lives
-    /// in the layer's bottom strip (alpha y 153-198
-    /// of 199, all five styles front and back):
-    /// with shoulders at secondRowTop + 4 the body
-    /// spans secondRowTop -1 to +10.3, so the old
-    /// clip at secondRowTop - 2 cut the whole body
-    /// off -- head and rest paws only (user
-    /// screenshot 2026-12-16). The clip must sit
-    /// below the body bottom while up; ducking
-    /// sinks the cat through it instead.
+    /// bottom edge visible. Body bottom now sits on
+    /// G's top edge (secondRowTop), layer bottom
+    /// 0.25pt below it, so the clip at layer bottom
+    /// +2 (secondRowTop +2.25) shows the whole cat
+    /// while up; ducking sinks it through instead.
+    /// (The pre-2026-12-16 clip at secondRowTop -2
+    /// cut the then-lower body clean off.)
     private var duckMaskHeight: CGFloat {
         catYOffset + catHeight + 2
     }
-    /// Sink so eyes (secondRowTop -12.8 while up)
+    /// Sink so eyes (secondRowTop -23.0 while up)
     /// cross below the clip line (secondRowTop
-    /// +12.5) while ear tips and forehead (top at
-    /// secondRowTop -39.3) still peek over G:
-    /// 34pt leaves ~18pt of ears/forehead visible
-    /// and the eyes ~9pt under the line.
+    /// +2.25) while ear tips and forehead (top at
+    /// secondRowTop -49.6) still peek over G:
+    /// 34pt leaves ~17.8pt of ears/forehead above
+    /// the clip (15.6pt over G's top edge) and the
+    /// eyes ~8.7pt under the line.
     private let duckSink: CGFloat = 34
     private let idleDelay: TimeInterval = 1.2
 
