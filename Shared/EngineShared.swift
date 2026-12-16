@@ -258,10 +258,18 @@ struct HalfEvictingCache<Key: Hashable, Value> {
     // Cost computed once at insert, stored with the
     // value (eviction used to re-run costOf per
     // evicted entry on the crossing keystroke).
-    private var storage: [Key: (value: Value, cost: Int)] = [:]
-    /// Insertion order; may hold stale/duplicate
-    /// keys after removals (tolerated).
-    private var order: [Key] = []
+    private var storage:
+        [Key: (value: Value, cost: Int, stamp: Int)] = [:]
+    /// Recency order as (key, stamp) pairs; a touch
+    /// re-stamps the entry and appends a fresh pair,
+    /// stale pairs are skipped at eviction. Pure FIFO
+    /// evicted the typing working set (span/query
+    /// entries hit every keystroke were the oldest
+    /// residents, so the half-eviction dropped exactly
+    /// the hot half and the next keys recomputed it --
+    /// qpQuery sat at 432/512 in the 1.0.12 log).
+    private var order: [(Key, Int)] = []
+    private var nextStamp = 0
     private let limit: Int
     /// Byte bound atop the entry bound: row lists
     /// vary empty-to-hundreds, count-only limits
@@ -293,18 +301,29 @@ struct HalfEvictingCache<Key: Hashable, Value> {
             }
             if let old = storage[key] {
                 totalCost -= old.cost
-            } else {
-                if storage.count >= limit
-                    || totalCost >= byteLimit {
-                    evictOldestHalf()
-                }
-                order.append(key)
-                if order.count > limit * 2 { compactOrder() }
+            } else if storage.count >= limit
+                || totalCost >= byteLimit {
+                evictOldestHalf()
             }
             let cost = costOf(newValue) + keyCost(key)
-            storage[key] = (newValue, cost)
+            nextStamp &+= 1
+            storage[key] = (newValue, cost, nextStamp)
+            order.append((key, nextStamp))
+            if order.count > limit * 4 { compactOrder() }
             totalCost += cost
         }
+    }
+
+    /// Mark an entry recently used so eviction drops
+    /// cold entries first. Call on cache hits in the
+    /// per-key path; a miss is a no-op.
+    mutating func touch(_ key: Key) {
+        guard var entry = storage[key] else { return }
+        nextStamp &+= 1
+        entry.stamp = nextStamp
+        storage[key] = entry
+        order.append((key, nextStamp))
+        if order.count > limit * 4 { compactOrder() }
     }
 
     mutating func removeAll() {
@@ -354,8 +373,9 @@ struct HalfEvictingCache<Key: Hashable, Value> {
         var consumed = 0
         while (storage.count > target || totalCost > byteTarget),
               consumed < order.count {
-            if let old = storage.removeValue(
-                forKey: order[consumed]) {
+            let (key, stamp) = order[consumed]
+            if storage[key]?.stamp == stamp,
+               let old = storage.removeValue(forKey: key) {
                 totalCost -= old.cost
             }
             consumed += 1
@@ -367,11 +387,12 @@ struct HalfEvictingCache<Key: Hashable, Value> {
 
     private mutating func compactOrder() {
         var seen = Set<Key>()
-        var kept: [Key] = []
+        var kept: [(Key, Int)] = []
         kept.reserveCapacity(storage.count)
-        for key in order.reversed()
-        where storage[key] != nil && seen.insert(key).inserted {
-            kept.append(key)
+        for (key, stamp) in order.reversed()
+        where storage[key]?.stamp == stamp
+            && seen.insert(key).inserted {
+            kept.append((key, stamp))
         }
         order = kept.reversed()
     }

@@ -802,6 +802,7 @@ final class QuanpinEngine {
                        limit: Int,
                        cacheKey: QueryKey) -> [Row] {
         if let cached = queryCache[cacheKey] {
+            queryCache.touch(cacheKey)
             return cached
         }
         if !dbChecked { openDictionaryIfNeededLocked() }
@@ -833,9 +834,25 @@ final class QuanpinEngine {
     /// the scan order. Bound, not interpolated, so
     /// statement-cache keys stay few.
     private func syllableCondition(
-        _ syllables: Int?
+        _ syllables: Int?,
+        initialsKeyLength: Int? = nil
     ) -> (sql: String, binds: [DictionaryDB.Bind]) {
         guard let syllables else { return ("", []) }
+        // The initials column is one letter per
+        // syllable by construction (build_unified_dict:
+        // initials = first letter of each syllable;
+        // verified 0 mismatches over the unified
+        // dictionary), so on an initials key of the
+        // same length the syllable-count filter is
+        // true for every row the index returns -- it
+        // only cost a length/replace evaluation per
+        // scanned row (~40% of initials/mixed query
+        // time offline). Prefix lanes keep the filter:
+        // there the key is a pinyin prefix, not an
+        // initials key.
+        if initialsKeyLength == syllables {
+            return ("", [])
+        }
         return (" AND length(pinyin)"
             + " - length(replace(pinyin, ' ', '')) = ?",
             [.int(syllables - 1)])
@@ -891,10 +908,13 @@ final class QuanpinEngine {
     /// count per key, never per candidate.
     private func initialsRowCount(_ initials: String) -> Int {
         if let cached = initialsCountCache[initials] {
+            initialsCountCache.touch(initials)
             return cached
         }
         if !dbChecked { openDictionaryIfNeededLocked() }
-        let filter = syllableCondition(initials.count)
+        let filter = syllableCondition(
+            initials.count,
+            initialsKeyLength: initials.count)
         let counts: [Int] = DictionaryDB.shared.query(
             sql: "SELECT count(*) FROM entries "
                 + "WHERE initials = ?" + filter.sql
@@ -923,7 +943,9 @@ final class QuanpinEngine {
     ) -> [Row] {
         let keySyllables = syllables
             ?? (wordLength.map { -$0 } ?? 0)
-        let filter = syllableCondition(syllables)
+        let filter = syllableCondition(
+            syllables,
+            initialsKeyLength: initials.count)
         var condition = "initials = ?" + filter.sql
         var binds: [DictionaryDB.Bind] =
             [.text(initials)] + filter.binds
@@ -972,7 +994,9 @@ final class QuanpinEngine {
         _ initials: String, limit: Int, syllables: Int,
         _ body: (Row) -> Bool
     ) {
-        let filter = syllableCondition(syllables)
+        let filter = syllableCondition(
+            syllables,
+            initialsKeyLength: initials.count)
         forEachBandedRow(
             condition: "initials = ?" + filter.sql,
             binds: [.text(initials)] + filter.binds,
@@ -995,6 +1019,10 @@ final class QuanpinEngine {
     /// bounded by the same byte quota.
     private func charScore(_ ch: Character) -> Int? {
         // Character key: no String(ch) alloc per char.
+        // No touch here: compositionBonus calls this
+        // per character per offered row (hundreds per
+        // span), recency bookkeeping would cost more
+        // than the evictions it prevents at 512 slots.
         if let cached = charScoreCache[ch] {
             return cached < 0 ? nil : cached
         }
@@ -1681,7 +1709,9 @@ final class QuanpinEngine {
             }.joined(separator: " ")
             var out: [SpanWord] = []
             let ceiling = EngineConstants.dailyScoreCeiling
-            let filter = syllableCondition(tokens.count)
+            let filter = syllableCondition(
+                tokens.count,
+                initialsKeyLength: initials.count)
             for (kind, band, window) in [
                 (UInt8(6), "score <= \(ceiling)", 300),
                 (UInt8(7), "score > \(ceiling)", 20),
@@ -1795,6 +1825,7 @@ final class QuanpinEngine {
             span: span, allowInitials: allowInitials,
             forBeam: forBeam, fuzzyKey: currentFuzzyKey)
         if let cached = edgeCache[cacheKey] {
+            edgeCache.touch(cacheKey)
             return cached
         }
         var best = MergeTable<String, SpanWord>(
@@ -1813,6 +1844,15 @@ final class QuanpinEngine {
         let spanSegs = segmentations(
             span, maxSyllables: forBeam ? 3 : 8,
             cap: forBeam ? 8 : 32)
+        // No initials/mixed/single lane without
+        // allowInitials, and no exact lane without a
+        // segmentation: the result is empty by
+        // construction. Cache the empty result so
+        // repeat probes stay one hash lookup.
+        if !allowInitials, spanSegs.isEmpty {
+            if !cacheBypass { edgeCache[cacheKey] = [] }
+            return []
+        }
         for seg in spanSegs {
             // Fuzzy variants share the exact lane with a
             // per-substitution penalty; total variant
@@ -1854,8 +1894,16 @@ final class QuanpinEngine {
             } else {
                 ambiguity = 0
             }
-            // forEach, not byInitials concat (~140 rows).
-            forEachInitialsRow(span, limit: 120,
+            // Fetch depth 48 (was 120): rows past ~48
+            // by score never survived the result cap
+            // after composition bonus. Audit fit mixed
+            // top16 195 -> 200, lowfreq +1, short-
+            // jianpin/composition identical; test mixed
+            // top16 210 -> 217, others identical
+            // (2026-12-16 qp compute batch; the two-
+            // letter low-band page keyed on limit>=120
+            // no longer fires here, sweep included it).
+            forEachInitialsRow(span, limit: 48,
                                syllables: span.count) { row in
                 if forBeam, span.count >= 5,
                    row.freq < Self.beamInitialsFloor {
@@ -1901,7 +1949,11 @@ final class QuanpinEngine {
                 } else {
                     guessPenalty = 0
                 }
-                for word in mixedWords(tokens, limit: limit) {
+                // Mixed fetch cap 24 (was lane limit
+                // 60 whole-word): same sweep as the
+                // initials fetch depth above.
+                for word in mixedWords(
+                    tokens, limit: min(limit, 24)) {
                     offer(word.word, word.score
                           + compositionBonus(
                               word: word.word,
@@ -2174,6 +2226,38 @@ final class QuanpinEngine {
                 }
             }
         }
+        // Span tileability table for the
+        // allowInitials=false beam: a span that does
+        // not tile into syllables has no exact edge
+        // and no initials/mixed lane, so spanWords
+        // would return empty after a segmentation
+        // walk + cache-key hash. One DP table per
+        // beam call replaces that per (pos, end).
+        var tileable: [[Bool]] = []
+        if !allowInitials {
+            tileable = Array(
+                repeating: [Bool](
+                    repeating: false, count: n + 1),
+                count: n + 1)
+            if n > 0 {
+                for pos in stride(from: n - 1, through: 0,
+                                  by: -1) {
+                    for end in (pos + 1)...min(n, pos + 14) {
+                        var mid = pos + 1
+                        while mid <= end {
+                            if Self.isSyllable(
+                                chars, pos, mid - pos),
+                               mid == end
+                                   || tileable[mid][end] {
+                                tileable[pos][end] = true
+                                break
+                            }
+                            mid += 1
+                        }
+                    }
+                }
+            }
+        }
         for pos in 0..<n {
             let current = states[pos]
             if current.isEmpty { continue }
@@ -2348,6 +2432,9 @@ final class QuanpinEngine {
             let maxEnd = min(n, pos + 14)
             guard maxEnd > pos else { continue }
             for end in (pos + 1)...maxEnd {
+                if !allowInitials, !tileable[pos][end] {
+                    continue
+                }
                 let span = String(chars[pos..<end])
                 let edges = spanWords(span, forBeam: true,
                                       allowInitials: allowInitials)
@@ -2726,6 +2813,7 @@ final class QuanpinEngine {
             buf: buf, previousWord: previousWord,
             fullSet: fullSet, fuzzyKey: currentFuzzyKey)
         if let cached = candidateCache[cacheKey] {
+            candidateCache.touch(cacheKey)
             PerfLog.recordCounter("qpCandHit")
             return cached
         }

@@ -338,6 +338,12 @@ LOW_RESERVE = _param("QP_LOW_RESERVE", 24)
 LOW_RESERVE_MAX = _param("QP_LOW_RESERVE_MAX", 4000)
 BEAM_INIT_MAXLEN = _param("QP_BEAM_INIT_MAXLEN", 8)
 BEAM_INIT_FLOOR = _param("QP_BEAM_INIT_FLOOR", 4800)
+# Fetch-depth knobs (2026-12-16 qp compute batch):
+# spanWords lanes fetched far past the result cap
+# (initials 120+20 rows for a 24/120 cap, mixed 60
+# per tokenization); swept on audit fit.
+INIT_FETCH = _param("QP_INIT_FETCH", 48)
+MIXED_LIMIT = _param("QP_MIXED_LIMIT", 24)
 TYPO_FINAL_PENALTY = _param("QP_TYPO_FINAL_PENALTY", 600)
 BEAM_LAST_MULTI = _param("QP_BEAM_LAST_MULTI", 0)
 # Long-composition typo batch (2026-12-16): corrected
@@ -622,7 +628,12 @@ class QuanpinEngine:
         # returned 320 rows per mixed tokenization and
         # Swift filtered them per keystroke.
         filt = ""
-        if syllables is not None:
+        # Initials column is one letter per syllable
+        # by construction, so the syllable filter is
+        # redundant when the key length equals the
+        # syllable count (Swift mirror, 2026-12-16
+        # qp compute batch).
+        if syllables is not None and syllables != len(initials):
             filt += (" AND length(pinyin)"
                      " - length(replace(pinyin, ' ', ''))"
                      f" = {syllables - 1}")
@@ -666,9 +677,8 @@ class QuanpinEngine:
         if key not in self.query_cache:
             self.query_cache[key] = self.db.execute(
                 "SELECT count(*) FROM entries "
-                "WHERE initials = ? AND length(pinyin)"
-                " - length(replace(pinyin, ' ', '')) = ?",
-                (initials, len(initials) - 1),
+                "WHERE initials = ?",
+                (initials,),
             ).fetchone()[0]
         return self.query_cache[key]
 
@@ -921,12 +931,10 @@ class QuanpinEngine:
                     "SELECT pinyin, word, score FROM entries "
                     "WHERE rowid IN (SELECT rowid FROM entries "
                     f"WHERE initials = ? AND {band} "
-                    "AND length(pinyin) - length("
-                    "replace(pinyin, ' ', '')) = ? "
                     "ORDER BY score DESC LIMIT ?) "
                     "AND pinyin GLOB ? "
                     "ORDER BY score DESC LIMIT ?",
-                    (initials, len(tokens) - 1, window,
+                    (initials, window,
                      pattern, limit)).fetchall()
             return [(word, score, len(tokens))
                     for _p, word, score in rows[:limit]]
@@ -1003,6 +1011,10 @@ class QuanpinEngine:
         span_segs = self.segmentations(
             span, max_syllables=3 if for_beam else 8,
             cap=8 if for_beam else 32)
+        if not allow_initials and not span_segs:
+            if for_beam:
+                self.edge_cache[cache_key] = []
+            return []
         for seg in span_segs:
             for variant, subs in self.fuzzy_segmentations(
                     seg, cap=4 if for_beam else 8):
@@ -1027,7 +1039,7 @@ class QuanpinEngine:
                 ambig = -int(INIT_AMBIG_W
                              * (math.log2(count) - 6))
             for pinyin, word, score in self.by_initials(
-                    span, 120, syllables=len(span)):
+                    span, INIT_FETCH, syllables=len(span)):
                 if len(pinyin.split()) != len(span):
                     continue
                 if for_beam and len(span) >= 5 \
@@ -1060,7 +1072,9 @@ class QuanpinEngine:
                     guess_penalty = GUESS_NONSEG * n_guess
                 else:
                     guess_penalty = 0
-                for word, score, syl in self.mixed_words(tokens, limit):
+                for word, score, syl in self.mixed_words(
+                        tokens,
+                        MIXED_LIMIT or limit):
                     offer(word, daily(score, word)
                           + self.composition_bonus(word, daily(score, word))
                           + OFF_MIXED - guess_penalty
