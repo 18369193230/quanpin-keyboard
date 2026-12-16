@@ -293,7 +293,13 @@ UNIT_PARSE_OFF = _param("QP_UNIT_PARSE_OFF", 0)
 #   scale. Knee at 2000: tail-complete fit top1
 #   77->84 test 89->97, typo classes unchanged;
 #   2400+ starts burying typo corrections.
-TAIL_COMPLETE_EXTRA = _param("QP_TAIL_COMPLETE_EXTRA", 2400)
+# Refitted to 0 on the prefix-curve +
+# partial-continuation audit (2026-12-16): the
+# 2400 penalty buried continuation words at every
+# mid-syllable position whose typed prefix is
+# itself a complete syllable, while the
+# tail-complete guard class held without it.
+TAIL_COMPLETE_EXTRA = _param("QP_TAIL_COMPLETE_EXTRA", 0)
 # Head-length scaling: niha (1-syllable head) is the
 # normal mid-word state, ha -> hao completion must
 # stay; zheshisha (2-syllable head) reads finished.
@@ -403,6 +409,12 @@ CORR_UNCOV_W = _param("QP_CORR_UNCOV_W", 300)
 # invention pays per pair-parse ratio; honest
 # prefix/single/exact lanes untouched.
 MISINPUT_PEN = _param("QP_MISINPUT_PEN", 900)
+# Beam partial-final char guessing a longer
+# syllable than a complete typed tail pays this
+# (prefix-curve audit, fitted against the
+# tail-complete guard class).
+PARTIAL_FINAL_COMPLETE_PEN = _param(
+    "QP_PARTIAL_FINAL_COMPLETE_PEN", 1000)
 
 
 class Gram:
@@ -1526,6 +1538,61 @@ class QuanpinEngine:
                     prefix.append((state[1],
                                    normalised(state) + OFF_PREFIX,
                                    pos))
+        # Partial final syllable: the composition being
+        # typed ends mid-syllable, so no span edge can
+        # finish it; head states plus a char whose
+        # reading starts with the typed tail are the
+        # honest full-coverage reading (prefix-curve
+        # audit: syl-mid positions collapsed without
+        # it). Longest valid tail only, top chars and
+        # states bounded (13PM per-key budget).
+        for tail_len in (4, 3, 2, 1):
+            if tail_len >= n:
+                continue
+            pos = n - tail_len
+            tail = buf[pos:]
+            if tail not in SYLLABLE_PREFIXES \
+                    or not self.is_segmentable(buf[:pos]) \
+                    or (tail in SYLLABLES
+                        and not self.is_segmentable(buf)):
+                continue
+            chars = {}
+            for _p, word, score in \
+                    self.by_pinyin_prefix(tail, 120, 1):
+                if len(word) == 1 and _p != tail:
+                    freq = self.freq(score, word)
+                    if freq > chars.get(word, -1):
+                        chars[word] = freq
+            top_chars = sorted(
+                chars.items(),
+                key=lambda kv: -kv[1])[:4]
+            for state in states.get(pos, [])[:8]:
+                if state[7] or not state[1]:
+                    continue
+                for word, freq in top_chars:
+                    eff = int(4000 + (min(freq, 7500)
+                                      - 4000) / 4)
+                    eff += BEAM_SINGLE_PENALTY \
+                        - (PARTIAL_FINAL_COMPLETE_PEN
+                           if tail in SYLLABLES else 0)
+                    key = (state[4], word, False)
+                    if key not in self.pair_memo:
+                        if len(self.pair_memo) > 8192:
+                            self.pair_memo.clear()
+                        self.pair_memo[key] = \
+                            self.gram.pair_bonus(
+                                state[4], word)
+                    bonus = min(
+                        self.pair_memo[key],
+                        max(0, 2000 - state[5]))
+                    new = (state[0] + eff + bonus,
+                           state[1] + word,
+                           state[2] + 1, state[3] + 1,
+                           word, state[5] + bonus,
+                           1, 0, state[8] + tail_len)
+                    full.append((new[1],
+                                 normalised(new), n))
+            break
         return full, prefix, corr_full
 
     # ---- tail completion (niha -> ni hao) ----

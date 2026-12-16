@@ -361,7 +361,17 @@ final class QuanpinEngine {
     ///   foundation-audit batch with the exact-evidence
     ///   intercept scaling (3200+ buries typo
     ///   corrections; tools/FITTING.md).
-    private static let tailCompleteExtra = 2400
+    /// Refitted to 0 on the prefix-curve +
+    /// partial-continuation audit (2026-12-16): the
+    /// 2400 penalty buried continuation words at
+    /// every mid-syllable position whose typed prefix
+    /// is itself a complete syllable, while the
+    /// tail-complete guard class held without it.
+    private static let tailCompleteExtra = 0
+    /// Beam partial-final char guessing a longer
+    /// syllable than a complete typed tail pays this
+    /// (fitted: tail-complete guard vs syl-mid curve).
+    private static let partialFinalCompletePen = 1000
     private static let segBeamIntercept = 2600
     /// Prefix-cap anchor evidence (2026-12-16 addon-name
     /// batch, mirror eval_quanpin.py): a full-coverage
@@ -2643,6 +2653,61 @@ final class QuanpinEngine {
                                    pos))
                 }
             }
+        }
+        // Partial final syllable: the composition being
+        // typed ends mid-syllable, so no span edge can
+        // finish it; head states plus a char whose
+        // reading starts with the typed tail are the
+        // honest full-coverage reading (prefix-curve
+        // audit: syl-mid positions collapsed without
+        // it). Longest valid tail only, top chars and
+        // states bounded (13PM per-key budget).
+        for tailLength in [4, 3, 2, 1] where tailLength < n {
+            let pos = n - tailLength
+            let tail = String(chars.suffix(tailLength))
+            guard Self.syllablePrefixes.contains(tail),
+                  isSegmentable(String(chars.prefix(pos))),
+                  !Self.syllables.contains(tail)
+                    || isSegmentable(buf)
+            else { continue }
+            var charFreq: [String: Int] = [:]
+            for row in byPinyinPrefix(tail, limit: 120,
+                                      want: 1)
+            where row.word.count == 1
+                && row.pinyin != tail {
+                if row.freq > (charFreq[row.word] ?? -1) {
+                    charFreq[row.word] = row.freq
+                }
+            }
+            let topChars = charFreq.sorted {
+                $0.value > $1.value
+            }.prefix(4)
+            for state in states[pos].prefix(8)
+            where !state.corrected && state.textCount > 0 {
+                for (word, freq) in topChars {
+                    var eff = 4000
+                        + (min(freq, 7500) - 4000) / 4
+                    if Self.syllables.contains(tail) {
+                        eff -= Self.partialFinalCompletePen
+                    }
+                    let bonus = min(
+                        pairBonus(last: state.last,
+                                  word: word),
+                        max(0, 2000 - state.bonusTaken))
+                    let total = state.total + eff + bonus
+                    full.append((
+                        text(of: state) + word,
+                        Self.beamNormalised(
+                            total: total,
+                            words: state.words + 1,
+                            syllables: state.syllables + 1,
+                            bonusTaken: state.bonusTaken
+                                + bonus,
+                            lastSyllables: 1),
+                        n))
+                }
+            }
+            break
         }
         return (full, prefix, corrFull)
     }

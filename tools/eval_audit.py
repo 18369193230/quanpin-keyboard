@@ -597,6 +597,55 @@ def build(db_path):
             break
     sets["sp-misinput"] = cases
 
+    # Partial continuation (2026-12-16 device): a
+    # complete word typed in full, then the next
+    # syllable started with 1-2 letters. The head
+    # mixed re-segmentation guesses (shorter consumed,
+    # invented syllable boundaries) with the honest
+    # readings: the longer word being typed, the
+    # composition word+next char, and committing the
+    # complete word. Strata measure each intended
+    # reading of the same buffer shape; commit strata
+    # carry the prefix word's consumed length.
+    # Dictionary rows + word/char compositions from
+    # dictionary rows only. Separate rng.
+    rng10 = random.Random(20261225)
+    cases = []
+    for pinyin, _i, word, _s in dict_words(
+            db, 3, 4200, 320, rng10):
+        parts = pinyin.split()
+        head = "".join(parts[:2])
+        for plen in (1, 2):
+            if len(parts[2]) <= plen:
+                continue
+            buf = head + parts[2][:plen]
+            cases.append((buf, word, f"cont3-{plen}"))
+            cases.append((buf, word[:2], f"commit3-{plen}",
+                          None, len(head)))
+    words2 = dict_words(db, 2, 4500, 400, rng10)
+    words1 = dict_words_band(db, 1, 5000, 7000, 200, rng10)
+    got = {1: 0, 2: 0}
+    tries = 0
+    while (got[1] < 160 or got[2] < 160) \
+            and tries < 20000:
+        tries += 1
+        a = words2[rng10.randrange(len(words2))]
+        b = words1[rng10.randrange(len(words1))]
+        head = "".join(a[0].split())
+        tail = b[0].split()[0]
+        for plen in (1, 2):
+            if got[plen] >= 160 or len(tail) <= plen:
+                continue
+            buf = head + tail[:plen]
+            if a[0] + " " + tail in exact_py:
+                continue
+            cases.append((buf, a[2] + b[2],
+                          f"comp-{plen}"))
+            cases.append((buf, a[2], f"commit2-{plen}",
+                          None, len(head)))
+            got[plen] += 1
+    sets["partial-continuation"] = cases
+
     return sets
 
 

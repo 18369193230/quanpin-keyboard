@@ -942,3 +942,45 @@ fit top8 230/300 test 210/300. Device owed:
 misinput head feel, qp compute (one distinct-code
 query per dictionary generation, then set
 lookups).
+
+## Prefix-curve / partial-continuation batch (2026-12-16)
+
+Foundation assumption wrong: candidate quality was
+fitted at word-boundary buffers, but long-sentence
+typing passes through every letter position. New
+tools/eval_prefix_curve.py types corpus sentences in
+full pinyin and measures honest-head rate (candidate
+text is a target-sentence prefix) at every prefix
+position 1..36, fit/test 60 sentences each. Collapse
+class: syl-mid positions (2nd+ letter of a syllable)
+top1/top5 16.9/34.1% fit, 16.4/33.8% test, vs
+syl-first-letter 47.3/78.8, boundary 42.8/61.6.
+New audit class partial-continuation (complete word
++ next syllable 1-2 letters; continuation word /
+composition / commit strata, fit/test ~856/860):
+baseline top1/top5/top16 fit 224/391/451, test
+242/416/501; composition stratum was 0 (no beam
+edge could finish a mid-syllable composition) and
+cont3-2 top16 only 66/109.
+
+Mechanism (mirror + Swift lockstep): tail-complete
+extra refitted 2400 -> 0 (it buried continuation
+words whenever the typed prefix was itself a
+complete syllable; tail-complete guard held), plus
+a beam partial-final edge: head states + top chars
+whose reading starts with the typed tail, longest
+valid tail only, complete-tail guesses pay 1000
+(swept 0/300/600/1000 against tail-complete;
+complete tail on a non-segmentable buffer is typo
+territory and excluded, typo-long top5 restored).
+
+After: partial-continuation fit 240/413/482, test
+250/432/530; cont3-2 top1 59->75 fit, 58->67 test.
+Curve syl-mid fit 17.6/34.8/59.9, test
+17.9/35.9/58.2; boundary and first-letter held.
+Other classes fit: tail-complete 74/131 top1/top5
+(held, top16 165->162), typo 169/192, typo-vowel
+158/177, typo-long 32/60 -- all at baseline.
+Syl-mid remains the weakest position class; the
+remaining gap is re-segmentation competition the
+rerank head must arbitrate. Device owed.
