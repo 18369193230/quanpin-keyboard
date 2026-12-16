@@ -82,13 +82,17 @@ GRAM_DATA=None; GRAM_SLOTS=0
 # Engine mirror: gram collocation in beam decoding.
 # Dictionary collocation silent -> attested fragment pays
 # min(fragment*600, cap), unattested pays -200.
-GRAM_W=600; NONCOLL_PENALTY=200
+import os as _os
+GRAM_W=int(_os.environ.get('GRAM_W','400'))
+NONCOLL_PENALTY=int(_os.environ.get('NONCOLL_PENALTY','400'))
+GRAM_T=float(_os.environ.get('GRAM_T','0'))
+GRAM_LONG=_os.environ.get('GRAM_LONG','1')=='1'
 def load_gram(path):
     global GRAM_DATA,GRAM_SLOTS
     GRAM_DATA=open(path,'rb').read()
     GRAM_SLOTS=_struct.unpack_from('<Q',GRAM_DATA,16)[0]
 def gram_fragment(frag):
-    if GRAM_DATA is None or len(frag) not in (3,4): return None
+    if GRAM_DATA is None or len(frag) not in ((3,4,6,7) if GRAM_LONG else (3,4)): return None
     h=14695981039346656037
     for b in frag.encode():
         h^=b; h=(h*1099511628211)&0xFFFFFFFFFFFFFFFF
@@ -101,7 +105,7 @@ def gram_fragment(frag):
         if slot==0: return 0.0
         if slot>>12==fp:
             v=(slot&0xFFF)/100.0
-            base=12.5 if len(frag)==3 else 16.0
+            base={3:12.5,4:16.0,6:17.5,7:20.0}[len(frag)]
             return min(max(v-base,0.0),2.0)
         idx=(idx+1)%GRAM_SLOTS
     return 0.0
@@ -109,12 +113,27 @@ GRAM_LOOKUPS=[0]
 def gram_bonus(last,word,bonus):
     if bonus!=0: return bonus
     joined=last+word
-    if len(joined) not in (3,4): return bonus
-    GRAM_LOOKUPS[0]+=1
-    g=gram_fragment(joined)
-    if g is None: return bonus
-    if g>0: return max(bonus,min(int(g*GRAM_W),COLLOCATION_CAP))
-    return bonus-NONCOLL_PENALTY
+    lengths=(3,4,6,7) if GRAM_LONG else (3,4)
+    def shaped(g):
+        if g<=0: return -NONCOLL_PENALTY
+        return min(int(max(0.0,g-GRAM_T)*GRAM_W),COLLOCATION_CAP)
+    best=None
+    if len(joined) in lengths:
+        GRAM_LOOKUPS[0]+=1
+        g=gram_fragment(joined)
+        if g is not None and (g>0 or len(joined) in (3,4)):
+            best=shaped(g)
+    if GRAM_LONG:
+        for k in range(1,len(last)+1):
+            suffix=last[-k:]+word
+            if len(suffix) not in lengths or suffix==joined: continue
+            GRAM_LOOKUPS[0]+=1
+            g=gram_fragment(suffix)
+            if g is not None and g>0:
+                b=shaped(g)//2
+                best=b if best is None else max(best,b)
+    if best is None: return bonus
+    return max(bonus,best) if best>0 else bonus+best
 
 # Engine.dailyScoreCeiling: stored scores above this on a
 # multi-syllable code are addon source priority, not frequency.

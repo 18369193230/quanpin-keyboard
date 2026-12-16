@@ -174,6 +174,12 @@ GRAM_CAP = 1000
 # at GRAM_WEIGHT2 per unit (percent-scaled threshold).
 GRAM_THRESHOLD = _param("QP_GRAM_T", 80) / 100.0
 GRAM_WEIGHT2 = _param("QP_GRAM_W2", 500)
+# Octagram collocation length (2026-12-16 sweep):
+# probe joined/suffix fragments of length 6/7 too
+# (table lengths 3/4/6/7; 5 was dropped at distill).
+# Long probes are bonus-only: an unattested long
+# fragment is sparse evidence, not a non-collocation.
+GRAM_LONG = _param("QP_GRAM_LONG", 1)
 # Long initials buffers (>=5 letters, no exact initials
 # word, not segmentable) never got the jianpin beam
 # intercept, so whole-string compositions scored ~0 to
@@ -320,7 +326,8 @@ class Gram:
 
     def fragment_score(self, fragment):
         length = len(fragment)
-        if self.data is None or length not in (3, 4):
+        lengths = (3, 4, 6, 7) if GRAM_LONG else (3, 4)
+        if self.data is None or length not in lengths:
             return None
         if fragment in self.cache:
             return self.cache[fragment]
@@ -348,7 +355,8 @@ class Gram:
                 value = (slot & 0xFFF) / 100.0
                 break
             index = (index + 1) % self.slots
-        baseline = 12.5 if length == 3 else 16.0
+        baseline = {3: 12.5, 4: 16.0, 6: 17.5,
+                    7: 20.0}[length]
         score = min(max((value or baseline) - baseline, 0), 2)
         if len(self.cache) >= 8192:
             self.cache.clear()
@@ -372,17 +380,27 @@ class Gram:
 
         best = None
         joined = last + word
-        if len(joined) in (3, 4):
+        lengths = (3, 4, 6, 7) if GRAM_LONG else (3, 4)
+        if len(joined) in lengths:
             gram = self.fragment_score(joined)
             if gram is not None:
-                best = shaped(gram)
-        if len(last) >= 2:
-            suffix = last[-1] + word
-            if len(suffix) in (3, 4):
-                gram = self.fragment_score(suffix)
-                if gram is not None and gram > 0:
-                    bonus = shaped(gram) // 2
-                    best = bonus if best is None else max(best, bonus)
+                if gram > 0 or len(joined) in (3, 4):
+                    best = shaped(gram)
+        # Boundary suffixes landing on a table length:
+        # last-char suffix (existing, half weight) plus,
+        # with GRAM_LONG, longer suffixes reaching 6/7.
+        for k in range(1, len(last) + 1):
+            suffix = last[-k:] + word
+            if len(suffix) not in lengths:
+                continue
+            if k == 1 and len(last) < 2:
+                continue
+            if suffix == joined:
+                continue
+            gram = self.fragment_score(suffix)
+            if gram is not None and gram > 0:
+                bonus = shaped(gram) // 2
+                best = bonus if best is None else max(best, bonus)
         return best or 0
 
 

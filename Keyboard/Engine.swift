@@ -440,8 +440,13 @@ final class Engine {
     /// installed: fragmentScore is nil and behaviour is
     /// unchanged. One mmap probe per unique pair
     /// (pairMemo), no heap growth.
-    private static let gramCollocationWeight = 600
-    private static let gramNonCollocationPenalty = 200
+    // 2026-12-16 octagram-length retune (tools/
+    // FITTING.md): 6/7-char collocation probes plus
+    // weight 600 -> 400, penalty 200 -> 400 (plateau
+    // centre of the W x P grid; eval_rank top1
+    // 182 -> 186/238, inject recovery 91 -> 95/129).
+    private static let gramCollocationWeight = 400
+    private static let gramNonCollocationPenalty = 400
     /// Segment-correction penalty, same as whole-word fuzzy.
     /// Eval sweep (tools/eval_rank.py --inject, 129 inject
     /// samples syl3-6 plus 4 targeted exact>=5): 1500 recovers
@@ -4564,7 +4569,7 @@ final class Engine {
                                        cap: Self.collocationCap,
                                        penalty: Self
                                            .gramNonCollocationPenalty,
-                                       suffixHalf: false)
+                                       suffixHalf: true)
                                        .bonus(last: current.last,
                                               word: row.0) {
                                     bonus = gramBonus

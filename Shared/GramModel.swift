@@ -408,8 +408,9 @@ final class GramModel {
     }
 
     /// Synchronous single-fragment evidence in [0, 2]
-    /// for the beam pair bonus: is this exact 3/4-char
-    /// joined pair attested as a collocation fragment?
+    /// for the beam pair bonus: is this exact joined
+    /// pair (table lengths 3/4/6/7) attested as a
+    /// collocation fragment?
     /// (乌鸡卷 1.17, 无机卷 unattested 0.) Nil when the
     /// table is not installed / not loaded yet, so the
     /// caller can tell "unattested" (penalty applies)
@@ -419,7 +420,9 @@ final class GramModel {
     /// unique word pair per keystroke.
     func fragmentScore(_ fragment: String) -> Double? {
         let length = fragment.count
-        guard length == 3 || length == 4 else { return nil }
+        guard length == 3 || length == 4
+            || length == 6 || length == 7
+        else { return nil }
         snapshotLock.lock()
         if let hit = fragmentCache[fragment] {
             snapshotLock.unlock()
@@ -679,16 +682,29 @@ struct GramPairShaper {
         }
         var best: Int?
         let joined = last + word
-        if joined.count == 3 || joined.count == 4,
+        // Octagram collocation length (2026-12-16):
+        // probe every table length the joined pair or a
+        // boundary suffix lands on (3/4/6/7; the table
+        // has no length 5). Long fragments are
+        // bonus-only -- an unattested 6/7-char fragment
+        // is sparse evidence, not a non-collocation --
+        // so the penalty still comes only from an
+        // unattested 3/4-char joined pair with no
+        // attested probe anywhere. Suffix probes pay
+        // half weight, max not stacked.
+        if [3, 4, 6, 7].contains(joined.count),
            let gram = GramModel.shared
-               .fragmentScore(joined) {
+               .fragmentScore(joined),
+           gram > 0 || joined.count <= 4 {
             best = shaped(gram)
         }
         if suffixHalf, last.count >= 2 {
-            let suffix = String(last.suffix(1)) + word
-            if suffix.count == 3 || suffix.count == 4,
-               let gram = GramModel.shared
-                   .fragmentScore(suffix), gram > 0 {
+            for k in 1..<last.count {
+                let suffix = String(last.suffix(k)) + word
+                guard [3, 4, 6, 7].contains(suffix.count),
+                      let gram = GramModel.shared
+                          .fragmentScore(suffix), gram > 0
+                else { continue }
                 let bonus = shaped(gram) / 2
                 best = max(best ?? bonus, bonus)
             }

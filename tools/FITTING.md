@@ -671,3 +671,66 @@ identical fit+test; eval_quanpin guards identical
 175/238 top1, 219/238 top5 = baseline (change is
 QuanpinEngine-only, Engine untouched, so shuangpin
 name behaviour cannot move).
+
+## 2026-12-16 octagram collocation length (both modes)
+
+User lifted the shuangpin freeze and asked for a
+researched tuning rule set. Sources consulted:
+- RIME octagram / wanxiang (RIME-LMDG): grammar is
+  penalty-shaped collocation evidence,
+  collocation_max_length 6-8, min_length 2,
+  collocation_penalty -10..-16,
+  non_collocation_penalty -6..-20,
+  weak_collocation_penalty -24..-100,
+  rear_penalty -12..-20, max_homophones 5-8.
+- libime (fcitx): score = dictionary log10 prob +
+  KenLM n-gram + history bigram (bigram weight 0.8,
+  three decay pools, unknown penalty) + fuzzy
+  penalty -log10(0.5) per fuzzy match + distance
+  penalty for partial matches.
+- libpinyin: candidate frequency interpolates
+  lambda*bigram + (1-lambda)*unigram.
+- rime-ice / rime-frost: by_weight dictionaries,
+  corpus recount of frequencies, dead-entry removal
+  (freq-1 unsegmentable, non-words). Dictionary
+  itself ships from the server, not this repo, so
+  no recount was landed here.
+- Tiered candidate order (learned > complete exact
+  > complete correction > incomplete exact >
+  incomplete correction): already the shape of the
+  prefix cap / lane priors; constant sweeps around
+  OFF_FUZZY/OFF_PREFIX/OFF_INITIALS/OFF_MIXED/
+  EXACT_MULTI found no gain (guards broke first).
+
+Gap found: the distilled gram table carries fragment
+lengths 3/4/6/7 and rerank gramScore probes all of
+them, but the beam pair bonus (both modes, shared
+GramPairShaper) probed only joined 3/4 -- collocation
+evidence at octagram length never entered decoding.
+Adopted, one shared mechanism: probe joined and
+boundary-suffix fragments landing on 3/4/6/7 (suffix
+half weight, max not stacked); long fragments are
+bonus-only (unattested 6/7 is sparse evidence, the
+non-collocation penalty still comes only from an
+unattested 3/4 joined pair with no attested probe).
+Shuangpin constants retuned on the W x P grid
+(300-500 x 200-600): weight 600 -> 400, penalty
+200 -> 400 is the plateau centre. Quanpin constants
+unchanged (penalty 600 screened +1 sentence but
+cost tail-complete fit top3/top5 105/116 ->
+102/110, rejected).
+
+Numbers (unified dictionary + gram table):
+- Shuangpin eval_rank top1 182 -> 186/238, top5
+  220 -> 220/238; named nihk/ne/dmha/jibuvu/
+  diyipirf unchanged. Inject (shipped gates)
+  recovery 91 -> 95/129, clean top5 219 -> 219,
+  corr_in_top5 38 -> 45/238 (disclosed trade).
+- Quanpin eval_audit fit+test identical to baseline
+  in every class (diff is timing only);
+  eval_quanpin sentences 25/33 top1, 30/33 top3
+  unchanged, guards pass, gram probes +0.25%.
+Device verification still owed: long-sentence
+first-choice in both modes, compute p95 (extra
+fragment probes are fragment-cache hits after first
+touch), corr pollution feel in shuangpin.
