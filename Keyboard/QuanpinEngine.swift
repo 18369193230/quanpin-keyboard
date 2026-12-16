@@ -701,41 +701,6 @@ final class QuanpinEngine {
         cacheRegistry.clearAll()
     }
 
-    /// Shuangpin-mode residence release on appear:
-    /// inactive engine holds nothing (mode isolation,
-    /// 2026-12-15). Learning unloads after flushing
-    /// (failed flush keeps it); shared DictionaryDB
-    /// stays open. No-op when already released.
-    /// Returns whether anything was freed, so the
-    /// caller can relief the arena at this boundary
-    /// (same rule as heavy-panel close: freed pages
-    /// return before the incoming mode allocates
-    /// over them, or the platform ratchets).
-    @discardableResult
-    func releaseIfResident() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard !cacheRegistry.isEmpty
-            || learningLoaded else { return false }
-        cacheRegistry.clearAll()
-        if learningDirty {
-            if LearningStore.write(
-                learning, url: learningURL()) {
-                learningDirty = false
-                learning = [:]
-                learningLoaded = false
-            }
-        } else {
-            learning = [:]
-            learningLoaded = false
-        }
-        dbStamp = nil
-        dbChecked = false
-        generationValue &+= 1
-        PerfLog.recordCounter("qpModeRelease")
-        return true
-    }
-
     func trimCaches() {
         lock.lock()
         defer { lock.unlock() }

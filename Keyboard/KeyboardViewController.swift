@@ -5299,14 +5299,6 @@ private var rerankWork: DispatchWorkItem?
             trimExpandPoolsToQuota(buttonCap: 32)
             cacheRegistry.clear(group: "expandFull")
         }
-        // Between sentences the beam dp/arena scratch is
-        // dead weight pinning arena pages; mid-sentence
-        // it is the incremental-reuse state, so only
-        // release with an empty buffer (commit sweep
-        // always qualifies, idle sweep usually does).
-        if buffer.isEmpty {
-            Engine.shared.releaseTransientScratch()
-        }
         ArenaRelief.boundary(counted: true)
     }
 
