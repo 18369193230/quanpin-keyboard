@@ -222,8 +222,9 @@ final class KeyboardViewController: UIInputViewController {
         (quanpin ?? isQuanpin)
             ? QuanpinEngine.shared.candidates(
                 for: buffer, previousWord: previousWord)
-            : Engine.shared.candidates(
-                for: buffer, previousWord: previousWord)
+            : shuangpinCandidates(
+                for: buffer, previousWord: previousWord,
+                fullSet: false)
     }
 
     private func engineFullCandidates(
@@ -233,16 +234,158 @@ final class KeyboardViewController: UIInputViewController {
         (quanpin ?? isQuanpin)
             ? QuanpinEngine.shared.fullCandidates(
                 for: buffer, previousWord: previousWord)
-            : Engine.shared.fullCandidates(
-                for: buffer, previousWord: previousWord)
+            : shuangpinCandidates(
+                for: buffer, previousWord: previousWord,
+                fullSet: true)
+    }
+
+    /// Merged engine, shuangpin side: decode the code
+    /// buffer to pinyin (PinyinDisplay.decodePair via
+    /// decode), rank with the one QuanpinEngine, map
+    /// consumed back to code offsets. English mixed
+    /// input runs on the raw code buffer, not the
+    /// decoded pinyin (hfnice -> 很nice: hf is the
+    /// Chinese prefix code, nice the English tail);
+    /// the quanpin engine's own English lane on the
+    /// decoded buffer would read hen+nice and is
+    /// stripped here (ASCII-bearing texts) before the
+    /// raw-buffer lanes re-add it with code consumed.
+    /// Learned personal phrases for the exact code
+    /// surface over the ranking (the engine cannot
+    /// invent them); a strong phrase (effective >= 2,
+    /// the old front-lane pin grade) leads, weak ones
+    /// sit after the top two, as the old lane placed
+    /// them.
+    private func shuangpinCandidates(
+        for buffer: String, previousWord: String,
+        fullSet: Bool
+    ) -> [Candidate] {
+        let (pinyin, boundaries) =
+            PinyinDisplay.decode(buffer)
+        let ranked = fullSet
+            ? QuanpinEngine.shared.fullCandidates(
+                for: pinyin, previousWord: previousWord)
+            : QuanpinEngine.shared.candidates(
+                for: pinyin, previousWord: previousWord)
+        var seen = Set<String>()
+        var result: [Candidate] = []
+        for candidate in ranked
+        where !candidate.text.contains(where: {
+            $0.isASCII && $0.isLetter
+        }) {
+            let consumed = PinyinDisplay.codeOffset(
+                forPinyinConsumed: candidate.consumed,
+                boundaries: boundaries,
+                bufferCount: buffer.count)
+            let key = candidate.text + "\u{1}\(consumed)"
+            if seen.insert(key).inserted {
+                result.append(Candidate(
+                    text: candidate.text,
+                    consumed: consumed,
+                    score: candidate.score,
+                    source: candidate.source))
+            }
+        }
+        // English mixed input, Engine's position rules
+        // on the raw buffer: common-English raw letters
+        // second (or last when nothing Chinese
+        // matched), then Chinese+English mixed second,
+        // pushing raw to third. Space still commits
+        // the Chinese first candidate.
+        let common = EnglishWordList.commonEnglish
+            .contains(buffer)
+        if (common || result.isEmpty),
+           !result.contains(where: {
+               $0.text == buffer
+                   && $0.consumed == buffer.count
+           }) {
+            result.insert(
+                Candidate(text: buffer,
+                          consumed: buffer.count,
+                          score: 0),
+                at: common ? min(1, result.count)
+                           : result.count)
+        }
+        let mixed = shuangpinMixedCandidates(buffer)
+            .filter { candidate in
+                !result.contains {
+                    $0.text == candidate.text
+                }
+            }
+        if !mixed.isEmpty {
+            result.insert(contentsOf: mixed,
+                          at: min(1, result.count))
+        }
+        // Learned phrases last so a strong personal
+        // phrase (including a learned mixed pick)
+        // leads the whole list, as the old front lane
+        // pinned it.
+        for phrase in Engine.shared
+            .learnedPhrases(for: buffer).prefix(3)
+            .reversed() {
+            result.removeAll { $0.text == phrase.text }
+            result.insert(
+                Candidate(text: phrase.text,
+                          consumed: buffer.count,
+                          score: result.first?.score ?? 0),
+                at: phrase.effective >= 2
+                    ? 0 : min(2, result.count))
+        }
+        return result
+    }
+
+    /// hfnice -> 很nice on the raw code buffer: even
+    /// split into a 1-3 syllable Chinese prefix code
+    /// and an exact English word-list tail (>= 3
+    /// letters, no completion). The prefix word is
+    /// the quanpin engine's best exact full-coverage
+    /// reading of the decoded prefix. At most 2, best
+    /// prefix score first; the word list is checked
+    /// before any engine query, as in Engine's old
+    /// mixedCandidates.
+    private func shuangpinMixedCandidates(
+        _ buffer: String
+    ) -> [Candidate] {
+        let chars = Array(buffer)
+        guard chars.count >= 5,
+              !EnglishWordList.commonEnglish
+                  .contains(buffer)
+        else { return [] }
+        var found: [Candidate] = []
+        var split = 2
+        while split <= 6, chars.count - split >= 3 {
+            if let english = EnglishWordList.shared
+                .lookup(String(chars[split...])) {
+                let (pinyin, _) = PinyinDisplay.decode(
+                    String(chars[..<split]))
+                let best = QuanpinEngine.shared
+                    .candidates(for: pinyin)
+                    .first {
+                        $0.consumed == pinyin.count
+                            && $0.source == .exact
+                            && !$0.text.contains(where: {
+                                $0.isASCII && $0.isLetter
+                            })
+                    }
+                if let best {
+                    found.append(Candidate(
+                        text: best.text + english,
+                        consumed: chars.count,
+                        score: best.score))
+                }
+            }
+            split += 2
+        }
+        found.sort { $0.score > $1.score }
+        return Array(found.prefix(2))
     }
 
     private var engineGeneration: Int {
-        // Mode offset: a mode switch must invalidate
-        // candidate lists computed by the other engine
-        // even when both generations happen to match.
-        isQuanpin ? 1_000_000 + QuanpinEngine.shared.generation
-                  : Engine.shared.dictionaryGeneration
+        // One engine both modes; the mode offset stays
+        // so a mode switch invalidates candidate lists
+        // computed under the other buffer reading.
+        (isQuanpin ? 1_000_000 : 0)
+            + QuanpinEngine.shared.generation
     }
     /// Buffer (and dictionary generation) the current candidate
     /// list was computed for. Search is asynchronous, so after a
@@ -1056,44 +1199,19 @@ private var rerankWork: DispatchWorkItem?
            !buffer.isEmpty {
             scheduleCandidateRefresh()
         }
-        // Mode isolation: in shuangpin mode the quanpin
-        // engine must hold nothing -- no caches, no
-        // second SQLite handle on the unified dictionary
-        // (this reload used to open it on every appear
-        // regardless of mode, and a quanpin session
-        // earlier in the process left qp caches resident
-        // through shuangpin use; hide only trimHalf).
-        // Switching back to quanpin reloads on that
-        // appear. Engine's shared substrate
-        // (association/bigram/frequency, the one
-        // DictionaryDB connection) stays resident in
-        // both modes, but its shuangpin-only lane
-        // caches release in quanpin mode, symmetric
-        // with quanpin releasing in shuangpin mode.
-        // Mode release is a reclaim boundary like
-        // heavy-panel close (relief before the
-        // incoming tree/mode allocates over the freed
-        // pages): it freed the inactive engine's
-        // caches + learning with no relief, so the
-        // pages stayed in the arena and the platform
-        // ratcheted across mode switches (2026-12-16
-        // mixed session mem 36.0 -> 47.2, qp caches
-        // already zero, allocated 84 -> 92).
-        let modeFreed: Bool
-        if isQuanpin {
-            if QuanpinEngine.shared
-                .reloadIfDictionaryChanged(),
-               !buffer.isEmpty {
-                scheduleCandidateRefresh()
-            }
-            modeFreed = Engine.shared
-                .releaseShuangpinOnlyCaches()
-        } else {
-            modeFreed = QuanpinEngine.shared
-                .releaseIfResident()
-        }
-        if modeFreed {
-            ArenaRelief.boundary()
+        // Merged engine: one QuanpinEngine ranks both
+        // modes (shuangpin decodes to pinyin first), so
+        // there is no inactive engine to release on a
+        // mode switch -- its caches and learning are
+        // the live ones in either mode. Both dictionary
+        // reload checks run every appear: Engine's
+        // substrate (association/bigram/frequency, the
+        // shared DictionaryDB connection) and the
+        // ranking engine's generation.
+        if QuanpinEngine.shared
+            .reloadIfDictionaryChanged(),
+           !buffer.isEmpty {
+            scheduleCandidateRefresh()
         }
         letterKeyButtons = letterKeyButtons.filter {
             $0.superview != nil
@@ -1907,13 +2025,10 @@ private var rerankWork: DispatchWorkItem?
         let quanpin = isQuanpin
         candidateQueue.async { [weak self] in
             let fullT0 = CFAbsoluteTimeGetCurrent()
-            let full = quanpin
-                ? QuanpinEngine.shared.fullCandidates(
-                    for: filterBuffer,
-                    previousWord: previousWord)
-                : Engine.shared.fullCandidates(
-                    for: filterBuffer,
-                    previousWord: previousWord)
+            let full = self.engineFullCandidates(
+                for: filterBuffer,
+                previousWord: previousWord,
+                quanpin: quanpin)
             PerfLog.recordStage(
                 quanpin ? "full-qp" : "full-sp", fullT0)
             DispatchQueue.main.async {
@@ -2774,8 +2889,7 @@ private var rerankWork: DispatchWorkItem?
             }
             return
         }
-        if isQuanpin ? !QuanpinEngine.shared.hasDictionary
-                     : !Engine.shared.hasDictionary {
+        if !QuanpinEngine.shared.hasDictionary {
             setStrip(count: 1) { button, _ in
                 styleStripButton(button, title: "未导入词库，点此去设置导入",
                                  green: true, semibold: false)
@@ -5259,10 +5373,9 @@ private var rerankWork: DispatchWorkItem?
             // result lands would label an old-dictionary result
             // as current if a swap happened in between, and the
             // flush guard would then skip recomputing.
-            let dictGeneration = quanpinSnapshot
-                ? 1_000_000
-                    + QuanpinEngine.shared.generation
-                : Engine.shared.dictionaryGeneration
+            let dictGeneration = (quanpinSnapshot
+                ? 1_000_000 : 0)
+                + QuanpinEngine.shared.generation
             let perfT0 = CFAbsoluteTimeGetCurrent()
             let result = self.engineCandidates(
                 for: snapshot, previousWord: previousWord,
@@ -5815,11 +5928,15 @@ private var rerankWork: DispatchWorkItem?
         // and must not bury a strongly learned word. One locked
         // batch lookup, not one Engine call per candidate on
         // the main thread.
-        let boosts = isQuanpin
-            ? QuanpinEngine.shared.learnedBoosts(
-                code: snapshot, words: head.map(\.text))
-            : Engine.shared.learnedBoosts(
-                code: snapshot, words: head.map(\.text))
+        // One ranking engine: boosts key on the buffer
+        // it ranked -- pinyin as typed in quanpin mode,
+        // decoded pinyin in shuangpin mode (learn
+        // double-writes under that key).
+        let boosts = QuanpinEngine.shared.learnedBoosts(
+            code: isQuanpin
+                ? snapshot
+                : PinyinDisplay.decode(snapshot).pinyin,
+            words: head.map(\.text))
         let pinned = head.filter {
             (boosts[$0.text] ?? 0) >= 1000
         }.map(\.text)
@@ -6678,6 +6795,16 @@ private var rerankWork: DispatchWorkItem?
             Engine.shared.learnSelection(
                 code: pickedCode, text: candidate.text,
                 previousWord: lastCommittedWord, mixed: mixed)
+            if !mixed {
+                // Double-write: the ranking engine
+                // learns under the decoded pinyin it
+                // ranked; Engine's store keeps code /
+                // context / bigram / phrase learning.
+                QuanpinEngine.shared.learn(
+                    code: PinyinDisplay.decode(
+                        pickedCode).pinyin,
+                    word: candidate.text)
+            }
         }
         // Learning just changed ranking inputs; the flush guard
         // must not treat the pre-learning list as current.
@@ -6722,6 +6849,10 @@ private var rerankWork: DispatchWorkItem?
                     Engine.shared.learnPhrase(
                         code: composingPickCode,
                         text: composingPickText)
+                    QuanpinEngine.shared.learn(
+                        code: PinyinDisplay.decode(
+                            composingPickCode).pinyin,
+                        word: composingPickText)
                 }
             }
             resetComposingPicks()
@@ -7465,11 +7596,10 @@ extension KeyboardViewController {
             return
         }
         dismissResetPopup()
-        if isQuanpin {
-            QuanpinEngine.shared.resetFrequency(word)
-        } else {
-            Engine.shared.resetFrequency(word)
-        }
+        // Double-clear: the word may carry learning
+        // in either store (double-written picks).
+        QuanpinEngine.shared.resetFrequency(word)
+        Engine.shared.resetFrequency(word)
         feedback(scale: 1.5)
         flash("已重置「\(word)」词频")
         // Force the expanded grid to rebuild even if its signature

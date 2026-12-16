@@ -3116,6 +3116,21 @@ final class Engine {
         return result
     }
 
+    /// Learned phrases for an exact code, best first
+    /// (merged-engine adapter: personal phrases and
+    /// learned mixed picks surface over the quanpin
+    /// ranking, which cannot invent them).
+    func learnedPhrases(
+        for code: String
+    ) -> [(text: String, effective: Double)] {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        boostNow = Date().timeIntervalSince1970
+        return rankedPhrases(for: code).map {
+            (text: $0.text, effective: $0.effective)
+        }
+    }
+
     /// Learned phrases for `code`, best first. Ranking is decayed
     /// count (same 7d / 30d age brackets as userBoost), then most
     /// recently picked, then text so the order is deterministic.
@@ -5703,6 +5718,50 @@ enum PinyinDisplay {
         "eg": "eng", "er": "er",
         "oo": "o", "ou": "ou", "ob": "ou"
     ]
+
+    /// Merged-engine decode: code buffer -> (pinyin,
+    /// boundaries) where boundaries maps pinyin offsets
+    /// to code offsets at each syllable edge (odd tail
+    /// = dangling initial). Dictionary pinyin stores v,
+    /// not ü (nv/lv/lve), and QuanpinEngine rejects
+    /// non-ASCII buffers, so decode converts ü -> v;
+    /// display paths keep ü. Mirror: eval_merge.decode.
+    static func decode(
+        _ buffer: String
+    ) -> (pinyin: String, boundaries: [(Int, Int)]) {
+        let chars = Array(buffer)
+        var pinyin = ""
+        var boundaries = [(0, 0)]
+        var index = 0
+        while index + 1 < chars.count {
+            pinyin += decodePair(chars[index],
+                                 chars[index + 1])
+                .replacingOccurrences(of: "ü", with: "v")
+            index += 2
+            boundaries.append((pinyin.count, index))
+        }
+        if index < chars.count {
+            pinyin += initialName(chars[index])
+            boundaries.append((pinyin.count, index + 1))
+        }
+        return (pinyin, boundaries)
+    }
+
+    /// Code offset a pinyin-consumed candidate maps
+    /// back to: round up to the syllable edge (a code
+    /// pair is atomic; leaving half a pair behind is
+    /// meaningless).
+    static func codeOffset(
+        forPinyinConsumed consumed: Int,
+        boundaries: [(Int, Int)],
+        bufferCount: Int
+    ) -> Int {
+        for (pinyinOffset, codeOffset) in boundaries
+        where consumed <= pinyinOffset {
+            return codeOffset
+        }
+        return bufferCount
+    }
 
     static func fullPinyin(for buffer: String) -> String {
         let chars = Array(buffer)
