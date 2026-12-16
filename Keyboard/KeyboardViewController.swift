@@ -204,8 +204,8 @@ final class KeyboardViewController: UIInputViewController {
     /// collocation, local-model rerank/association and
     /// cloud LLM association/sentence are wired into
     /// both modes (they score hanzi/context, not codes);
-    /// only cloud-dictionary candidates stay
-    /// shuangpin-only (endpoint is shuangpin-keyed).
+    /// cloud-dictionary candidates take a mode parameter
+    /// (the endpoint indexes code and pinyin/initials).
     /// Mode is a parameter, not re-read from Settings
     /// inside the async search: the buffer snapshot and
     /// the mode that interprets it must be captured
@@ -290,6 +290,10 @@ final class KeyboardViewController: UIInputViewController {
     }()
     private var cloudDictGeneration = 0
     private var cloudDictBuffer: String?
+    /// Mode the stored cloud candidates were fetched for;
+    /// the same buffer string means different words in the
+    /// other mode, so a mode switch must not re-merge them.
+    private var cloudDictQuanpin = false
     private var cloudDictCandidates: [Candidate] = []
     /// After a failed lookup, stay quiet briefly instead of
     /// retrying on every keystroke against a dead network.
@@ -5345,15 +5349,11 @@ private var rerankWork: DispatchWorkItem?
     // not cloud LLM association, which is the green star)
 
     private var cloudDictCandidatesEnabled: Bool {
-        // Cloud lexicon endpoint is shuangpin-keyed
-        // (verified 2026-12-15: q=nihk returns words,
-        // q=nihao/q=bushi return [], q=yhl returns
-        // shuangpin-code words). Quanpin stays off
-        // until the server indexes pinyin/initials;
-        // sending quanpin buffers would merge wrong
-        // words, so this is a server gap, not a gate
-        // to lift blindly.
-        Settings.cloudCandidates && !isQuanpin
+        // The endpoint indexes both keys: mode=shuangpin
+        // matches the natural code, mode=quanpin matches
+        // concatenated pinyin and the initials (jianpin)
+        // key. Only the typed buffer and the mode are sent.
+        Settings.cloudCandidates
     }
 
     /// Debounced cloud lookup for the current buffer. Local
@@ -5365,7 +5365,9 @@ private var rerankWork: DispatchWorkItem?
         cloudDictGeneration &+= 1
         let generation = cloudDictGeneration
         let snapshot = buffer
-        if cloudDictBuffer != snapshot {
+        let quanpin = isQuanpin
+        if cloudDictBuffer != snapshot
+            || cloudDictQuanpin != quanpin {
             cloudDictBuffer = nil
             cloudDictCandidates = []
         }
@@ -5374,7 +5376,10 @@ private var rerankWork: DispatchWorkItem?
         // in a keyboard extension needs Full Access.
         guard cloudDictCandidatesEnabled, hasFullAccess,
               Date() >= cloudDictRetryAfter,
-              snapshot.count >= 4, snapshot.count <= 40,
+              // Shuangpin: two syllables. Quanpin: three
+              // letters is already a three-char jianpin word.
+              snapshot.count >= (quanpin ? 3 : 4),
+              snapshot.count <= 40,
               snapshot.allSatisfy({ $0.isLowercase && $0.isASCII })
         else { return }
         if cloudDictBuffer == snapshot {
@@ -5397,7 +5402,10 @@ private var rerankWork: DispatchWorkItem?
                 string: "https://jtcdm.xyz/shuangpin/cloud")!
             components.queryItems = [
                 URLQueryItem(name: "q", value: snapshot),
-                URLQueryItem(name: "limit", value: "20")
+                URLQueryItem(name: "limit", value: "20"),
+                URLQueryItem(name: "mode",
+                             value: quanpin ? "quanpin"
+                                            : "shuangpin")
             ]
             guard let url = components.url else { return }
             var request = URLRequest(url: url)
@@ -5423,8 +5431,10 @@ private var rerankWork: DispatchWorkItem?
             }
             await MainActor.run {
                 guard generation == self.cloudDictGeneration,
-                      self.buffer == snapshot else { return }
+                      self.buffer == snapshot,
+                      self.isQuanpin == quanpin else { return }
                 self.cloudDictBuffer = snapshot
+                self.cloudDictQuanpin = quanpin
                 // Exact matches only: long-word prefix
                 // completions from the server (条码标签 for
                 // tc'ma) are dropped, same as the local lane.
@@ -5450,7 +5460,8 @@ private var rerankWork: DispatchWorkItem?
     /// duplicating a word the local list already shows.
     /// Idempotent: safe to call after every local refresh.
     private func mergeCloudDictCandidates(refresh: Bool = true) {
-        guard !isQuanpin, cloudDictBuffer == buffer,
+        guard cloudDictQuanpin == isQuanpin,
+              cloudDictBuffer == buffer,
               candidatesBuffer == buffer,
               !cloudDictCandidates.isEmpty
         else { return }
