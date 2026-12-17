@@ -1622,14 +1622,14 @@ final class Engine {
         guard let data = try? Data(contentsOf: url,
                                        options: .mappedIfSafe),
               !data.isEmpty else { return false }
-        var previous: ArraySlice<UInt8>?
+        var previous: Data?
         var lines = 0
         for line in data.split(separator: 10,
                                omittingEmptySubsequences: true) {
             guard let tab = line.firstIndex(of: 9),
                   tab > line.startIndex,
                   tab + 1 < line.endIndex else { return false }
-            let anchor = line[..<tab]
+            let anchor = Data(line[..<tab])
             if let previous,
                previous.lexicographicallyPrecedes(anchor) == false,
                previous != anchor {
