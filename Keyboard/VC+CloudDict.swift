@@ -338,8 +338,8 @@ extension KeyboardViewController {
             // invariant holds for the merged list too
             // (stable: deliberate cloud placement among
             // full rows is preserved).
-            list = CoverageDiscipline.disciplined(
-                list, bufferCount: buffer.count) { $0 }
+            list = CandidatePipeline.finalize(
+                list, bufferCount: buffer.count)
         }
         return merged
     }

@@ -468,7 +468,7 @@ extension KeyboardViewController {
             where byText[c.text] == nil {
                 byText[c.text] = c
             }
-            order = CoverageDiscipline.disciplined(
+            order = CandidatePipeline.finalize(
                 order, bufferCount: snapshot.count) {
                 byText[$0]
             }
@@ -758,8 +758,8 @@ extension KeyboardViewController {
         // Leftovers appended after the reranked head
         // can be full-coverage rows behind partials;
         // the applied list passes the same partition.
-        candidates = CoverageDiscipline.disciplined(
-            reordered, bufferCount: buffer.count) { $0 }
+        candidates = CandidatePipeline.finalize(
+            reordered, bufferCount: buffer.count)
         return true
     }
 
@@ -821,6 +821,8 @@ extension KeyboardViewController {
             Candidate(text: cached, consumed: snapshot.count,
                       score: candidates.first?.score ?? 0),
             at: min(1, candidates.count))
+        candidates = CandidatePipeline.finalize(
+            candidates, bufferCount: snapshot.count)
         return true
     }
 
@@ -852,6 +854,8 @@ extension KeyboardViewController {
                 Candidate(text: cached, consumed: snapshot.count,
                           score: candidates.first?.score ?? 0),
                 at: min(1, candidates.count))
+            candidates = CandidatePipeline.finalize(
+                candidates, bufferCount: snapshot.count)
             refreshTopBar()
             return
         }
@@ -887,6 +891,8 @@ extension KeyboardViewController {
                     Candidate(text: sentence, consumed: snapshot.count,
                               score: self.candidates.first?.score ?? 0),
                     at: min(1, self.candidates.count))
+                self.candidates = CandidatePipeline.finalize(
+                    self.candidates, bufferCount: snapshot.count)
                 self.refreshTopBar()
             }
         }

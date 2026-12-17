@@ -28,8 +28,8 @@ extension KeyboardViewController {
             : shuangpinCandidates(
                 for: buffer, previousWord: previousWord,
                 fullSet: false)
-        return CoverageDiscipline.disciplined(
-            ranked, bufferCount: buffer.count) { $0 }
+        return CandidatePipeline.finalize(
+            ranked, bufferCount: buffer.count)
     }
 
     func engineFullCandidates(
@@ -42,8 +42,8 @@ extension KeyboardViewController {
             : shuangpinCandidates(
                 for: buffer, previousWord: previousWord,
                 fullSet: true)
-        return CoverageDiscipline.disciplined(
-            ranked, bufferCount: buffer.count) { $0 }
+        return CandidatePipeline.finalize(
+            ranked, bufferCount: buffer.count)
     }
 
     /// Merged engine, shuangpin side: decode the code
