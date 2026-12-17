@@ -2926,7 +2926,7 @@ final class Engine {
     /// assocCache memo) is exactly associations(after:).
     func associations(after word: String, context: String) -> [String] {
         var poetry = PoetryLines.nextLines(afterContext: context)
-        if poetry.isEmpty, word.count >= 4 {
+        if poetry.isEmpty, word.count >= 2 {
             poetry = PoetryLines.nextLines(afterContext: word)
         }
         let dictionary = associations(after: word)

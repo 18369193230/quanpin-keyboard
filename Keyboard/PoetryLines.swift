@@ -5,8 +5,10 @@ import Foundation
 /// chinese-poetry/chinese-poetry, MIT License: 唐诗三百首 + 千家诗 +
 /// 宋词 top600 by popularity + 诗经 + 纳兰性德） holds one
 /// "anchor<TAB>next" pair per line sorted by anchor. Anchors are
-/// every >=4-char suffix of a poem segment, so the whole line or
-/// its tail both match. The file is memory-mapped on first use and
+/// every >=3-char suffix of a poem segment, so the whole line or
+/// its tail both match, plus strictly admitted 2-char prefix
+/// completions （春眠 -> 不觉晓，). Next lines carry punctuation:
+/// ， mid-poem, 。 on the final segment. The file is memory-mapped on first use and
 /// binary-searched in place: nothing loaded at keyboard start, no
 /// heap index (same pattern as EnglishWordList).
 enum PoetryLines {
@@ -21,7 +23,7 @@ enum PoetryLines {
               let mapped = try? Data(contentsOf: url, options: .alwaysMapped)
         else { return Loaded(data: nil, lineStarts: []) }
         var starts: [Int32] = []
-        starts.reserveCapacity(40_000)
+        starts.reserveCapacity(60_000)
         mapped.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
             var lineStart = 0
             for index in 0..<raw.count where raw[index] == 10 {
@@ -57,9 +59,9 @@ enum PoetryLines {
                 break
             }
         }
-        guard run.count >= 4 else { return [] }
+        guard run.count >= 2 else { return [] }
         let tail = Array(run.reversed())
-        for length in stride(from: tail.count, through: 4, by: -1) {
+        for length in stride(from: tail.count, through: 2, by: -1) {
             let anchor = String(tail.suffix(length))
             let hits = lookup(anchor)
             if !hits.isEmpty { return hits }
@@ -68,7 +70,9 @@ enum PoetryLines {
     }
 
     /// All next lines stored for one exact anchor, in file
-    /// (source-priority) order, at most 4 by construction.
+    /// (whole-segment first, then source priority) order, at
+    /// most 4 by construction (2 for 3-char anchors, 1 for
+    /// 2-char prefix completions).
     private static func lookup(_ anchor: String) -> [String] {
         guard let data = loaded.data, !loaded.lineStarts.isEmpty
         else { return [] }
@@ -108,7 +112,9 @@ enum PoetryLines {
             }
             var result: [String] = []
             var index = low
-            while index < starts.count, result.count < 4 {
+            while index < starts.count,
+                  result.count < (anchor.count == 2 ? 1
+                                  : anchor.count == 3 ? 2 : 4) {
                 let start = Int(starts[index])
                 let end = lineEnd(start)
                 guard compare(start, end) == 0 else { break }

@@ -114,7 +114,12 @@ extension KeyboardViewController {
         _ title: String, deferLearning: Bool = false
     ) -> (inserted: String, commitLearning: (() -> Void)?) {
         let previous = lastCommittedWord
-        lastCommittedWord = title
+        // Poetry lines arrive with trailing ，/。; the committed
+        // word for learning and dictionary association is the
+        // bare line (context matching ignores the punctuation).
+        let committed = (title.hasSuffix("，") || title.hasSuffix("。"))
+            ? String(title.dropLast()) : title
+        lastCommittedWord = committed
         let inserted = autoSpaced(title)
         textDocumentProxy.insertText(inserted)
         contextHint = lastAutoSpaceContext.map {
@@ -124,7 +129,7 @@ extension KeyboardViewController {
         showLocalAssociations()
         scheduleAssociations()
         guard deferLearning else {
-            Engine.shared.learnBigram(previous: previous, next: title)
+            Engine.shared.learnBigram(previous: previous, next: committed)
             return (inserted, nil)
         }
         let commitLearning: () -> Void = { [weak self] in
@@ -135,12 +140,12 @@ extension KeyboardViewController {
             // (the rollover pick already learned its own bigram
             // from this word). A host that hides its context
             // cannot prove deletion, so it still learns.
-            guard let self, self.lastCommittedWord == title
+            guard let self, self.lastCommittedWord == committed
             else { return }
             if let before = self.textDocumentProxy
                 .documentContextBeforeInput,
                !before.hasSuffix(inserted) { return }
-            Engine.shared.learnBigram(previous: previous, next: title)
+            Engine.shared.learnBigram(previous: previous, next: committed)
         }
         return (inserted, commitLearning)
     }
@@ -161,11 +166,12 @@ extension KeyboardViewController {
         let learned = Engine.shared.learnedAssociations(
             after: lastCommittedWord)
         // Poetry next lines share the protected head with learned
-        // bigrams so cloud words merge behind them; dictionary
-        // association caps at 4 chars, so a longer head entry is
-        // a poetry line.
+        // bigrams so cloud words merge behind them; poetry lines
+        // carry trailing ，/。 (dictionary association never does)
+        // and may exceed the dictionary 4-char cap.
         assocLearnedCount = assocSuggestions.prefix(
-            while: { learned.contains($0) || $0.count > 4 }).count
+            while: { learned.contains($0) || $0.count > 4
+                || $0.hasSuffix("，") || $0.hasSuffix("。") }).count
         PerfLog.assocLine = "assoc: dict n=\(assocSuggestions.count)"
             + " learned=\(assocLearnedCount) after=\(lastCommittedWord) "
             + assocSuggestions.joined(separator: "/")
