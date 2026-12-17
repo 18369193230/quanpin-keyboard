@@ -263,7 +263,17 @@ final class QuanpinEngine {
     /// the clean reading stays top. Mirror:
     /// CORR_SEG_MARGIN_MAX.
     private static let corrSegMarginMax = 550
-    private static let corrSegBoostIntercept = 3100
+    /// Boost intercept lowered 3100 -> 2900
+    /// (2026-12-17 device baishiwanzi: expand grid
+    /// flooded with corrected 还是丸子/该是丸子 over
+    /// the clean 百十万字 reading -- user: 纠错有点
+    /// 重）. At 3100 a boosted corrected row
+    /// (norm ~819) lands ~3919, over a coherent
+    /// clean composition (~3775); at 2900 it lands
+    /// ~3719, under it, while the gj'dr'pc'ld case
+    /// (clean norm 146, corr 695) still reaches the
+    /// head: 2900+695=3595 > 3400+146=3546.
+    private static let corrSegBoostIntercept = 2900
     private static let corrSegCleanMax = 400
     /// One-edit exact-word correction penalty.
     private static let typoExactPenalty = 1200
@@ -325,6 +335,23 @@ final class QuanpinEngine {
     private static let exactCompPercent = 60
     private static let exactCompMinChar = 6800
     private static let exactCompGapMin = 3000
+    /// Second, weaker tier (2026-12-17 device
+    /// zhengjuchu: wanted 整句出， got 证据出/证据处/
+    /// 政局出 -- 整句 row 3634 vs chars 整5959/句5405,
+    /// min-char 5405 and gap 2048 both under the
+    /// strong tier, so the productive reading got no
+    /// bonus while lexicalised homophones won; same
+    /// class as baishiwanzi 百十万字 behind homophone
+    /// stitchings). Same evidence at lower
+    /// confidence: chars >= 5400 and gap >= 2000 earn
+    /// 50% of the gap (sweep 30/40/50/60/80: 整句出
+    /// rank 12/10/6/5/1, sentences gram-on top1
+    /// 11 -> 17/33 at 50, comp4-typo clean4 test
+    /// top1 22 -> 24, fit 17 -> 15; 80 regressed
+    /// clean4 test to 19. tools/FITTING.md).
+    private static let exactComp2Percent = 50
+    private static let exactComp2MinChar = 5400
+    private static let exactComp2GapMin = 2000
     /// Beam word-edge soft cap divisor: the hard cap
     /// flattened every edge above 5200 to one score
     /// (kjkj/guandog whole rows tied, order by text).
@@ -636,6 +663,7 @@ final class QuanpinEngine {
         let forBeam: Bool
         let fuzzyKey: String
         let knownSeg: [String]?
+        let comp2: Bool
     }
     private struct CorrWordKey: Hashable {
         let variant: String
@@ -1420,20 +1448,28 @@ final class QuanpinEngine {
     /// ultra-common and the word row far below the
     /// char average, else no bonus.
     private func exactCompBonus(word: String,
-                                dailyScore: Int) -> Int {
+                                dailyScore: Int,
+                                comp2: Bool = true) -> Int {
         guard word.count >= 2 else { return 0 }
         var total = 0
+        var minChar = Int.max
         for ch in word {
-            guard let score = charScore(ch),
-                  score >= Self.exactCompMinChar
+            guard let score = charScore(ch)
             else { return 0 }
             total += score
+            minChar = min(minChar, score)
         }
         let avg = total / word.count
-        guard avg - dailyScore >= Self.exactCompGapMin
-        else { return 0 }
-        return Self.exactCompPercent
-            * (avg - dailyScore) / 100
+        let gap = avg - dailyScore
+        if minChar >= Self.exactCompMinChar,
+           gap >= Self.exactCompGapMin {
+            return Self.exactCompPercent * gap / 100
+        }
+        if comp2, minChar >= Self.exactComp2MinChar,
+           gap >= Self.exactComp2GapMin {
+            return Self.exactComp2Percent * gap / 100
+        }
+        return 0
     }
 
     /// Boolean segmentation DP with no syllable cap
@@ -2303,7 +2339,8 @@ final class QuanpinEngine {
     /// penalised).
     private func spanWords(_ span: String, forBeam: Bool,
                            allowInitials: Bool,
-                           knownSeg: [String]? = nil)
+                           knownSeg: [String]? = nil,
+                           comp2: Bool = true)
         -> [SpanWord] {
         // Both depths cache in the same edge cache (mode
         // in the key: limits and result caps differ).
@@ -2318,7 +2355,7 @@ final class QuanpinEngine {
         let cacheKey = EdgeKey(
             span: span, allowInitials: allowInitials,
             forBeam: forBeam, fuzzyKey: currentFuzzyKey,
-            knownSeg: knownSeg)
+            knownSeg: knownSeg, comp2: comp2)
         if let cached = edgeCache[cacheKey] {
             edgeCache.touch(cacheKey)
             return cached
@@ -2393,7 +2430,8 @@ final class QuanpinEngine {
                 ? Self.exactMultiBonus : 0
             if forBeam, segCount >= 2, subs == 0 {
                 bonus += exactCompBonus(
-                    word: row.word, dailyScore: row.freq)
+                    word: row.word, dailyScore: row.freq,
+                    comp2: comp2)
             }
             offer(row.word,
                   row.freq + bonus
@@ -3293,7 +3331,15 @@ final class QuanpinEngine {
                     span, forBeam: true,
                     allowInitials: allowInitials
                         || seg != nil,
-                    knownSeg: seg)
+                    knownSeg: seg,
+                    // Weak composition tier only on a
+                    // cleanly segmentable buffer: on an
+                    // illegal segment (typo-long) it
+                    // boosted as-typed stitchings over
+                    // the corrected intended reading
+                    // (top1 fit 31->29, test 30->25;
+                    // gated, both restored).
+                    comp2: !allowInitials)
                 if edges.isEmpty { continue }
                 let beamEdges = edges.prefix(12)
                 // Edge eff is state-independent: once

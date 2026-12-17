@@ -31,8 +31,7 @@ struct Candidate {
         /// Cloud dictionary candidate (云端词库候选):
         /// queried from the server lexicon and merged
         /// into the strip. Not cloud LLM association
-        /// (green star) and not local model association
-        /// (blue diamond); the yellow cloud marker in
+        /// (green star); the yellow cloud marker in
         /// the UI keys off this case, so provenance
         /// must survive every merge/reorder.
         case cloudDict
@@ -2563,7 +2562,7 @@ final class Engine {
     }
 
     /// Frequency-lane score for the association gate:
-    /// model phrases must be real words AND common
+    /// association words must be real words AND common
     /// enough to tap (词霸 3596 passed the bare
     /// dictionary gate in the 2026-12-15 phrase log).
     func dictionaryWordScore(_ word: String) -> Int {
@@ -2883,13 +2882,17 @@ final class Engine {
         schedulePersist()
     }
 
-    /// Instant next-word suggestions after `word` is committed:
-    /// learned user bigrams first, then dictionary collocations
-    /// (entries starting with the word, remainder suggested),
-    /// then common function words as filler.
+    /// Instant next-word suggestions after `word` is
+    /// committed: learned user bigrams first, then
+    /// dictionary collocations (entries starting with
+    /// the word, remainder suggested). This is the
+    /// whole local association now: the on-device
+    /// model only reranks candidates and no longer
+    /// generates association phrases (user decision
+    /// 2026-12-17, decoded phrases were unrelated).
     /// Learned bigram row only, strongest first. The
-    /// association bar puts these ahead of model phrases;
-    /// dictionary collocations and fillers come after.
+    /// association bar puts these ahead of cloud words
+    /// and dictionary collocations.
     func learnedAssociations(after word: String) -> [String] {
         accessLock.lock()
         defer { accessLock.unlock() }
@@ -2912,6 +2915,27 @@ final class Engine {
         return result
     }
 
+    /// Associations with the committed context: a poetry segment
+    /// at the context tail （白日依山尽） puts its next line
+    /// （黄河入海流， up to 14 chars, exempt from the dictionary
+    /// association 4-char cap) at the head of the bar, ahead of
+    /// learned bigrams and dictionary collocations. The word
+    /// itself is tried as context too, covering a whole line
+    /// committed as one candidate when the host context lags.
+    /// No poetry hit, no change: the dictionary path (and its
+    /// assocCache memo) is exactly associations(after:).
+    func associations(after word: String, context: String) -> [String] {
+        var poetry = PoetryLines.nextLines(afterContext: context)
+        if poetry.isEmpty, word.count >= 4 {
+            poetry = PoetryLines.nextLines(afterContext: word)
+        }
+        let dictionary = associations(after: word)
+        guard !poetry.isEmpty else { return dictionary }
+        return Array((poetry + dictionary.filter {
+            !poetry.contains($0)
+        }).prefix(14))
+    }
+
     /// Memo for associations(after:): the result depends only on the
     /// dictionary and bigrams[word], so it is dropped when the
     /// dictionary changes, when learnBigram touches that word's row,
@@ -2922,7 +2946,8 @@ final class Engine {
         var result: [String] = []
         func add(_ text: String) {
             let t = text.trimmingCharacters(in: .whitespaces)
-            if !t.isEmpty, t != word, !result.contains(t) { result.append(t) }
+            if !t.isEmpty, t.count <= 4, t != word,
+               !result.contains(t) { result.append(t) }
         }
         if let row = bigrams[word] {
             for (next, count) in row
@@ -2930,7 +2955,19 @@ final class Engine {
                 .sorted(by: { $0.value > $1.value })
                 .prefix(8) { add(next) }
         }
-        if !word.isEmpty {
+        // Anchors: the committed word, then its tail
+        // (last two chars, last char). A multi-char
+        // commit like 看啥/截图看 has almost no entries
+        // starting with the whole word, but 啥意思/看看
+        // collocate off the tail -- that tail evidence
+        // is what dictionary association can honestly
+        // offer. Suffix anchors only fill a short bar;
+        // a full bar from the whole word stands.
+        var anchors = [word]
+        if word.count > 2 { anchors.append(String(word.suffix(2))) }
+        if word.count > 1 { anchors.append(String(word.suffix(1))) }
+        for anchor in anchors where !anchor.isEmpty {
+            if anchor != word, result.count >= 8 { break }
             // Fetch wider than the old 60 and re-rank by the
             // frequency lane: stored-score order lets addon rows
             // (8100-9200) fill the page and bury daily
@@ -2941,9 +2978,9 @@ final class Engine {
                         columns: "code, word, score",
                         condition: "word >= ? AND word < ?"
                             + " AND word != ?"),
-                    binds: [.text(word),
-                            .text(word + "\u{10FFFF}"),
-                            .text(word), .int(300)]) { stmt in
+                    binds: [.text(anchor),
+                            .text(anchor + "\u{10FFFF}"),
+                            .text(anchor), .int(300)]) { stmt in
                     guard let codeText =
                             sqlite3_column_text(stmt, 0),
                           let wordText =
@@ -2954,22 +2991,23 @@ final class Engine {
                         String(cString: codeText), entry,
                         Int(sqlite3_column_int(stmt, 2))))
                 }
-            // Unified admission gate, same floor as
-            // model phrases: dictionary collocations
-            // had no gate at all, so a rare/onomatopoeic
-            // last word filled the bar with its own
-            // compound remainders. Whole entry and
+            // Unified admission gate: whole entry and
             // remainder must both be common enough to
-            // tap; filler below only backfills an
-            // empty bar.
+            // tap, remainder at most 4 chars. No generic
+            // filler backfill any more: an empty bar is
+            // better than 的/了/是 unrelated to context
+            // (user decision 2026-12-17, fewer but
+            // related over a full bar of generic words).
             for (entry, score) in rows
                 .sorted(by: { $0.1 > $1.1 }) {
                 if result.count >= 14 { break }
                 guard score
                         >= EngineConstants.associationFloor,
-                      entry.hasPrefix(word) else { continue }
+                      entry.hasPrefix(anchor) else { continue }
                 let rest = String(
-                    entry.dropFirst(word.count))
+                    entry.dropFirst(anchor.count))
+                guard (1...4).contains(rest.count)
+                else { continue }
                 if rest.count == 1 {
                     if score >= EngineConstants
                         .associationSingleRestFloor {
@@ -2980,12 +3018,6 @@ final class Engine {
                                 .associationRestFloor {
                     add(rest)
                 }
-            }
-        }
-        if result.isEmpty {
-            for filler in ["的", "了", "是", "在", "和", "就", "也", "都", "不", "有"] {
-                if result.count >= 10 { break }
-                add(filler)
             }
         }
         return Array(result.prefix(14))

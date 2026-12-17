@@ -191,15 +191,14 @@ final class VimeMLReranker {
         }
     }
 
-    /// Appear-time tier prewarm: score+prefix (and the
-    /// association step function) used to load serially
+    /// Appear-time tier prewarm: score+prefix used to load serially
     /// on first rerank/association, the latest possible
     /// trigger, stacking ~5s of load on the first
     /// typed sentence. Prewarm moves that load to
     /// appear, behind the same gates as the lazy path
     /// (localRerank + Full Access from the caller,
     /// avail > 28MB inside ensureANETier / checked
-    /// here for step and legacy): on a tight 13 Pro
+    /// here for legacy): on a tight 13 Pro
     /// Max nothing prewarms and first use lazy-loads
     /// exactly as before -- no function is cut, and
     /// loads stay serial (no parallel-load jetsam
@@ -274,17 +273,7 @@ final class VimeMLReranker {
             }
             switch self.ensureANETier(small: true) {
             case .ready:
-                // Step joins the prewarm so the first
-                // association does not pay its load
-                // either; ensureStep records loadMs.
-                if ModelInstaller.hasStepModel {
-                    let availNow = Double(
-                        os_proc_available_memory())
-                        / 1_048_576
-                    if availNow > 28 {
-                        _ = self.ensureStep(small: true)
-                    }
-                }
+                break
             case .memoryTight, .loadFailed, .backoff:
                 break
             }
@@ -328,25 +317,6 @@ final class VimeMLReranker {
     /// was pure repeated CPU (heat). Queue only.
     private var cachedPrefill: (tokens: [Int32], key: MLMultiArray,
                                 value: MLMultiArray)?
-    /// Phrase-decode scratch pooled across calls (queue
-    /// only): up to 17 KV boxes (221KB each) plus the
-    /// step input arrays (key/value 1.77MB each). Every
-    /// association used to allocate ~7MB of boxes and
-    /// step arrays and free them at decode end,
-    /// interleaved with the resident model and learning
-    /// tables -- the long-session arena fragmentation
-    /// source (2026-12-15 log mem 57.0/peak 61.7/
-    /// frag 75.1, allocated 108.1 vs inUse 33.0, caches
-    /// themselves under 1MB). Pooled, the same pages are
-    /// reused every decode instead of alloc/free churn;
-    /// dropped on hide (trimPrefill) and release, so
-    /// nothing stays resident off-screen.
-    private var phraseBoxPool: [PhraseCache] = []
-    private var phraseStepScratch: (
-        input: MLMultiArray, position: MLMultiArray,
-        key: MLMultiArray, value: MLMultiArray,
-        allowed: MLMultiArray,
-        prefixLength: MLMultiArray)?
     /// All-zero KV for the no-prefill case is allocated
     /// per use and NOT cached: at the large tier the
     /// cached copy was 1.3MB resident for a path taken
@@ -447,792 +417,6 @@ final class VimeMLReranker {
     }
 
 
-    /// Phrase prediction (association): beam-decode the
-    /// next 2-6 hanzi chars after `context` with the step
-    /// functions (v4 package). Completion on main queue
-    /// with top-5 phrases, or nil when unavailable (old
-    /// package, thermal, any failure) --
-    /// caller keeps local association. Never blocks the
-    /// caller; runs on the same serial queue as rerank so
-    /// the two never infer concurrently.
-    func predictPhrases(
-        context: String,
-        completion: @escaping ([String]?) -> Void
-    ) {
-        queue.async { [weak self] in
-            guard let self else { return }
-            var phrases: [String]?
-            let t0 = CFAbsoluteTimeGetCurrent()
-            autoreleasepool {
-                phrases = self.phrasesLocked(context: context)
-            }
-            // Beam transients (step inputs/outputs, per-row
-            // KV boxes) are dead here; hand arena pages
-            // back instead of sitting on the peak.
-            ArenaRelief.boundary()
-            PerfLog.recordAllocStep("phrase")
-            let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
-            PerfLog.phraseLine = String(
-                format: "phrase: n=%d %.0fms mem=%.1fMB %@",
-                phrases?.count ?? -1, ms,
-                PerfLog.footprintMB(),
-                (phrases ?? []).joined(separator: "/"))
-                + (self.lastPhraseGainMeta.isEmpty ? ""
-                   : " [" + self.lastPhraseGainMeta + "]")
-            DispatchQueue.main.async { completion(phrases) }
-        }
-    }
-
-    /// Load the step function for the resident tier
-    /// (loading the tier itself first if needed). Step is
-    /// a third specialized model beside score+prefix;
-    /// tier switches drop it with the rest of aneModels
-    /// and the next association reloads it.
-    private func ensureStep(small: Bool) -> Bool {
-        let name = "step_b16_p32_s8"
-        if aneModels[name] != nil { return true }
-        guard ModelInstaller.hasStepModel,
-              Date() >= aneLoadFailedUntil,
-              #available(iOS 18, *) else { return false }
-        // No available-memory gate: association must run.
-        // The jetsam kill was transient beam allocation
-        // (per-candidate KV copies, ~113MB at step 2),
-        // fixed in phrasesLocked by sharing one KV box
-        // per row; skipping when tight only hid that.
-        switch ensureANETier(small: small,
-                             forceLoad: true) {
-        case .ready: break
-        default: return false
-        }
-        if aneModels[name] != nil { return true }
-        aneLoading = true
-        publishDebugState()
-        do {
-            let memBefore = PerfLog.footprintMB()
-            let loadT0 = CFAbsoluteTimeGetCurrent()
-            aneModels[name] = try loadModel(
-                cacheDirectory.appendingPathComponent(
-                    "model-ane.mlmodelc"),
-                function: name)
-            // Step load was invisible in loadMs; record
-            // it like the tier functions so the
-            // association first-touch cost is measured,
-            // not guessed.
-            recordLoadMs(
-                tier: "step",
-                ms: (CFAbsoluteTimeGetCurrent() - loadT0)
-                    * 1000,
-                memBefore: memBefore)
-            aneLoading = false
-            publishDebugState()
-            ArenaRelief.boundary()
-            return true
-        } catch {
-            PerfLog.recordRerankError(error)
-            aneLoading = false
-            publishDebugState()
-            aneLoadFailedUntil = Date()
-                .addingTimeInterval(300)
-            return false
-        }
-    }
-
-    /// One step-KV per beam row, shared by reference.
-    /// Every expansion of a row carries the identical
-    /// updated KV (the new slot depends on the fed
-    /// token, not on the chosen next token), so copying
-    /// [Float] caches per candidate was pure waste:
-    /// 221KB x up to 512 candidates = ~113MB transient
-    /// at beam step 2, retained again by `finished` --
-    /// the inference-time jetsam kill. Candidates now
-    /// share the row's box; at most 16 boxes live.
-    private final class PhraseCache {
-        var key: [Float]
-        var value: [Float]
-        init(count: Int) {
-            key = [Float](repeating: 0, count: count)
-            value = [Float](repeating: 0, count: count)
-        }
-        init(copying other: PhraseCache) {
-            key = other.key
-            value = other.value
-        }
-        /// Overwrite contents reusing this box's existing
-        /// array storage (memcpy), for recycled boxes.
-        /// Zero both arrays in place (storage reused):
-        /// a pooled box reused as a decode's first hyp
-        /// must present the same all-zero cache a fresh
-        /// box would, slots past the current position
-        /// included.
-        func zero() {
-            key.withUnsafeMutableBytes {
-                memset($0.baseAddress!, 0, $0.count)
-            }
-            value.withUnsafeMutableBytes {
-                memset($0.baseAddress!, 0, $0.count)
-            }
-        }
-        /// Plain assignment would share the source buffer
-        /// (COW) and copy on first mutation anyway --
-        /// a fresh 221KB allocation per array.
-        func copyContents(from other: PhraseCache) {
-            key.withUnsafeMutableBufferPointer { dst in
-                other.key.withUnsafeBufferPointer { src in
-                    dst.baseAddress?.update(
-                        from: src.baseAddress!,
-                        count: min(dst.count, src.count))
-                }
-            }
-            value.withUnsafeMutableBufferPointer { dst in
-                other.value.withUnsafeBufferPointer { src in
-                    dst.baseAddress?.update(
-                        from: src.baseAddress!,
-                        count: min(dst.count, src.count))
-                }
-            }
-        }
-    }
-
-    private struct PhraseHyp {
-        var score: Double
-        var text: String
-        var fedToken: Int32
-        var position: Int
-        var cache: PhraseCache
-    }
-
-    /// Beam decode, queue only. Mirrors the export
-    /// script's validation beam: prefill all but the last
-    /// context token through prefix_t*, step-feed the
-    /// last token, then expand pure-hanzi pieces to
-    /// 2-6 chars, beam 16, top-5 non-prefix phrases.
-    private func phrasesLocked(context: String) -> [String]? {
-        let thermal = ProcessInfo.processInfo.thermalState
-        guard thermal != .serious, thermal != .critical,
-              ModelInstaller.hasStepModel,
-              ensureLoaded(), let tokenizer, aneMode
-        else { return nil }
-        var tokens = [Self.bosID]
-            + tokenizer.encode(context).map(Int32.init)
-        // Small tier only (see scoreLocked): a long
-        // context truncates to 32 prefill slots instead
-        // of upgrading to the large tier, whose sticky
-        // residency measured +26MB and never came back
-        // down (2026-12-15 device log: peak 81.8MB,
-        // iosurface 31.1MB in the settings scene).
-        // Association keeps running on the same context
-        // tail; nothing is cut.
-        guard ensureStep(small: true) else { return nil }
-        let slots = 32
-        if tokens.count - 1 > slots {
-            tokens = [Self.bosID]
-                + Array(tokens.suffix(slots))
-        }
-        let prefillTokens = Array(tokens.dropLast())
-        do {
-            var prefixKey: MLMultiArray
-            var prefixValue: MLMultiArray
-            if prefillTokens.isEmpty {
-                let zero = try zeroKVArray(slots: slots)
-                prefixKey = zero
-                prefixValue = zero
-            } else if let hit = cachedPrefill,
-                      hit.tokens == prefillTokens,
-                      hit.key.shape.count == 5,
-                      hit.value.shape.count == 5,
-                      hit.key.shape[3].intValue == slots,
-                      hit.value.shape[3].intValue == slots {
-                prefixKey = hit.key
-                prefixValue = hit.value
-            } else {
-                cachedPrefill = nil
-                let cache = try prefillANE(
-                    tokens: prefillTokens)
-                cachedPrefill = (prefillTokens, cache.key,
-                                 cache.value)
-                prefixKey = try Self.padKV(cache.key,
-                                           slots: slots)
-                prefixValue = try Self.padKV(cache.value,
-                                             slots: slots)
-            }
-            guard let stepModel = aneModels[
-                "step_b16_p32_s8"] else { return nil }
-            // Step scratch pooled across decodes (see
-            // phraseBoxPool note): allowed is a constant
-            // table (ids 8..<12288, logits column for
-            // token id t is t - 8) filled once; the rest
-            // are refilled per decode/step below.
-            let scratch: (
-                input: MLMultiArray,
-                position: MLMultiArray,
-                key: MLMultiArray, value: MLMultiArray,
-                allowed: MLMultiArray,
-                prefixLength: MLMultiArray)
-            if let pooled = phraseStepScratch {
-                scratch = pooled
-            } else {
-                let allowed = try MLMultiArray(
-                    shape: [12280], dataType: .int32)
-                let allowedPtr = allowed.dataPointer
-                    .assumingMemoryBound(to: Int32.self)
-                let allowedStride = allowed.strides.first?
-                    .intValue ?? 1
-                for i in 0..<12280 {
-                    allowedPtr[i * allowedStride] =
-                        Int32(i + 8)
-                }
-                scratch = (
-                    input: try MLMultiArray(
-                        shape: [16, 1], dataType: .int32),
-                    position: try MLMultiArray(
-                        shape: [16], dataType: .int32),
-                    key: try MLMultiArray(
-                        shape: [9, 16, 6, 8, 64].map {
-                            NSNumber(value: $0)
-                        }, dataType: .float32),
-                    value: try MLMultiArray(
-                        shape: [9, 16, 6, 8, 64].map {
-                            NSNumber(value: $0)
-                        }, dataType: .float32),
-                    allowed: allowed,
-                    prefixLength: try MLMultiArray(
-                        shape: [1], dataType: .int32))
-                phraseStepScratch = scratch
-            }
-            let allowed = scratch.allowed
-            let prefixLength = scratch.prefixLength
-            prefixLength.dataPointer
-                .assumingMemoryBound(to: Int32.self)[0] =
-                Int32(prefillTokens.count)
-            // Private cache per row, flat
-            // [layer][head][slot][64]; S=8 slots. One
-            // shared PhraseCache box per row (see its
-            // comment): 16 boxes x 221KB worst case,
-            // not one copy per candidate.
-            let cacheCount = 9 * 6 * 8 * 64
-            let firstBox: PhraseCache
-            if let pooled = phraseBoxPool.popLast(),
-               pooled.key.count == cacheCount {
-                pooled.zero()
-                firstBox = pooled
-            } else {
-                firstBox = PhraseCache(count: cacheCount)
-            }
-            var hyps = [PhraseHyp(
-                score: 0, text: "",
-                fedToken: tokens[tokens.count - 1],
-                position: 0,
-                cache: firstBox)]
-            // Finished phrases keep score+text only;
-            // retaining their KV caches accumulated
-            // ~113MB per beam step until decode end.
-            var finished: [(score: Double, text: String)] = []
-            // Step inputs allocated once, refilled per
-            // step: key/value caches are 1.77MB each,
-            // reallocating them 6x only churned arena.
-            // Synchronous prediction has returned before
-            // the next refill, so reuse is safe.
-            let inputIDs = scratch.input
-            let positionArr = scratch.position
-            let keyCacheArr = scratch.key
-            let valueCacheArr = scratch.value
-            // Stride-aware writes: MLMultiArray storage
-            // is not guaranteed contiguous (ANE-backed
-            // arrays may pad rows), and raw contiguous
-            // indexing past a padded row reads/writes
-            // out of bounds.
-            let idPtr = inputIDs.dataPointer
-                .assumingMemoryBound(to: Int32.self)
-            let posPtr = positionArr.dataPointer
-                .assumingMemoryBound(to: Int32.self)
-            let kcPtr = keyCacheArr.dataPointer
-                .assumingMemoryBound(to: Float.self)
-            let vcPtr = valueCacheArr.dataPointer
-                .assumingMemoryBound(to: Float.self)
-            let idStride = inputIDs.strides.first?
-                .intValue ?? 1
-            let posStride = positionArr.strides.first?
-                .intValue ?? 1
-            let kcStrides = keyCacheArr.strides.map(
-                \.intValue)
-            let vcStrides = valueCacheArr.strides.map(
-                \.intValue)
-            guard kcStrides.count == 5,
-                  vcStrides.count == 5 else {
-                throw CocoaError(.featureUnsupported)
-            }
-            // Recycled KV boxes from the previous beam
-            // step, pooled across decodes in
-            // phraseBoxPool (queue-confined, capped at
-            // 17 = 16 rows + first hyp): each step needs
-            // one updated box per row and the previous
-            // step's boxes die; without recycling that
-            // was ~7MB of alloc/free churn per
-            // association call, interleaved with the
-            // resident model -- the fragmentation source
-            // in the mem 57.0/frag 75.1 long-use log.
-            // Dropped on hide/release, never resident
-            // off-screen.
-            // 4 steps, not 6: phrases are capped at 4
-            // chars (see usable filter), so steps 5-6 only
-            // explored continuations that could never be
-            // shown -- a third of the 214ms device phrase
-            // time for nothing.
-            for _ in 0..<4 {
-                var candidates: [PhraseHyp] = []
-                var stepOK = true
-                // Prediction outputs (logits 0.79MB, new
-                // KV 0.44MB) are consumed and released
-                // inside the pool; only lightweight
-                // candidates sharing per-row KV boxes
-                // escape it.
-                try autoreleasepool {
-                    // Rows past hyps.count keep stale
-                    // values; their logits are never read.
-                    for (row, hyp) in hyps.enumerated() {
-                        idPtr[row * idStride] = hyp.fedToken
-                        posPtr[row * posStride] =
-                            Int32(hyp.position)
-                        // [layer][head][slot][64] ->
-                        // [layer][row][head][slot][64]
-                        for layer in 0..<9 {
-                            for head in 0..<6 {
-                                let src = (layer * 6 + head)
-                                    * 8 * 64
-                                let kcDst = layer * kcStrides[0]
-                                    + row * kcStrides[1]
-                                    + head * kcStrides[2]
-                                let vcDst = layer * vcStrides[0]
-                                    + row * vcStrides[1]
-                                    + head * vcStrides[2]
-                                for slot in 0..<8 {
-                                    for d in 0..<64 {
-                                        let i = slot * 64 + d
-                                        kcPtr[kcDst
-                                            + slot * kcStrides[3]
-                                            + d * kcStrides[4]] =
-                                            hyp.cache.key[src + i]
-                                        vcPtr[vcDst
-                                            + slot * vcStrides[3]
-                                            + d * vcStrides[4]] =
-                                            hyp.cache.value[src + i]
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    let provider = try MLDictionaryFeatureProvider(
-                        dictionary: [
-                            "input_ids": MLFeatureValue(
-                                multiArray: inputIDs),
-                            "position": MLFeatureValue(
-                                multiArray: positionArr),
-                            "key_cache": MLFeatureValue(
-                                multiArray: keyCacheArr),
-                            "value_cache": MLFeatureValue(
-                                multiArray: valueCacheArr),
-                            "prefix_length": MLFeatureValue(
-                                multiArray: prefixLength),
-                            "prefix_key": MLFeatureValue(
-                                multiArray: prefixKey),
-                            "prefix_value": MLFeatureValue(
-                                multiArray: prefixValue),
-                            "allowed": MLFeatureValue(
-                                multiArray: allowed),
-                        ])
-                    let output = try stepModel.prediction(
-                        from: provider)
-                    guard let logits = output.featureValue(
-                            for: "allowed_logits")?
-                            .multiArrayValue,
-                          let lse = output.featureValue(
-                            for: "logsumexp")?.multiArrayValue,
-                          let newKey = output.featureValue(
-                            for: "new_key")?.multiArrayValue,
-                          let newValue = output.featureValue(
-                            for: "new_value")?.multiArrayValue
-                    else {
-                        stepOK = false
-                        return
-                    }
-                    // Validate shape/dtype before any raw
-                    // pointer read. ANE outputs may carry
-                    // padded strides; assuming contiguous
-                    // [16,12280] logits (or [9,16,6,1,64]
-                    // new KV) walks off the allocation on
-                    // later rows. Fail closed to local
-                    // association on any mismatch instead.
-                    func shapeOK(_ a: MLMultiArray,
-                                 _ dims: [Int]) -> Bool {
-                        a.dataType == .float32
-                            && a.shape.map(\.intValue) == dims
-                            && a.strides.count == dims.count
-                    }
-                    guard shapeOK(logits, [16, 12280]),
-                          lse.dataType == .float32,
-                          lse.shape.first?.intValue == 16,
-                          !lse.strides.isEmpty,
-                          newKey.dataType == .float32,
-                          newValue.dataType == .float32,
-                          newKey.shape.count == 5,
-                          newValue.shape.count == 5,
-                          newKey.shape[0].intValue == 9,
-                          newKey.shape[1].intValue == 16,
-                          newKey.shape[2].intValue == 6,
-                          newKey.shape[4].intValue == 64,
-                          newValue.shape.map(\.intValue)
-                              == newKey.shape.map(\.intValue),
-                          newKey.strides.count == 5,
-                          newValue.strides.count == 5
-                    else {
-                        stepOK = false
-                        return
-                    }
-                    let logitsPtr = logits.dataPointer
-                        .assumingMemoryBound(to: Float.self)
-                    let lsePtr = lse.dataPointer
-                        .assumingMemoryBound(to: Float.self)
-                    let nkPtr = newKey.dataPointer
-                        .assumingMemoryBound(to: Float.self)
-                    let nvPtr = newValue.dataPointer
-                        .assumingMemoryBound(to: Float.self)
-                    let logitStrides = logits.strides
-                        .map(\.intValue)
-                    let lseStride = lse.strides[0].intValue
-                    let nkStrides = newKey.strides
-                        .map(\.intValue)
-                    let nvStrides = newValue.strides
-                        .map(\.intValue)
-                    candidates.reserveCapacity(hyps.count * 32)
-                    for (row, hyp) in hyps.enumerated() {
-                        // Top-32 hanzi expansions per row
-                        // by log-prob; full scan of the
-                        // hanzi list is ~10k compares.
-                        var top: [(score: Double, id: Int32,
-                                   text: String, chars: Int)] = []
-                        top.reserveCapacity(33)
-                        let base = row * logitStrides[0]
-                        let lseValue = Double(
-                            lsePtr[row * lseStride])
-                        for token in tokenizer.hanziTokens
-                        where hyp.text.count + token.chars <= 4
-                            && token.id >= 8
-                            && token.id < 12288 {
-                            var score = hyp.score
-                                + Double(logitsPtr[base
-                                    + (Int(token.id) - 8)
-                                        * logitStrides[1]])
-                                - lseValue
-                            // Repetition penalty: raw LM
-                            // scores love echoing the
-                            // previous char (热热 after
-                            // 热) and re-emitting a piece
-                            // already in the phrase. Mild
-                            // penalties keep legit redupli-
-                            // cation (看看/谢谢) reachable
-                            // when the model really wants
-                            // it, but stop it winning by
-                            // default.
-                            if let last = hyp.text.last,
-                               token.text.first == last {
-                                score -= 1.5
-                            } else if hyp.text.isEmpty,
-                                      let last = context.last,
-                                      token.text.first == last {
-                                score -= 1.0
-                            }
-                            if !hyp.text.isEmpty,
-                               hyp.text.contains(token.text) {
-                                score -= 2.0
-                            }
-                            if top.count < 32
-                                || score > top[top.count - 1].score {
-                                top.append((score, token.id,
-                                            token.text,
-                                            token.chars))
-                                top.sort { $0.score > $1.score }
-                                if top.count > 32 {
-                                    top.removeLast()
-                                }
-                            }
-                        }
-                        if top.isEmpty { continue }
-                        // One updated KV box for the whole
-                        // row, shared by all its expansions.
-                        // Recycled boxes copy in place
-                        // (memcpy into existing storage).
-                        let box: PhraseCache
-                        if let recycled = phraseBoxPool.popLast() {
-                            recycled.copyContents(
-                                from: hyp.cache)
-                            box = recycled
-                        } else {
-                            box = PhraseCache(
-                                copying: hyp.cache)
-                        }
-                        for layer in 0..<9 {
-                            for head in 0..<6 {
-                                // new KV slot 0 only
-                                // (export validation:
-                                // nk[:, row, :, 0]).
-                                let nkSrc = layer * nkStrides[0]
-                                    + row * nkStrides[1]
-                                    + head * nkStrides[2]
-                                let nvSrc = layer * nvStrides[0]
-                                    + row * nvStrides[1]
-                                    + head * nvStrides[2]
-                                let dst = ((layer * 6 + head)
-                                    * 8 + hyp.position) * 64
-                                for d in 0..<64 {
-                                    box.key[dst + d] =
-                                        nkPtr[nkSrc
-                                            + d * nkStrides[4]]
-                                    box.value[dst + d] =
-                                        nvPtr[nvSrc
-                                            + d * nvStrides[4]]
-                                }
-                            }
-                        }
-                        for entry in top {
-                            candidates.append(PhraseHyp(
-                                score: entry.score,
-                                text: hyp.text + entry.text,
-                                fedToken: entry.id,
-                                position: hyp.position + 1,
-                                cache: box))
-                        }
-                    }
-                }
-                guard stepOK else { return nil }
-                // Previous step's boxes are dead now:
-                // candidates carry this step's fresh boxes,
-                // finished keeps score+text only. Recycle
-                // them (deduped -- expansions of one row
-                // share a box) for the next step instead
-                // of freeing 16 x 442KB and reallocating.
-                var recycledIDs = Set<ObjectIdentifier>()
-                for hyp in hyps
-                where recycledIDs.insert(
-                    ObjectIdentifier(hyp.cache)).inserted {
-                    if phraseBoxPool.count < 17 {
-                        phraseBoxPool.append(hyp.cache)
-                    }
-                }
-                candidates.sort { $0.score > $1.score }
-                // Same text via different tokenizations
-                // (or different parents) must not burn
-                // several of the 16 beam slots; keep the
-                // best-scoring copy only. Diversity cap
-                // per first char likewise stops one
-                // stem's variants (之外/以外/之类)
-                // crowding out every other direction.
-                var seenText = Set<String>()
-                var firstCharCount: [Character: Int] = [:]
-                hyps = []
-                for candidate in candidates {
-                    guard seenText.insert(
-                        candidate.text).inserted
-                    else { continue }
-                    if candidate.text.count >= 2 {
-                        finished.append(
-                            (candidate.score, candidate.text))
-                    }
-                    if candidate.text.count < 4,
-                       hyps.count < 16,
-                       let first = candidate.text.first,
-                       (firstCharCount[first] ?? 0) < 6 {
-                        firstCharCount[first, default: 0] += 1
-                        hyps.append(candidate)
-                    }
-                }
-                if hyps.isEmpty { break }
-            }
-            // Final hyps' boxes back to the pool for the
-            // next decode (finished keeps score+text).
-            var pooledIDs = Set<ObjectIdentifier>()
-            for hyp in hyps
-            where pooledIDs.insert(
-                ObjectIdentifier(hyp.cache)).inserted {
-                if phraseBoxPool.count < 17 {
-                    phraseBoxPool.append(hyp.cache)
-                }
-            }
-            hyps = []
-            // Rank finished phrases by length-normalized
-            // score, not raw logp sum: every extra token
-            // adds a negative term, so raw sums make the
-            // shortest 2-char fragments (的呢/就行/之外)
-            // win by construction and real 3-4 char
-            // continuations never surface. GNMT-style
-            // alpha 0.85 keeps some preference for
-            // concise phrases without the fragment bias.
-            func rankScore(_ f: (score: Double,
-                                 text: String)) -> Double {
-                f.score / pow(Double(f.text.count), 0.85)
-            }
-            // Fragment filters: phrases that start with a
-            // sentence-final particle / connective or end
-            // mid-construction are continuation debris,
-            // not associations a user would tap. Content
-            // starts (是/不/很/就) stay allowed.
-            let badStart: Set<Character> = [
-                "的", "了", "呢", "吗", "吧", "啊", "呀",
-                "哦", "嗯", "么", "之", "而",
-            ]
-            let badEnd: Set<Character> = [
-                "的", "而", "之", "不", "没", "很", "太",
-                "更", "最", "被", "把", "让", "给", "向",
-                "从", "对", "和", "与", "或", "但", "却",
-            ]
-            let usable = finished.filter { f in
-                guard let first = f.text.first,
-                      let last = f.text.last
-                else { return false }
-                // Association taps are words, not clause
-                // fragments: 5-6 char continuations
-                // (彼此间的距离) won the length-normalized
-                // ranking on generic collocation strength
-                // and occupied the bar with text nobody
-                // taps. Cap at 4 chars; the beam still
-                // explores longer paths internally.
-                return f.text.count <= 4
-                    && !badStart.contains(first)
-                    && !badEnd.contains(last)
-            }
-            // No fallback to the unfiltered pool: when
-            // every finished phrase is fragment debris,
-            // an empty bar beats guaranteed garbage.
-            let pool = usable
-            var ranked = pool.sorted {
-                rankScore($0) > rankScore($1)
-            }
-            // De-generalize: length-normalized conditional
-            // logp alone crowns phrases that follow almost
-            // anything (有没有/是不是/你是不是/你有没有 in
-            // device phrase samples) -- high unconditional
-            // frequency, near-zero information about this
-            // context. Rescore the head against an empty
-            // context and blend in the conditional gain
-            // per char (PMI-style): a phrase the context
-            // specifically predicts gains, a generic one
-            // gains ~0 and sinks below context-bound
-            // continuations. Blend, not pure PMI, so rare
-            // debris with a fluky gain cannot win outright.
-            // One extra score batch on the association
-            // queue; association still always runs, and a
-            // nil rescore keeps the conditional order.
-            var seenHead = Set<String>()
-            let head = ranked.filter {
-                seenHead.insert($0.text).inserted
-            }.prefix(12)
-            var gain: [String: Double] = [:]
-            if head.count > 2,
-               let unconditional = scoreLocked(
-                   context: "",
-                   candidates: head.map(\.text)) {
-                for (index, hyp) in head.enumerated() {
-                    if let base = unconditional[index] {
-                        gain[hyp.text] = (hyp.score - base)
-                            / Double(hyp.text.count)
-                    }
-                }
-                if !gain.isEmpty {
-                    // Gain capped and down-weighted: PMI
-                    // gain is largest exactly when the
-                    // context is rare (onomatopoeia), where
-                    // it reverse-rewarded context-specific
-                    // debris to the head of the bar. Weight
-                    // 0.6 (was 0.3): at 0.3 the maximum
-                    // bonus was +0.45 rank points, too
-                    // small to sink generic phrases below
-                    // context-bound ones (2026-12-17
-                    // device sample: 当头/眉头/广告/行不行
-                    // all reached the bar).
-                    func cappedGain(_ text: String) -> Double {
-                        min(gain[text] ?? 0, 1.5)
-                    }
-                    ranked = ranked.sorted {
-                        rankScore($0)
-                            + 0.6 * cappedGain($0.text)
-                            > rankScore($1)
-                            + 0.6 * cappedGain($1.text)
-                    }
-                }
-            }
-            var phrases: [String] = []
-            // Admission-aware selection: the caller
-            // dictionary-gates phrases at the
-            // association floor,
-            // but selection capped at 8 BEFORE the gate,
-            // so a head of clause fragments （色的感觉/
-            // 性的东西/质的恶魔 -- none is a dictionary
-            // entry) filled every slot and real words
-            // deeper in the pool never reached the bar.
-            // Gate the pool here, same floor, then select;
-            // association still always runs and shows
-            // whenever the decode produced a real word.
-            ranked = ranked.filter {
-                Engine.shared.dictionaryWordScore($0.text)
-                    >= EngineConstants.modelAssociationFloor
-            }
-            // PMI gain gate: a phrase the context does
-            // not specifically predict (gain < 0.5
-            // nats/char over the empty-context prior)
-            // is generic filler, however fluent. User
-            // bar (2026-12-17): fewer phrases, but
-            // related ones; an empty slot beats an
-            // unrelated word. Phrases outside the
-            // rescored head have no gain evidence and
-            // drop too. Only when the rescore itself
-            // was unavailable (gain empty) does the
-            // old order stand -- association still
-            // runs either way.
-            if !gain.isEmpty {
-                ranked = ranked.filter {
-                    (gain[$0.text] ?? -Double.infinity) >= 0.5
-                }
-            }
-            lastPhraseGainMeta = ranked.prefix(8).map {
-                String(format: "%@ g=%.2f", $0.text,
-                       gain[$0.text] ?? 0)
-            }.joined(separator: "/")
-            // Relative-confidence gate plus an absolute
-            // floor: the old "always keep the best two"
-            // guaranteed the two least-bad garbage
-            // phrases a bar slot when the whole pool was
-            // debris. Association still always runs;
-            // below the floor it simply shows nothing.
-            let bestAvg = ranked.first.map {
-                $0.score / Double($0.text.count)
-            } ?? 0
-            guard bestAvg >= -7.0 else { return nil }
-            for hyp in ranked {
-                if phrases.count >= 2,
-                   hyp.score / Double(hyp.text.count)
-                       < bestAvg - 2.0 {
-                    continue
-                }
-                if phrases.contains(where: {
-                    hyp.text.hasPrefix($0)
-                        || $0.hasPrefix(hyp.text)
-                        || $0.first == hyp.text.first
-                            && $0.last == hyp.text.last
-                }) { continue }
-                phrases.append(hyp.text)
-                // Return 8, not 5: the caller dictionary-
-                // gates these and caps model slots at 3, so
-                // a top-5 of generic dictionary words used
-                // to fill the bar while specific words at
-                // rank 6-8 never reached the gate.
-                if phrases.count >= 8 { break }
-            }
-            return phrases.isEmpty ? nil : phrases
-        } catch {
-            PerfLog.recordRerankError(error)
-            return nil
-        }
-    }
-
     /// Drop the loaded model and tokenizer (settings off, memory
     /// warning). The compiled model stays on disk; next use
     /// reloads it.
@@ -1242,19 +426,12 @@ final class VimeMLReranker {
     func trimPrefill() {
         queue.async { [weak self] in
             self?.cachedPrefill = nil
-            // Phrase scratch pool dies with the hide:
-            // ~7MB of boxes/step arrays must not stay
-            // resident off-screen; next association
-            // re-pools on demand.
-            self?.phraseBoxPool = []
-            self?.phraseStepScratch = nil
         }
     }
 
     var debugState: String {
         // Resident model names encode the tier
-        // (score_b16_t8_p32 = small, plus step for
-        // assoc): the log must show which tier and how
+        // (score_b16_t8_p32 = small): the log must show which tier and how
         // many models are resident, or footprint
         // accounting guesses at the largest single
         // item. Snapshot published from `queue` (see
@@ -1277,8 +454,6 @@ final class VimeMLReranker {
             self?.aneMode = false
             self?.aneTierSmall = nil
             self?.cachedPrefill = nil
-            self?.phraseBoxPool = []
-            self?.phraseStepScratch = nil
             self?.tokenizer = nil
             self?.publishDebugState()
             ArenaRelief.boundary()
@@ -1362,9 +537,6 @@ final class VimeMLReranker {
     /// dropped-row counts of the last scoreLocked call. Written and
     /// read on 'queue' only; never feeds back into scoring.
     private var lastScoreMeta = ""
-    /// Diagnostics only: PMI gain per surviving phrase
-    /// of the last decode, for the PerfLog phrase line.
-    private var lastPhraseGainMeta = ""
 
     private func scoreLocked(context: String,
                              candidates: [String]) -> [Double?]? {
@@ -2030,13 +1202,13 @@ final class VimeMLReranker {
     /// One MLModel load, pool-drained: specialization
     /// autoreleases many ObjC objects, and the rerank
     /// queue's work-item pool only drains when the whole
-    /// prewarm item ends -- score+prefix+step loads in
+    /// prewarm item ends -- score+prefix loads in
     /// one item stacked their transients (1.0.18 cold
     /// log: mem 51.1 mid-load, ane-loading[], no typing;
     /// settled 1.0.17 cold copy was 31.2). Drain + relief
     /// per function so each transient returns before the
     /// next load starts. Every MLModel init goes through
-    /// here (tier, step, legacy).
+    /// here (tier, legacy).
     @available(iOS 18, *)
     private func loadModel(
         _ url: URL, function name: String
@@ -2063,7 +1235,7 @@ final class VimeMLReranker {
     /// is released and replaced with small here, so
     /// residency always comes back down.
     private func ensureANETier(
-        small: Bool, forceLoad: Bool = false
+        small: Bool
     ) -> ANETierResult {
         let small = true
         if aneTierSmall == true {
@@ -2080,9 +1252,7 @@ final class VimeMLReranker {
         // to start a load when headroom is this thin.
         // 28MB is a behaviour threshold, not a claim
         // about the extension's memory limit.
-        // forceLoad (phrase path): association must run,
-        // no memory-tight skip. Rerank keeps the gate.
-        guard forceLoad || availMB > 28 else {
+        guard availMB > 28 else {
             PerfLog.aneLine = String(
                 format: "ane: skipped, avail %.0fMB", availMB)
             return .memoryTight

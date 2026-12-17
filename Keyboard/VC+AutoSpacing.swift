@@ -152,13 +152,23 @@ extension KeyboardViewController {
               buffer.isEmpty,
               !lastCommittedWord.isEmpty else { return }
         llmMarkedWords = []
-        modelMarkedWords = []
-        modelAssocGeneration += 1
-        assocSuggestions = Array(Engine.shared.associations(after: lastCommittedWord).prefix(8))
+        // Committed context lets a poetry segment at the tail
+        // （白日依山尽） head the bar with its next line.
+        let context = contextHint
+            ?? textDocumentProxy.documentContextBeforeInput ?? ""
+        assocSuggestions = Array(Engine.shared.associations(
+            after: lastCommittedWord, context: context).prefix(8))
         let learned = Engine.shared.learnedAssociations(
             after: lastCommittedWord)
+        // Poetry next lines share the protected head with learned
+        // bigrams so cloud words merge behind them; dictionary
+        // association caps at 4 chars, so a longer head entry is
+        // a poetry line.
         assocLearnedCount = assocSuggestions.prefix(
-            while: { learned.contains($0) }).count
+            while: { learned.contains($0) || $0.count > 4 }).count
+        PerfLog.assocLine = "assoc: dict n=\(assocSuggestions.count)"
+            + " learned=\(assocLearnedCount) after=\(lastCommittedWord) "
+            + assocSuggestions.joined(separator: "/")
         refreshTopBar()
     }
 
@@ -167,18 +177,14 @@ extension KeyboardViewController {
     /// a snapshot there; streamed words from the undone press
     /// must not land in it afterwards).
     func invalidateLLMPrediction() {
-        modelAssocWork?.cancel()
-        modelAssocWork = nil
         llmGeneration += 1
         llmTask?.cancel()
         llmTask = nil
-        modelAssocGeneration += 1
     }
 
     func clearLLMSuggestions(refresh: Bool = true) {
         invalidateLLMPrediction()
         llmMarkedWords = []
-        modelMarkedWords = []
         if !assocSuggestions.isEmpty {
             assocSuggestions = []
             if refresh { refreshTopBar() }
@@ -186,18 +192,16 @@ extension KeyboardViewController {
     }
 
     /// Cloud/LLM words merge behind the learned-bigram
-    /// head, ahead of model phrases and dictionary
-    /// collocations, capped at 3 bar slots so streaming
-    /// cloud words cannot push blue-diamond model
-    /// phrases (also capped at 3) off the 8-slot bar.
+    /// head, ahead of dictionary collocations, capped
+    /// at 3 bar slots so streaming cloud words cannot
+    /// push dictionary association off the 8-slot bar.
     private func insertLLMWord(_ word: String) {
         // Models love echoing the last committed word back; the
         // prompt forbids it, this enforces it.
         guard word != lastCommittedWord else { return }
         // Unified association admission: cloud words
-        // pass the same dictionary floor as model
-        // phrases (or a learned-bigram hit), instead of
-        // being the one ungated lane.
+        // pass the same dictionary floor as dictionary
+        // collocations (or a learned-bigram hit).
         guard Engine.shared.dictionaryWordScore(word)
             >= EngineConstants.associationFloor
             || assocSuggestions.contains(word) else { return }
@@ -207,7 +211,6 @@ extension KeyboardViewController {
         }.count
         guard alreadyShown || cloudShown < 3 else { return }
         llmMarkedWords.insert(word)
-        modelMarkedWords.remove(word)
         assocSuggestions.removeAll { $0 == word }
         let head = min(min(assocLearnedCount, 2),
                        assocSuggestions.count)
@@ -217,8 +220,6 @@ extension KeyboardViewController {
         assocSuggestions.insert(word, at: head + existing)
         assocSuggestions = Array(assocSuggestions.prefix(8))
         llmMarkedWords.formIntersection(
-            Set(assocSuggestions))
-        modelMarkedWords.formIntersection(
             Set(assocSuggestions))
     }
 
@@ -233,7 +234,7 @@ extension KeyboardViewController {
         var context = String(before.suffix(limit))
         // Cut at the last sentence break once the
         // current sentence has a few chars: feeding the
-        // previous sentence makes the phrase model
+        // previous sentence makes cloud prediction
         // continue that topic instead of this one.
         // A very short tail (<6) still needs the prior
         // sentence for any signal at all.
@@ -245,7 +246,7 @@ extension KeyboardViewController {
         }
         context = context.trimmingCharacters(
             in: .whitespaces)
-        // A completed sentence gets no model/LLM
+        // A completed sentence gets no cloud
         // continuation: predicting past 。！？ or a final
         // particle (啊/呀/呢/吧/吗/哦) produced unrelated
         // long fragments (彼此间的距离 after "...东西啊").
@@ -259,138 +260,15 @@ extension KeyboardViewController {
         return context.isEmpty ? nil : context
     }
 
-    /// On-device model phrases (instant, offline,
-    /// blue-diamond marked) and cloud/LLM prediction
-    /// (green-star marked) run in parallel and merge
-    /// into one bar; neither is the other's fallback.
-    /// Model-only fallback hid cloud suggestions
-    /// entirely whenever the model returned anything.
+    /// Dictionary association is instant and local
+    /// (showLocalAssociations); cloud/LLM prediction
+    /// (green-star marked) merges behind it. The
+    /// on-device model no longer generates association
+    /// phrases (user decision 2026-12-17: decoded
+    /// phrases were unrelated; the model only reranks
+    /// candidates now).
     func scheduleAssociations() {
-        // Local model association reads only the last
-        // 28 chars: recent context carries the signal,
-        // and it keeps the phrase decode on the small
-        // ANE tier (32 prefix slots). The 64-char
-        // context forced the large tier, whose first
-        // load is the 5-9s loadMs spike in device logs
-        // and whose resident cost is ~9MB more -- for
-        // association phrases that is pure overhead.
-        // Cloud LLM prediction keeps the 64-char context
-        // inside scheduleLLMPrediction.
-        guard let context = associationContext(limit: 28)
-        else { return }
-        // Heat: local phrase decode is ~120ms of ANE/CPU
-        // per commit. When warm, space decodes out; the
-        // delayed re-run recomputes context, so a stale
-        // context never decodes. Cached phrases and the
-        // learned-bigram lane are unaffected.
-        let assocInterval = [0.0, 2.5, 5.0][heatTier]
-        let sinceAssoc = Date().timeIntervalSince(lastModelAssocAt)
-        if assocInterval > 0, sinceAssoc < assocInterval,
-           modelAssocCache[context] == nil {
-            modelAssocWork?.cancel()
-            let work = DispatchWorkItem { [weak self] in
-                self?.scheduleAssociations()
-            }
-            modelAssocWork = work
-            DispatchQueue.main.asyncAfter(
-                deadline: .now() + (assocInterval - sinceAssoc),
-                execute: work)
-            // Cloud prediction runs on the delayed re-run
-            // too: one merged wakeup instead of two.
-            return
-        }
-        modelAssocWork?.cancel()
         scheduleLLMPrediction()
-        guard localRerankEnabled, hasFullAccess,
-              ModelInstaller.hasStepModel else { return }
-        if let cached = modelAssocCache[context] {
-            if !cached.isEmpty {
-                insertModelPhrases(cached)
-                refreshTopBar()
-            }
-            return
-        }
-        modelAssocGeneration += 1
-        let generation = modelAssocGeneration
-        lastModelAssocAt = Date()
-        VimeMLReranker.shared.predictPhrases(
-            context: context
-        ) { [weak self] phrases in
-            guard let self,
-                  generation == self.modelAssocGeneration,
-                  self.buffer.isEmpty,
-                  self.panel == .letters else { return }
-            // Dictionary-word gate for model phrases: the
-            // 20M decode still emits clause fragments that
-            // pass the start/end filters (后身体 / 以后身体 /
-            // 人的身体 / 后的反应 / 后人的心, 2026-12-14
-            // device log) -- none is a dictionary entry.
-            // A phrase the user can tap as a word is in the
-            // dictionary (or learned, which arrives via the
-            // bigram lane, not here); fragments are not.
-            // All lengths now: two-char fragments kept
-            // surfacing as debris in device phrase samples
-            // while real two-char words are dictionary
-            // entries anyway. Learned associations arrive
-            // via the bigram lane, not this one, so nothing
-            // personal is lost. The feature still runs and
-            // shows whenever it produces a real word.
-            let phrases = (phrases ?? []).filter {
-                $0 != self.lastCommittedWord
-                    && Engine.shared.dictionaryWordScore($0)
-                        >= EngineConstants.associationFloor
-            }
-            self.modelAssocCache[context] = phrases
-            if !phrases.isEmpty {
-                self.insertModelPhrases(phrases)
-                self.refreshTopBar()
-            }
-        }
-    }
-
-    /// Model phrases merge behind the learned-bigram
-    /// head, ahead of dictionary collocations/fillers,
-    /// deduped, bar capped at 8. At most 3 model
-    /// phrases take bar slots: 20M-model output is a
-    /// supplement, and five of them pushed every
-    /// dictionary collocation off the bar even when
-    /// the phrases were debris. Phrases the local
-    /// lane already suggests keep their local slot
-    /// instead of consuming a model slot.
-    private func insertModelPhrases(_ phrases: [String]) {
-        var merged: [String] = []
-        // Cap the learned head's guaranteed slots at 2
-        // so cloud (3) and model (3) words always have
-        // room; extra learned words still fill the tail.
-        let head = Array(assocSuggestions.prefix(
-            min(assocLearnedCount, 2)))
-        for word in head where !merged.contains(word) {
-            merged.append(word)
-        }
-        // Cloud words already on the bar keep their
-        // slots ahead of model phrases, so a late model
-        // result cannot push green stars off the bar.
-        for word in assocSuggestions
-        where llmMarkedWords.contains(word)
-            && !merged.contains(word) {
-            merged.append(word)
-        }
-        var modelSlots = 0
-        for word in phrases
-        where !merged.contains(word)
-            && !assocSuggestions.contains(word)
-            && modelSlots < 3 {
-            modelMarkedWords.insert(word)
-            merged.append(word)
-            modelSlots += 1
-        }
-        for word in assocSuggestions
-        where !merged.contains(word) {
-            merged.append(word)
-        }
-        assocSuggestions = Array(merged.prefix(8))
-        modelMarkedWords.formIntersection(
-            Set(assocSuggestions))
     }
 
     func scheduleLLMPrediction() {

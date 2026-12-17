@@ -109,7 +109,6 @@ extension KeyboardViewController {
             // only comes after the association bar is cleared (the x).
             let assocBefore = assocSuggestions
             let llmMarkedBefore = llmMarkedWords
-            let modelMarkedBefore = modelMarkedWords
             let lastWordBefore = lastCommittedWord
             let result = selectAssoc(first, deferLearning: true)
             let inserted = result.inserted
@@ -123,7 +122,6 @@ extension KeyboardViewController {
                 }
                 self.assocSuggestions = assocBefore
                 self.llmMarkedWords = llmMarkedBefore
-                self.modelMarkedWords = modelMarkedBefore
                 self.lastCommittedWord = lastWordBefore
                 self.refreshTopBar()
             }
@@ -340,16 +338,6 @@ extension KeyboardViewController {
             trimExpandPoolsToQuota()
             cacheRegistry.clear(group: "expandFull")
         }
-        // Phrase scratch (~7MB KV boxes + step
-        // arrays) is NOT released here any more:
-        // 1.0.27 released it on fragmented commit
-        // sweeps and the next two phrase decodes
-        // each stepped +4.0 re-pooling into fresh
-        // segments interleaved with residents --
-        // release/re-pool ratchets allocated, a
-        // kept pool reuses its own pages. Scratch
-        // still dies on hide/pressure (trimPrefill),
-        // where no decode follows until re-appear.
         PerfLog.recordAllocStep("sweep")
         ArenaRelief.boundary(counted: true)
     }

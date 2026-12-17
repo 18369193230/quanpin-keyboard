@@ -1170,3 +1170,53 @@ function-combo sweep (39 cases: 是要去/是能去/是因为/
 就是因为/为了什么...) top1 27 -> 28, top3 34 -> 35.
 shiwei alone unchanged （是位 first; standalone 是为 is
 not the productive reading). No case rules.
+
+## 2026-12-17 baishiwanzi + zhengjuchu device cases (correction/homophone overreach)
+
+Device: bl'ui'wj'zi = bai shi wan zi, wanted 百十万字,
+expand grid 还是丸子/该是丸子/还是万字/宝石丸子/百事文字
+(user: 纠错有点重）; vg'ju'iu = zheng ju chu, wanted
+整句出， got 证据出/证据处/证据楚/政局出. Offline
+(merged.db + gram): baishiwanzi 百十万字 rank 0 (gram
+on) / 2 (off), corrected rows rank 96+ at base
+intercept -- the device flood is the corrSegBoost
+path (clean norm weak on device dict generation,
+margin inside [250,550], boost 3100 puts corrected
+norm ~819 at ~3919 over the clean composition
+~3775). zhengjuchu reproduces exactly: 整句出 rank
+21 behind 政局出/证据 stitchings -- 整句 row 3634 vs
+chars 整5959/句5405 (min-char 5405, gap 2048), under
+the shiweiqiangjie strong tier (6800/3000), so the
+productive reading got no composition bonus while
+lexicalised homophones 证据 (8402 addon) / 政局 (4915)
+won. Same mechanism class: low written-corpus row
+for a spoken productive composition.
+
+Fix, two parts, no case rules:
+1. Second composition-bonus tier on beam exact
+   edges: chars >= 5400 AND gap >= 2000 earn 50%
+   of the gap (strong tier unchanged). Sweep
+   30/40/50/60/80: 整句出 rank 12/10/6/5/1, 整句来
+   4/2/2/2/1, 是为抢劫 rank 0 throughout,
+   百十万字/百十万个 rank 0. Sentences (gram on,
+   merged.db) top1 11 -> 17/33, top3 12 -> 22/33
+   at 50 ungated. The weak tier is gated to
+   cleanly segmentable buffers (beam main edges
+   only): ungated it boosted as-typed stitchings
+   over corrected readings on illegal segments
+   (typo-long top1 fit 31 -> 29, test 30 -> 25;
+   gated, both restored to baseline, typo
+   identical 171/172). Gated sentences top1
+   11 -> 16/33, top3 12 -> 17/33. comp4-typo
+   clean4: fit top1 17 -> 16, test 22 -> 25,
+   total test 24 -> 26; typo4 recovery unchanged
+   (~1/80 top1 either way offline). Single-tier
+   widening to 5400/2000/80 was rejected: clean4
+   test top1 22 -> 19.
+2. corrSegBoostIntercept 3100 -> 2900: boosted
+   corrected norm ~819 lands ~3719, under a
+   coherent clean composition, while the
+   gj'dr'pc'ld recovery (clean 146, corr 695)
+   still heads: 3595 > 3546.
+Number/measure sweep （三六九/十几万/两百万/十万个/
+一句话/两句话） all rank 0 before and after.

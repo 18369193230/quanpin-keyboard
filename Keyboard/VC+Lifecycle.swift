@@ -332,7 +332,7 @@ extension KeyboardViewController {
         // Tier prewarm behind the lazy path's gates
         // (localRerank + Full Access here, avail inside):
         // first rerank/association no longer pays the
-        // serial score+prefix+step load. Tight memory
+        // serial score+prefix load. Tight memory
         // skips prewarm and lazy-loads as before.
         VimeMLReranker.shared.prewarmTier(
             hasFullAccess: hasFullAccess)
@@ -661,7 +661,6 @@ extension KeyboardViewController {
         composingHostContext = nil
         assocSuggestions = []
         llmMarkedWords = []
-        modelMarkedWords = []
         assocLearnedCount = 0
         lastCommittedWord = ""
         if viewTreeBuilt {
@@ -700,7 +699,6 @@ extension KeyboardViewController {
                 ?? "").isEmpty {
             assocSuggestions = []
             llmMarkedWords = []
-            modelMarkedWords = []
             assocLearnedCount = 0
             lastCommittedWord = ""
             invalidateLLMPrediction()

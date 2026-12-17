@@ -153,10 +153,10 @@ enum PerfLog {
         get { lock.lock(); defer { lock.unlock() }; return _aneLine }
         set { lock.lock(); _aneLine = newValue; lock.unlock() }
     }
-    private static var _phraseLine: String = ""
-    static var phraseLine: String {
-        get { lock.lock(); defer { lock.unlock() }; return _phraseLine }
-        set { lock.lock(); _phraseLine = newValue; lock.unlock() }
+    private static var _assocLine: String = ""
+    static var assocLine: String {
+        get { lock.lock(); defer { lock.unlock() }; return _assocLine }
+        set { lock.lock(); _assocLine = newValue; lock.unlock() }
     }
     private static var _gramLine: String = ""
     static var gramLine: String {
@@ -745,7 +745,7 @@ enum PerfLog {
                     ? "diagnose: n/a" : diagnoseLine,
                 cloudLine.isEmpty
                     ? "cloudDict: n/a" : cloudLine,
-                phraseLine.isEmpty ? "phrase: n/a" : phraseLine,
+                assocLine.isEmpty ? "assoc: n/a" : assocLine,
                 gramLine.isEmpty ? "gram: n/a" : gramLine,
                 String(format: "rerankErr: n=%d last=%@",
                        rerankErrorCount,

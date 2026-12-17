@@ -220,20 +220,9 @@ final class KeyboardViewController: UIInputViewController {
     var assocSuggestions: [String] = []
     var lastCommittedWord = ""
     var llmMarkedWords: Set<String> = []
-    /// On-device VimeML phrase suggestions, marked with a
-    /// blue diamond in the strip (cloud/LLM uses a green
-    /// sparkle) so generation quality is visible at a
-    /// glance while validating.
-    var modelMarkedWords: Set<String> = []
-    var modelAssocGeneration = 0
-    // Same HalfEvictingCache mechanism as the engine
-    // caches: the old dictionary cliff-cleared at 61
-    // entries (alloc/free churn + cold association).
-    var modelAssocCache = HalfEvictingCache<String, [String]>(
-        limit: 60, byteLimit: 65_536)
-    /// Learned-bigram head of the association bar; model
-    /// phrases insert behind these, ahead of dictionary
-    /// collocations and fillers.
+    /// Learned-bigram head of the association bar; cloud
+    /// words insert behind these, ahead of dictionary
+    /// collocations.
     var assocLearnedCount = 0
     var llmTask: Task<Void, Never>?
     var sentenceTask: Task<Void, Never>?
@@ -266,8 +255,6 @@ final class KeyboardViewController: UIInputViewController {
     var rerankGeneration = 0
 var rerankWork: DispatchWorkItem?
     var lastRerankAt = Date.distantPast
-    var lastModelAssocAt = Date.distantPast
-    var modelAssocWork: DispatchWorkItem?
     var lastLLMPredictionAt = Date.distantPast
     var lastClipboardPollAt = Date.distantPast
 
@@ -590,13 +577,11 @@ var rerankWork: DispatchWorkItem?
 
     /// Every per-controller cache, registered once;
     /// reclaim walks the registry (hand lists missed
-    /// modelAssoc/settingsLogo/cachedContext).
+    /// settingsLogo/cachedContext).
     /// Trim == clear here; expand pools stay manual
     /// (view-tree objects, open-grid guard).
     lazy var cacheRegistry: CacheRegistry = {
         let registry = CacheRegistry()
-        registry.register("modelAssoc", owner: self,
-            \.modelAssocCache, groups: ["trim"], trimIsClear: true)
         registry.register("llm", owner: self,
             \.llmCache, groups: ["trim"], trimIsClear: true)
         registry.register("llmSentence", owner: self,

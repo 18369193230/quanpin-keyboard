@@ -92,6 +92,16 @@ CHAR_BLEND_INIT = _param("QP_CHAR_BLEND_INIT", 30)
 EXACT_COMP = _param("QP_EXACT_COMP", 60)
 EXACT_COMP_MINCHAR = _param("QP_EXACT_COMP_MINCHAR", 6800)
 EXACT_COMP_GAPMIN = _param("QP_EXACT_COMP_GAPMIN", 3000)
+# Second, weaker tier (2026-12-17 device zhengjuchu:
+# wanted 整句出， got 证据出/政局出 -- 整句 row 3634 vs
+# chars 整5959/句5405, min-char 5405 and gap 2048 both
+# under the strong tier, so the productive reading got
+# no bonus while lexicalised homophones 证据/政局 won).
+# Same evidence at lower confidence: chars >= 5400 and
+# gap >= 2000 earn a smaller share. Fitted below.
+EXACT_COMP2 = _param("QP_EXACT_COMP2", 50)
+EXACT_COMP2_MINCHAR = _param("QP_EXACT_COMP2_MINCHAR", 5400)
+EXACT_COMP2_GAPMIN = _param("QP_EXACT_COMP2_GAPMIN", 2000)
 OFF_TAIL = _param("QP_OFF_TAIL", -800)
 OFF_TAIL_JIANPIN = _param("QP_OFF_TAIL_JIANPIN", -2600)
 OFF_SINGLE_INITIAL = _param("QP_OFF_SINGLE_INITIAL", -2200)
@@ -488,7 +498,11 @@ CORR_SEG_MARGIN = _param("QP_CORR_SEG_MARGIN", 250)
 # （干点漂亮 margin ~391). Above the ceiling the
 # base intercept applies and clean stays top.
 CORR_SEG_MARGIN_MAX = _param("QP_CORR_SEG_MARGIN_MAX", 550)
-CORR_SEG_BOOST_INT = _param("QP_CORR_SEG_BOOST_INT", 3100)
+# Lowered 3100 -> 2900 (2026-12-17 baishiwanzi:
+# boosted corrected rows flooded over the clean
+# 百十万字 reading; 2900 keeps the gj'dr'pc'ld
+# recovery above its clean top, see Swift comment).
+CORR_SEG_BOOST_INT = _param("QP_CORR_SEG_BOOST_INT", 2900)
 # Boost only when the clean composition is also
 # weak in absolute terms; a strong clean reading
 # (norm > 400) is a coherent phrase whose corrected
@@ -1256,7 +1270,7 @@ class QuanpinEngine:
         return out
 
     def span_words(self, span, for_beam=False, allow_initials=True,
-                   known_seg=None):
+                   known_seg=None, comp2=True):
         """Dictionary words matching exactly this typed span,
         as (word, adjusted_score, syllable_count). Lanes:
         exact syllables, jianpin initials, mixed tokens,
@@ -1267,7 +1281,7 @@ class QuanpinEngine:
         so only that parse runs -- no alternate splits,
         no initials/mixed guesses over full syllables
         (a dangling initial tail keeps its mixed lane)."""
-        cache_key = (span, allow_initials,
+        cache_key = (span, allow_initials, comp2,
                      tuple(sorted(self.fuzzy)),
                      tuple(known_seg) if known_seg else None)
         if for_beam and cache_key in self.edge_cache:
@@ -1335,6 +1349,11 @@ class QuanpinEngine:
                                 and minchar >= EXACT_COMP_MINCHAR \
                                 and avg - d >= EXACT_COMP_GAPMIN:
                             bonus += int(EXACT_COMP
+                                         * (avg - d) / 100)
+                        elif avg is not None and EXACT_COMP2 and comp2 \
+                                and minchar >= EXACT_COMP2_MINCHAR \
+                                and avg - d >= EXACT_COMP2_GAPMIN:
+                            bonus += int(EXACT_COMP2
                                          * (avg - d) / 100)
                     offer(word, daily(score, word) + bonus
                           + OFF_FUZZY * subs, len(seg),
@@ -1897,7 +1916,14 @@ class QuanpinEngine:
                     span, for_beam=True,
                     allow_initials=allow_initials
                     or seg is not None,
-                    known_seg=seg)
+                    known_seg=seg,
+                    # Weak tier only on a cleanly
+                    # segmentable buffer: on an illegal
+                    # segment (typo-long) it boosted
+                    # as-typed stitchings over the
+                    # corrected intended reading
+                    # (top1 fit 31->29, test 30->25).
+                    comp2=not allow_initials)
                 if not edges:
                     continue
                 bucket = states.setdefault(end, [])

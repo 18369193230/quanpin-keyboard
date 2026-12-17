@@ -828,26 +828,7 @@ extension KeyboardViewController {
         if buffer.isEmpty, calcCandidates.isEmpty, !assocSuggestions.isEmpty {
             setStrip(count: assocSuggestions.count) { button, index in
                 let title = assocSuggestions[index]
-                if modelMarkedWords.contains(title) {
-                    // Blue diamond: on-device model phrase,
-                    // distinct from the cloud/LLM sparkle.
-                    if button.currentTitle != title {
-                        button.setTitle(title, for: .normal)
-                    }
-                    if button.currentAttributedTitle?.string
-                        != title + "◆" {
-                        let text = NSMutableAttributedString(
-                            string: title,
-                            attributes: [.font: UIFont.systemFont(ofSize: 20),
-                                         .foregroundColor: candidateTextColor])
-                        text.append(NSAttributedString(
-                            string: "◆",
-                            attributes: [.font: UIFont.systemFont(ofSize: 9),
-                                         .foregroundColor: UIColor.systemBlue,
-                                         .baselineOffset: 8]))
-                        button.setAttributedTitle(text, for: .normal)
-                    }
-                } else if llmMarkedWords.contains(title) {
+                if llmMarkedWords.contains(title) {
                     // Small sparkle marker for large-model suggestions.
                     if button.currentTitle != title {
                         button.setTitle(title, for: .normal)
@@ -1159,8 +1140,7 @@ extension KeyboardViewController {
     /// Yellow cloud marker for cloud-dictionary
     /// candidates (云端词库候选), as a small superscript
     /// SF Symbol attachment after the word. Distinct
-    /// from cloud LLM association (green star) and
-    /// local model association (blue diamond). The
+    /// from cloud LLM association (green star). The
     /// attachment is ~13pt wide, so the button grows by
     /// that much and the word itself never shrinks or
     /// shifts; touch handling is the button's own and

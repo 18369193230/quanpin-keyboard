@@ -26,11 +26,12 @@ enum ModelInstaller {
     /// with an older model on disk must re-download instead
     /// of loading it with the new interface. Recorded in
     /// the shared suite so the keyboard can tell.
-    /// v4 adds step functions (phrase prediction /
-    /// association) to the ANE package. v3 ANE packages
-    /// still rerank; only association needs v4, so
-    /// isInstalled accepts >= 3 and the app button
-    /// offers the v4 update until it lands.
+    /// v4 adds step functions to the ANE package; the
+    /// step function is no longer loaded (local model
+    /// association off, 2026-12-17), the package is
+    /// kept as-is for score/prefix rerank. v3 ANE
+    /// packages still rerank, so isInstalled accepts
+    /// >= 3.
     static let modelVersion = 4
 
     static var installedVersion: Int {
@@ -78,13 +79,6 @@ enum ModelInstaller {
             || hasLegacyFiles
     }
 
-    /// Step functions present (v4+): phrase prediction
-    /// may run. Older ANE packages fail closed to local
-    /// association only.
-    static var hasStepModel: Bool {
-        hasANEFiles && installedVersion >= modelVersion
-    }
-
     /// ANE package installed and recorded; the app button
     /// shows "update" until this is true.
     static var isANEInstalled: Bool {
@@ -94,8 +88,7 @@ enum ModelInstaller {
     /// ANE package usable for reranking (v3+). Gating
     /// rerank on == modelVersion silently dropped v3
     /// installs to the legacy CPU package after the v4
-    /// bump (loadMs legacy on device); only association
-    /// needs v4 (hasStepModel).
+    /// bump (loadMs legacy on device).
     static var hasANEModel: Bool {
         hasANEFiles && installedVersion >= 3
     }
