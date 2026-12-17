@@ -222,6 +222,8 @@ BEAM_MID_KEEP = _param("QP_BEAM_MID_KEEP", 32)
 # let corrected variants displace clean paths and
 # tail-complete fit top1 fell 85 -> 78.
 CORR_KEEP_MID = _param("QP_CORR_KEEP_MID", 16)
+CORR_DEDUPE = _param("QP_CORR_DEDUPE", 1)
+CORR_PARENT_DOM = _param("QP_CORR_PARENT_DOM", 2)
 CORR_KEEP_FINAL = _param("QP_CORR_KEEP_FINAL", 32)
 BEAM_MID_GROUP = _param("QP_BEAM_MID_GROUP", 24)
 BEAM_MID_PREFIX = _param("QP_BEAM_MID_PREFIX", 5)
@@ -703,6 +705,9 @@ class QuanpinEngine:
         self.db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
         self.query_cache = {}
         self.edge_cache = {}
+        self.corr_row_cache = {}
+        self.corr_syl_cache = {}
+        self.corr_word_cache = {}
         self.gram = Gram(os.environ.get(
             "QP_GRAM_FILE", os.path.join(ROOT, ".eval",
                                          "wanxiang-gram-v1.bin")))
@@ -805,13 +810,27 @@ class QuanpinEngine:
         for pinyin, limit in want.items():
             cached = self.query_cache.get(
                 ("p", pinyin, limit))
+            if cached is None:
+                cached = self.corr_row_cache.get(
+                    (pinyin, limit))
             if cached is not None:
                 out[pinyin] = cached
             else:
                 missing.append((pinyin, limit))
-        for start in range(0, len(missing), 64):
-            chunk = missing[start:start + 64]
-            cap = max(limit for _p, limit in chunk)
+        # Chunk within one limit class: a mixed chunk
+        # capped the window at the largest limit (60)
+        # and materialised up to 5x rows for the
+        # 12-row word-variant keys, every keystroke.
+        missing.sort(key=lambda item: item[1])
+        chunks = []
+        for item in missing:
+            if chunks and chunks[-1][0][1] == item[1] \
+                    and len(chunks[-1]) < 64:
+                chunks[-1].append(item)
+            else:
+                chunks.append([item])
+        for chunk in chunks:
+            cap = chunk[0][1]
             marks = ",".join("?" * len(chunk))
             rows = self.db.execute(
                 "SELECT pinyin, word, score FROM ("
@@ -826,8 +845,17 @@ class QuanpinEngine:
             for row in rows:
                 grouped.setdefault(row[0], []).append(row)
             for pinyin, limit in chunk:
-                out[pinyin] = \
-                    grouped.get(pinyin, [])[:limit]
+                rows = grouped.get(pinyin, [])[:limit]
+                out[pinyin] = rows
+                # Dedicated bounded cache for corrected
+                # variant rows: the same variants recur
+                # every keystroke as the buffer grows,
+                # but writing them into query_cache
+                # flushed the typing working set. Own
+                # quota, dictionary-static rows.
+                if len(self.corr_row_cache) > 4096:
+                    self.corr_row_cache.clear()
+                self.corr_row_cache[(pinyin, limit)] = rows
         return out
 
     def by_initials(self, initials, limit, syllables=None,
@@ -1659,33 +1687,62 @@ class QuanpinEngine:
                             word_jobs.append(
                                 (end, variant,
                                  variant_seg, segs))
-                needs = [(syl, 60) for _e, syl in syl_jobs]
-                for _e, _v, _s, segs in word_jobs:
+                # Corrected edges are dictionary-static
+                # per variant: cache the built edges
+                # (own bounded quota) instead of
+                # re-prefetching and rebuilding them at
+                # every position of every keystroke.
+                def word_key(variant, variant_seg):
+                    return (variant,
+                            tuple(variant_seg)
+                            if variant_seg else None,
+                            tuple(sorted(self.fuzzy)))
+                needs = [(syl, 60) for _e, syl in syl_jobs
+                         if syl not in self.corr_syl_cache]
+                for _e, variant, variant_seg, segs in word_jobs:
+                    if word_key(variant, variant_seg) \
+                            in self.corr_word_cache:
+                        continue
                     needs += [(" ".join(seg), 12)
                               for seg in segs]
                 exact = self.prefetch_by_pinyin(needs)
                 corr_edges = []
                 for end, syl in syl_jobs:
-                    rows = exact.get(syl, [])
-                    chars = {}
-                    for _p, word, score in rows:
-                        if len(word) == 1:
-                            freq = self.freq(score, word)
-                            if freq > chars.get(word, -1):
-                                chars[word] = freq
-                    top = sorted(
-                        chars.items(),
-                        key=lambda kv: -kv[1]
-                    )[:CORR_CHAR_KEEP]
-                    for word, freq in top:
-                        eff = int(
-                            4000 + (min(freq, 7500)
-                                    - 4000) / 4)
-                        eff += BEAM_SINGLE_PENALTY
-                        eff -= CORR_EDGE_PENALTY
+                    top = self.corr_syl_cache.get(syl)
+                    if top is None:
+                        rows = exact.get(syl, [])
+                        chars = {}
+                        for _p, word, score in rows:
+                            if len(word) == 1:
+                                freq = self.freq(score, word)
+                                if freq > chars.get(word, -1):
+                                    chars[word] = freq
+                        top = []
+                        for word, freq in sorted(
+                                chars.items(),
+                                key=lambda kv: -kv[1]
+                        )[:CORR_CHAR_KEEP]:
+                            eff = int(
+                                4000 + (min(freq, 7500)
+                                        - 4000) / 4)
+                            eff += BEAM_SINGLE_PENALTY
+                            eff -= CORR_EDGE_PENALTY
+                            top.append((word, eff))
+                        if len(self.corr_syl_cache) > 2048:
+                            self.corr_syl_cache.clear()
+                        self.corr_syl_cache[syl] = top
+                    for word, eff in top:
                         corr_edges.append(
                             (end, word, eff, 1))
                 for end, variant, variant_seg, segs in word_jobs:
+                    cached_edges = self.corr_word_cache.get(
+                        word_key(variant, variant_seg))
+                    if cached_edges is not None:
+                        for word, eff, wsyl in cached_edges:
+                            corr_edges.append(
+                                (end, word, eff, wsyl))
+                        continue
+                    built = []
                     # Exact lane only (allow_initials
                     # false), served from the batch
                     # prefetch; fuzzy variants keep the
@@ -1732,8 +1789,13 @@ class QuanpinEngine:
                         eff = capped + 1800 * (
                             wsyl - 1) \
                             - CORR_EDGE_PENALTY
+                        built.append((word, eff, wsyl))
                         corr_edges.append(
                             (end, word, eff, wsyl))
+                    if len(self.corr_word_cache) > 2048:
+                        self.corr_word_cache.clear()
+                    self.corr_word_cache[
+                        word_key(variant, variant_seg)] = built
                 # One corrected-edge list per position,
                 # expanded once (was two parallel
                 # expansion loops). Capping edges per
@@ -1741,10 +1803,32 @@ class QuanpinEngine:
                 # word edges survive pruning and expand
                 # downstream, dropped char edges were
                 # pruned cheaply. Not capped.
+                if CORR_DEDUPE:
+                    dedup = {}
+                    for end, word, eff, wsyl in corr_edges:
+                        k = (end, word, wsyl)
+                        if k not in dedup or dedup[k] < eff:
+                            dedup[k] = eff
+                    corr_edges = [(e, w, f, s) for (e, w, s), f
+                                  in dedup.items()]
+                corr_parents = current
+                if CORR_PARENT_DOM:
+                    groups = {}
+                    for st in current:
+                        if st[7]:
+                            continue
+                        groups.setdefault(
+                            (st[4], st[2], st[3]),
+                            []).append(st)
+                    corr_parents = []
+                    for group in groups.values():
+                        group.sort(key=lambda st: -st[0])
+                        corr_parents += group[
+                            :CORR_PARENT_DOM]
                 for end, word, eff, wsyl in corr_edges:
                     bucket = states.setdefault(end, [])
                     for total, text, words, syln, last, \
-                            taken, _lw, corr, evid in current:
+                            taken, _lw, corr, evid in corr_parents:
                         if corr:
                             continue
                         key = (last, word, True)

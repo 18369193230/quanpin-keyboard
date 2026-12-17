@@ -75,12 +75,17 @@ enum CatPawStyle: String, CaseIterable {
 /// 712x739 geometry/shoulders, styles 1-5 =
 /// orange/black/white/calico/gray) swapped in at
 /// the midpoint of a 0.16s horizontal squash, arms
-/// dropped behind the body layer (back view: the
-/// arms are on the far side, occluded by body and
-/// head; only the part reaching past the silhouette
-/// shows -- user 2026-12-17: back-facing arms must
-/// be inside the cat, not drawn over it) -- and
-/// the paw still lands on the key center. Second/
+/// dropped behind the body layer and clipped at
+/// the body-bottom line (back view: the arms are
+/// on the far side; rest paws hang below the body
+/// silhouette onto G, where no body occludes them,
+/// so layer order alone still showed both white
+/// paws under the turned cat -- user 2026-12-17:
+/// turned around, the paws must not be visible at
+/// all). The pat paw reaching the top row crosses
+/// the clip line and shows above it, emerging from
+/// behind the body; front-facing the clip is off
+/// and rest/pat paws show as before. Second/
 /// third/bottom row presses turn it back to front.
 /// Idle: 1.2s after the last press the cat sinks
 /// behind G behind a FIXED clip line exactly at
@@ -113,6 +118,12 @@ final class CatPawView: UIView {
     private let bodyFlipLayer = CALayer()
     private let bodyLayer = CALayer()
     let armContainer = CALayer()
+    /// Back-facing arm clip: opaque rect above the
+    /// body-bottom line (secondRowTop), installed as
+    /// armContainer's mask only while displayedBack.
+    /// Internal so tests can assert the clip state
+    /// per facing.
+    let armBackClipLayer = CALayer()
     private let armFlipLayer = CALayer()
     /// Per arm: a container at the shoulder (rotation),
     /// a shaft layer (length scale) and a paw-tip layer
@@ -439,6 +450,7 @@ final class CatPawView: UIView {
         }
         armContainer.removeAllAnimations()
         armContainer.transform = CATransform3DIdentity
+        armContainer.mask = nil
         armContainer.removeFromSuperlayer()
         armFlipLayer.removeAllAnimations()
         armFlipLayer.transform = CATransform3DIdentity
@@ -588,6 +600,11 @@ final class CatPawView: UIView {
             paw.transform = CATransform3DMakeScale(
                 1, restPawScale, 1)
         }
+        armBackClipLayer.frame = CGRect(
+            x: 0, y: 0, width: bounds.width,
+            height: secondRowTop)
+        armBackClipLayer.backgroundColor =
+            UIColor.black.cgColor
         highlightLayer.fillColor = UIColor(
             red: 1.0, green: 0.45, blue: 0.62, alpha: 1).cgColor
         highlightLayer.opacity = 0
@@ -952,6 +969,8 @@ final class CatPawView: UIView {
             layer.contents = images.arm
         }
         pupilGroup.opacity = displayedBack ? 0 : 1
+        armContainer.mask = displayedBack
+            ? armBackClipLayer : nil
         if armContainer.superlayer != nil {
             if displayedBack {
                 layer.insertSublayer(

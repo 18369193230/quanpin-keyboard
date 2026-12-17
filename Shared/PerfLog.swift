@@ -256,6 +256,17 @@ enum PerfLog {
         malloc_zone_statistics(nil, &stats)
         return Double(stats.size_in_use) / 1_048_576
     }
+    /// Arena high-water (size_allocated) at the same
+    /// lifecycle points: the 2026-12-17 logs sit at
+    /// allocated 92.1 across settings/leaves/mode
+    /// switches with mem floating 42.6-45.6, but no
+    /// snapshot recorded allocated, so which event
+    /// raised the platform could not be priced.
+    static func mallocAllocatedMB() -> Double {
+        var stats = malloc_statistics_t()
+        malloc_zone_statistics(nil, &stats)
+        return Double(stats.size_allocated) / 1_048_576
+    }
     /// Full malloc ledger, copied-log only: allocated minus
     /// in-use is fragmentation / arena retention, in-use
     /// climbing is live objects, max is the high-water mark.
@@ -335,8 +346,10 @@ enum PerfLog {
     static func recordLifecycle(_ name: String) {
         lock.lock(); defer { lock.unlock() }
         lifecycleSnapshots.append(String(
-            format: "%@ mem=%.1f mallocInUse=%.1f avail=%.1f",
-            name, footprintMB(), mallocInUseMB(), availMB()))
+            format: "%@ mem=%.1f mallocInUse=%.1f "
+                + "allocated=%.1f avail=%.1f",
+            name, footprintMB(), mallocInUseMB(),
+            mallocAllocatedMB(), availMB()))
         if lifecycleSnapshots.count > 12 {
             lifecycleSnapshots.removeFirst(
                 lifecycleSnapshots.count - 12)
@@ -466,9 +479,15 @@ enum PerfLog {
     }
     static func recordPanel(_ name: String, phase: String) {
         lock.lock(); defer { lock.unlock() }
+        // allocated alongside mem: panel switches
+        // are a candidate arena-step event (long-use
+        // log allocated 92.1 -> 104.1, panelClose
+        // numbers settled 59.6), and mem alone
+        // cannot price the step.
         panelSnapshots.append(String(
-            format: "%@ %@ mem=%.1f",
-            name, phase, footprintMB()))
+            format: "%@ %@ mem=%.1f allocated=%.1f",
+            name, phase, footprintMB(),
+            mallocAllocatedMB()))
         if panelSnapshots.count > 12 {
             panelSnapshots.removeFirst(
                 panelSnapshots.count - 12)

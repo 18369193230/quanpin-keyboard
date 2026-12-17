@@ -3,7 +3,10 @@ import XCTest
 
 /// Cat arm stack order per facing (user 2026-12-17:
 /// back-facing arms must be inside the cat -- behind
-/// the body, occluded -- not drawn over it).
+/// the body, occluded -- not drawn over it; and the
+/// rest paws below the body silhouette must not show
+/// at all once turned, so back-facing arms are also
+/// clipped at the body-bottom line).
 final class CatPawTests: XCTestCase {
     private func stackIndices(
         _ cat: CatPawView
@@ -30,6 +33,9 @@ final class CatPawTests: XCTestCase {
         guard let order else { return }
         XCTAssertLessThan(order.body, order.arm)
         XCTAssertLessThan(order.arm, order.head)
+        // Front-facing: no arm clip, rest/pat paws
+        // below the body line stay visible.
+        XCTAssertNil(cat.armContainer.mask)
     }
 
     func testCatPaw_backFacing_armsBehindBody() {
@@ -56,5 +62,18 @@ final class CatPawTests: XCTestCase {
         guard let order else { return }
         XCTAssertLessThan(order.arm, order.body)
         XCTAssertLessThan(order.body, order.head)
+        // Back-facing: arms clipped at the
+        // body-bottom line (secondRowTop =
+        // 68 + (260-94)/4 = 109.5 at this height),
+        // so rest paws hanging onto G are hidden.
+        XCTAssertTrue(
+            cat.armContainer.mask
+                === cat.armBackClipLayer)
+        XCTAssertEqual(
+            cat.armBackClipLayer.frame.height,
+            109.5, accuracy: 0.01)
+        XCTAssertEqual(
+            cat.armBackClipLayer.frame.width,
+            390, accuracy: 0.01)
     }
 }
