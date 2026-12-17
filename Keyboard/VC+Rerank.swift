@@ -252,8 +252,29 @@ extension KeyboardViewController {
                         + Double(head[slot].score)
                     if head[slot].source == .exact
                         || head[slot].source == .cloudDict {
-                        key += Self.rerankExactExtraWeight
-                            * (model - exactMeanLogp)
+                        if context.isEmpty {
+                            // No left context: the model
+                            // score is a bare prior, not
+                            // contextual evidence, and a
+                            // badly calibrated one (device
+                            // 2026-12-17, dazi ctx empty:
+                            // m 沓子 -18.28 vs 大字 -22.99 /
+                            // 打字 -27.79, rare 沓子 flipped
+                            // over both exact words). The
+                            // engine score already carries
+                            // frequency + learning, the
+                            // better prior; exact words keep
+                            // engine order until there is
+                            // context for the model to judge.
+                            // Gram below still applies (it is
+                            // fragment evidence, and with no
+                            // context a 2-char candidate
+                            // scores 0 anyway).
+                            key = Double(head[slot].score)
+                        } else {
+                            key += Self.rerankExactExtraWeight
+                                * (model - exactMeanLogp)
+                        }
                     }
                     // Gram term: collocation score in [0, 2],
                     // same for every lane (lane isolation
@@ -671,12 +692,41 @@ extension KeyboardViewController {
                 }
                 let gramTerm = index < gramScores.count
                     ? rerankGramWeight * gramScores[index] : 0
-                line += String(format: " m=%.2f bl=%.0f", logp,
-                               logp * rerankWeight(
-                                   for: candidate.source)
-                                   + Double(candidate.score)
-                                   + gramTerm
-                                   - penalty)
+                // bl must be the blend that actually
+                // ordered the strip: exact/cloudDict
+                // carry the extra centred term, and with
+                // no context their model term is dropped
+                // (see blend in runRerank). The old bl
+                // omitted the extra term, so a flipped
+                // exact word looked like it won on a
+                // lower blend (dazi 沓子 bl=547 over
+                // 大字 641).
+                var blendValue = logp * rerankWeight(
+                    for: candidate.source)
+                    + Double(candidate.score)
+                    + gramTerm - penalty
+                if candidate.source == .exact
+                    || candidate.source == .cloudDict {
+                    if context.isEmpty {
+                        blendValue = Double(candidate.score)
+                            + gramTerm
+                    } else {
+                        let exactLogps = head.indices.filter {
+                            (head[$0].source == .exact
+                                || head[$0].source == .cloudDict)
+                                && head[$0].consumed
+                                    == candidate.consumed
+                                && $0 < scores.count
+                        }.compactMap { scores[$0] }
+                        let mean = exactLogps.isEmpty ? 0
+                            : exactLogps.reduce(0, +)
+                                / Double(exactLogps.count)
+                        blendValue += rerankExactExtraWeight
+                            * (logp - mean)
+                    }
+                }
+                line += String(format: " m=%.2f bl=%.0f",
+                               logp, blendValue)
                 if penalty > 0 {
                     line += String(format: " ov=-%.0f", penalty)
                 }
