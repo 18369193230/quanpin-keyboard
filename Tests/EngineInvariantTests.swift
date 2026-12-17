@@ -28,12 +28,28 @@ final class EngineInvariantTests: XCTestCase {
             at: dir, withIntermediateDirectories: true)
         let target = dir.appendingPathComponent(
             "natural-standard.db")
-        try? FileManager.default.removeItem(at: target)
-        do {
-            try FileManager.default.copyItem(
-                at: fixture, to: target)
-        } catch {
-            XCTFail("fixture copy failed: \(error)")
+        // Idempotent install: parallel test workers
+        // share the container, and remove+copy raced
+        // a live query into an empty dictionary
+        // (veuiua -> raw "zheshisha", CI 49936181215).
+        let fixtureSize = (try? FileManager.default
+            .attributesOfItem(atPath: fixture.path))?[
+            .size] as? NSNumber
+        let targetSize = (try? FileManager.default
+            .attributesOfItem(atPath: target.path))?[
+            .size] as? NSNumber
+        if targetSize == nil || targetSize != fixtureSize {
+            let staging = dir.appendingPathComponent(
+                "natural-standard.staging.db")
+            try? FileManager.default.removeItem(at: staging)
+            do {
+                try FileManager.default.copyItem(
+                    at: fixture, to: staging)
+                _ = try FileManager.default
+                    .replaceItemAt(target, withItemAt: staging)
+            } catch {
+                XCTFail("fixture copy failed: \(error)")
+            }
         }
         QuanpinEngine.shared.reloadIfDictionaryChanged()
     }
