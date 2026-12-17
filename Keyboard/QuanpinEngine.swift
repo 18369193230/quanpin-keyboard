@@ -4024,7 +4024,7 @@ final class QuanpinEngine {
             // cross the clean top; illegal-segment
             // typo buffers keep the uncapped boost
             // (clean beam there is garbage).
-            let corrCap = (!segs.isEmpty
+            let corrCap = (segmentable
                            || knownSeg != nil)
                 ? beamTopNorm.map {
                     $0 + Self.segBeamIntercept - 50
