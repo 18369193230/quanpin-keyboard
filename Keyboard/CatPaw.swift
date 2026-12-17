@@ -75,8 +75,11 @@ enum CatPawStyle: String, CaseIterable {
 /// 712x739 geometry/shoulders, styles 1-5 =
 /// orange/black/white/calico/gray) swapped in at
 /// the midpoint of a 0.16s horizontal squash, arms
-/// lifted above the head layer so the paw reaching
-/// up to T/Y is not hidden behind the head -- and
+/// dropped behind the body layer (back view: the
+/// arms are on the far side, occluded by body and
+/// head; only the part reaching past the silhouette
+/// shows -- user 2026-12-17: back-facing arms must
+/// be inside the cat, not drawn over it) -- and
 /// the paw still lands on the key center. Second/
 /// third/bottom row presses turn it back to front.
 /// Idle: 1.2s after the last press the cat sinks
@@ -94,18 +97,22 @@ final class CatPawView: UIView {
     private var builtHeight: CGFloat = 0
 
     /// Stack, bottom to top: key flash, body (clipped),
-    /// both arms, head + pupils (clipped). Body and
+    /// both arms, head + pupils (clipped) front-facing;
+    /// back-facing the arms restack below the body
+    /// (far side, occluded). Body and
     /// head need separate clips because the arms draw
     /// between them yet hang below the duck clip line
     /// over the top row; the arm container is unclipped
     /// and fades out while ducked. All three sink/rise
     /// together, so the layers never separate.
     private let highlightLayer = CAShapeLayer()
-    private let bodyClipView = UIView()
+    // Internal (not private) so tests can assert the
+    // arm/body/head stack order per facing.
+    let bodyClipView = UIView()
     private let bodySinkLayer = CALayer()
     private let bodyFlipLayer = CALayer()
     private let bodyLayer = CALayer()
-    private let armContainer = CALayer()
+    let armContainer = CALayer()
     private let armFlipLayer = CALayer()
     /// Per arm: a container at the shoulder (rotation),
     /// a shaft layer (length scale) and a paw-tip layer
@@ -113,7 +120,7 @@ final class CatPawView: UIView {
     private let armContainers = [CALayer(), CALayer()]
     private let shaftLayers = [CALayer(), CALayer()]
     private let pawLayers = [CALayer(), CALayer()]
-    private let headClipView = UIView()
+    let headClipView = UIView()
     private let headSinkLayer = CALayer()
     private let headFlipLayer = CALayer()
     private let headLayer = CALayer()
@@ -930,9 +937,11 @@ final class CatPawView: UIView {
 
     /// Swap body/head/arm contents to the displayed
     /// facing and restack the arms: front = between
-    /// body and head; back = above the head, else the
-    /// paw reaching up to T/Y hides behind it. Pupils
-    /// only exist front-facing.
+    /// body and head; back = below the body, so body
+    /// and head occlude the arms (far side of the
+    /// cat) and only the paw reaching past the
+    /// silhouette shows. Pupils only exist
+    /// front-facing.
     private func applyArtwork() {
         let images = (displayedBack ? backImages
             : frontImages)
@@ -945,7 +954,9 @@ final class CatPawView: UIView {
         pupilGroup.opacity = displayedBack ? 0 : 1
         if armContainer.superlayer != nil {
             if displayedBack {
-                layer.addSublayer(armContainer)
+                layer.insertSublayer(
+                    armContainer,
+                    below: bodyClipView.layer)
             } else {
                 layer.insertSublayer(
                     armContainer,
