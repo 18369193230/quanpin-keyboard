@@ -237,6 +237,7 @@ LONG_MIN = _param("QP_LONG_MIN", 6)
 DIVERSITY_PENALTY = _param("QP_DIVERSITY", 25)
 DIVERSITY_CAP = _param("QP_DIVERSITY_CAP", 480)
 DIVERSITY_FREE = _param("QP_DIVERSITY_FREE", 1)
+DIVERSITY_HEAD = _param("QP_DIVERSITY_HEAD", 48)
 # Beam admission window: beam compositions further than
 # this below the best candidate are not admitted to the
 # list at all (they filled the expand grid with
@@ -252,6 +253,16 @@ ADMISSION_KEEP = _param("QP_ADMISSION_KEEP", 24)
 # penalty as exact words.
 TYPO_EXACT_ONLY = os.environ.get("QP_TYPO_EXACT", "1") == "1"
 BEAM_EDGE_KEEP = _param("QP_BEAM_EDGE_KEEP", 12)
+# Exact single-char edge reserve (2026-12-17 device
+# gouxiongbaibangzi, wanted 狗熊掰棒子）: the bai span's
+# beam edges are crowded by initials/mixed guesses
+# （不爱/被爱/把爱...), so exact char 掰 (4038, rank 17
+# of the span) fell outside BEAM_EDGE_KEEP=12 and the
+# composition path never existed. Exact-coverage
+# single chars are the only way a rare-but-right verb
+# char enters a long composition; reserve the top
+# few beyond the score-ordered keep.
+BEAM_EDGE_CHAR_RESERVE = _param("QP_BEAM_EDGE_CHAR_RESERVE", 8)
 SINGLE_KEEP = _param("QP_SINGLE_KEEP", 6)
 BEAM_MID_KEEP = _param("QP_BEAM_MID_KEEP", 32)
 # Corrected states keep their own pool (shuangpin
@@ -264,6 +275,29 @@ CORR_PARENT_DOM = _param("QP_CORR_PARENT_DOM", 2)
 CORR_KEEP_FINAL = _param("QP_CORR_KEEP_FINAL", 32)
 BEAM_MID_GROUP = _param("QP_BEAM_MID_GROUP", 24)
 BEAM_MID_PREFIX = _param("QP_BEAM_MID_PREFIX", 5)
+# Beam diversity by last word / skeleton (2026-12-17
+# device gouxiongbaibangzi): prefix+group caps let
+# homophone variants （狗熊白/百/败/摆/拜...) fill every
+# slot and the 狗熊掰 state was pruned mid-beam; at
+# the final bucket 狗熊x帮子 variants filled the
+# (3-word,5-syl) group cap. Future gram evidence
+# depends on the last word, so distinct last words
+# are distinct hypotheses: reserve the best clean
+# and corrected state per last word at mid positions.
+# Final bucket: cap per (first-2,last-2) skeleton so
+# one skeleton's variants cannot flood the group.
+BEAM_LAST_RESERVE = _param("QP_BEAM_LAST_RESERVE", 1)
+BEAM_LAST_RESERVE_WINDOW = _param(
+    "QP_BEAM_LAST_RESERVE_WINDOW", 600)
+BEAM_FINAL_SKEL_CAP = _param("QP_BEAM_FINAL_SKEL_CAP", 3)
+BEAM_FINAL_GROUP = _param("QP_BEAM_FINAL_GROUP", 48)
+BEAM_FINAL_KEEP = _param("QP_BEAM_FINAL_KEEP", 96)
+BEAM_FINAL_MMR_EXTRA = _param("QP_BEAM_FINAL_MMR_EXTRA", 48)
+BEAM_FINAL_MMR_PENALTY = _param(
+    "QP_BEAM_FINAL_MMR_PENALTY", 25)
+BEAM_FINAL_MMR_CAP = _param("QP_BEAM_FINAL_MMR_CAP", 480)
+BEAM_FINAL_MMR_WINDOW = _param(
+    "QP_BEAM_FINAL_MMR_WINDOW", 600)
 TAIL_EXACT_EXTRA = _param("QP_TAIL_EXACT_EXTRA", 600)
 # 2026-12-15 short-jianpin/typo/learning batch knobs
 # (swept on tools/eval_audit.py fit halves; see
@@ -1470,6 +1504,17 @@ class QuanpinEngine:
                            if r not in chosen][
                                :LOW_RESERVE - len(chosen)]
             result = head + chosen
+        elif for_beam and BEAM_EDGE_CHAR_RESERVE \
+                and len(result) > cap:
+            head = result[:cap]
+            have = {r[0] for r in head}
+            exact_chars = [r for r in result
+                           if r[2] == 1 and len(r[0]) == 1
+                           and r[3] >= len(span)]
+            reserve = [r for r in exact_chars
+                       [:BEAM_EDGE_CHAR_RESERVE]
+                       if r[0] not in have]
+            result = head + reserve
         else:
             result = result[:cap]
         if for_beam:
@@ -1947,9 +1992,22 @@ class QuanpinEngine:
                     comp2=not allow_initials)
                 if not edges:
                     continue
+                # Exact-char reserve beyond the score keep
+                # (see BEAM_EDGE_CHAR_RESERVE).
+                keep_edges = edges[:BEAM_EDGE_KEEP]
+                if BEAM_EDGE_CHAR_RESERVE:
+                    have = {e[0] for e in keep_edges}
+                    exact_chars = [e for e in edges
+                                   if e[2] == 1
+                                   and len(e[0]) == 1
+                                   and e[3] >= len(span)]
+                    keep_edges = keep_edges + [
+                        e for e in exact_chars
+                        [:BEAM_EDGE_CHAR_RESERVE]
+                        if e[0] not in have]
                 bucket = states.setdefault(end, [])
                 for total, text, words, syl, last, taken, _lw, corr, evid in current:
-                    for word, score, wsyl, _cov, _low in edges[:BEAM_EDGE_KEEP]:
+                    for word, score, wsyl, _cov, _low in keep_edges:
                         if wsyl >= 2:
                             capped = min(score, BEAM_EDGE_CAP)
                             if BEAM_EDGE_SOFT and score > BEAM_EDGE_CAP:
@@ -1996,31 +2054,122 @@ class QuanpinEngine:
                 # not flood out the word-edge path that
                 # only wins at the end of the buffer.
                 seen, kept, per_group, per_prefix = set(), [], {}, {}
+                per_skel = {}
                 kept_clean = kept_corr = 0
+                # Last-word reserve (mid positions only):
+                # best state per (last word, corrected)
+                # survives caps -- see BEAM_LAST_RESERVE.
+                reserved = set()
+                if BEAM_LAST_RESERVE and end != n and bucket:
+                    def prune_key(s):
+                        return ((s[0] - BEAM_WORD_PENALTY
+                                 * (s[2] - 1))
+                                / max(1, s[3]) - 350 * s[3]
+                                + (BEAM_LAST_MULTI
+                                   if s[6] >= 2 else 0))
+                    top_key = prune_key(bucket[0])
+                    seen_last = set()
+                    for state in bucket:
+                        if prune_key(state) \
+                                < top_key - BEAM_LAST_RESERVE_WINDOW:
+                            break
+                        key = (state[4], state[7])
+                        if key in seen_last:
+                            continue
+                        seen_last.add(key)
+                        reserved.add(id(state))
                 for state in bucket:
                     if (state[1], state[7]) in seen:
                         continue
                     group = (state[2], state[3], state[7])
-                    if per_group.get(group, 0) >= (48 if end == n else BEAM_MID_GROUP):
-                        continue
                     prefix = (state[1][:2], state[7])
-                    if per_prefix.get(prefix, 0) >= (BEAM_FINAL_PREFIX_CAP if end == n else BEAM_MID_PREFIX):
-                        continue
+                    skel = (state[1][:2], state[1][-2:],
+                            state[7])
+                    if id(state) not in reserved:
+                        if per_group.get(group, 0) >= (BEAM_FINAL_GROUP if end == n else BEAM_MID_GROUP):
+                            continue
+                        if per_prefix.get(prefix, 0) >= (BEAM_FINAL_PREFIX_CAP if end == n else BEAM_MID_PREFIX):
+                            continue
+                        if end == n and BEAM_FINAL_SKEL_CAP \
+                                and per_skel.get(skel, 0) \
+                                >= BEAM_FINAL_SKEL_CAP:
+                            continue
                     per_group[group] = per_group.get(group, 0) + 1
                     per_prefix[prefix] = per_prefix.get(prefix, 0) + 1
+                    per_skel[skel] = per_skel.get(skel, 0) + 1
                     if state[7]:
                         if kept_corr >= (CORR_KEEP_FINAL
                                          if end == n
-                                         else CORR_KEEP_MID):
+                                         else CORR_KEEP_MID) \
+                                and id(state) not in reserved:
                             continue
                         kept_corr += 1
                     else:
-                        if kept_clean >= (96 if end == n
-                                          else BEAM_MID_KEEP):
+                        if kept_clean >= (BEAM_FINAL_KEEP if end == n
+                                          else BEAM_MID_KEEP) \
+                                and id(state) not in reserved:
                             continue
                         kept_clean += 1
                     seen.add((state[1], state[7]))
                     kept.append(state)
+                # Final-bucket MMR reserve: score caps keep
+                # hundreds of near-identical variants ahead
+                # of a diverse reading only ~130 norm below
+                # the top （狗熊掰棒子 bucket rank 203).
+                # Greedily add states within the window
+                # penalised by shared prefix/suffix with
+                # already-kept states of the same lane.
+                if end == n and BEAM_FINAL_MMR_EXTRA and bucket:
+                    def prune_key(s):
+                        return ((s[0] - BEAM_WORD_PENALTY
+                                 * (s[2] - 1))
+                                / max(1, s[3]) - 350 * s[3]
+                                + (BEAM_LAST_MULTI
+                                   if s[6] >= 2 else 0))
+                    top_key = prune_key(bucket[0])
+                    kept_ids = {id(s) for s in kept}
+                    pool_all = [s for s in bucket
+                            if id(s) not in kept_ids
+                            and (s[1], s[7]) not in seen
+                            and prune_key(s) >= top_key
+                            - BEAM_FINAL_MMR_WINDOW]
+                    pre_c, suf_c = {}, {}
+                    for s in kept[:12]:
+                        if len(s[1]) >= 2:
+                            pre_c[(s[1][:2], s[7])] = \
+                                pre_c.get((s[1][:2], s[7]), 0) + 1
+                            suf_c[(s[1][-2:], s[7])] = \
+                                suf_c.get((s[1][-2:], s[7]), 0) + 1
+                    for _lane, _extra in ((0, BEAM_FINAL_MMR_EXTRA), (1, 16)):
+                     pool = [s for s in pool_all
+                             if s[7] == _lane]
+                     for _ in range(_extra):
+                         if not pool:
+                             break
+                         best_i, best_v = 0, None
+                         for i, s in enumerate(pool):
+                             shared = 0
+                             if len(s[1]) >= 2:
+                                 shared = pre_c.get(
+                                     (s[1][:2], s[7]), 0) \
+                                     + suf_c.get(
+                                         (s[1][-2:], s[7]), 0)
+                             v = prune_key(s) - min(
+                                 BEAM_FINAL_MMR_CAP,
+                                 BEAM_FINAL_MMR_PENALTY
+                                 * max(0, shared - 1))
+                             if best_v is None or v > best_v:
+                                 best_i, best_v = i, v
+                         chosen = pool.pop(best_i)
+                         kept.append(chosen)
+                         seen.add((chosen[1], chosen[7]))
+                         if len(chosen[1]) >= 2:
+                             pre_c[(chosen[1][:2], chosen[7])] = \
+                                 pre_c.get((chosen[1][:2],
+                                            chosen[7]), 0) + 1
+                             suf_c[(chosen[1][-2:], chosen[7])] = \
+                                 suf_c.get((chosen[1][-2:],
+                                            chosen[7]), 0) + 1
                 states[end] = kept
 
         def normalised(state):
@@ -2924,7 +3073,8 @@ class QuanpinEngine:
         if DIVERSITY_PENALTY > 0 and len(ranked) > 2:
             # Head only: greedy MMR is quadratic in the
             # head size; the tail keeps score order.
-            head, tail = ranked[:48], ranked[48:]
+            head, tail = ranked[:DIVERSITY_HEAD], \
+                ranked[DIVERSITY_HEAD:]
             placed, rest = [], list(head)
             pre_count, suf_count = {}, {}
             while rest:

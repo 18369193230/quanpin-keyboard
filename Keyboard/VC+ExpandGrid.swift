@@ -409,6 +409,48 @@ extension KeyboardViewController {
         // grid the moment the async full set landed.
         if expandFilterConsumed == 0 {
             mergeCloudDictCandidates(into: &baseCandidates)
+            // The strip order carries rerank + learning
+            // (2026-12-17 device: rerank put the learned
+            // 狗熊拜棒子 first on the strip while this
+            // grid showed raw engine order with it
+            // buried). The full set is engine-only, so
+            // re-head it with the strip's current order;
+            // the rest keeps engine order.
+            if baseCandidates.count > candidates.count {
+                var byText: [String: [Candidate]] = [:]
+                for candidate in baseCandidates {
+                    byText[candidate.text, default: []]
+                        .append(candidate)
+                }
+                var reheaded: [Candidate] = []
+                reheaded.reserveCapacity(
+                    baseCandidates.count)
+                for candidate in candidates {
+                    if var queue = byText[candidate.text],
+                       !queue.isEmpty {
+                        reheaded.append(queue.removeFirst())
+                        byText[candidate.text] = queue
+                    }
+                }
+                for candidate in baseCandidates
+                where byText[candidate.text]?.isEmpty
+                    == false {
+                    if let at = byText[candidate.text]?
+                        .firstIndex(where: {
+                            $0.consumed
+                                == candidate.consumed
+                                && $0.score
+                                    == candidate.score
+                        }) {
+                        byText[candidate.text]?
+                            .remove(at: at)
+                        reheaded.append(candidate)
+                    }
+                }
+                if reheaded.count == baseCandidates.count {
+                    baseCandidates = reheaded
+                }
+            }
         }
         // One candidate order, two generation depths: the
         // head set's first 20 rows are the full set's first

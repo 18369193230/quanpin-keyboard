@@ -1264,3 +1264,43 @@ identical to baseline; comp4-typo fit top1
 16 -> 17, test 26 -> 27 (top5 46 -> 49);
 composition fit 84 -> 98, test 80 -> 94;
 partialAboveFull 0 everywhere.
+
+## 2026-12-17 long-composition diversity reserves (gouxiongbaibangzi)
+
+Device: gbxsblbhzi wanted 狗熊掰棒子， expand head was
+构想白帮子/狗熊白帮子 variants, wanted absent. No whole
+word / 掰棒子 / 狗熊掰 row; path 狗熊4309+掰4038+棒子4502,
+gram pairs unattested (clean pays -400/pair, corrected
+pays none -- asymmetry noted, penalty sweep 400->0 did
+not rescue: pruning, not score, was the blocker).
+Path pruned at three layers: (1) quanpin bai span beam
+edges crowded by initials/mixed guesses, exact 掰 span
+rank 17 > edge keep 12; (2) mid-beam prefix cap filled
+by 狗熊白/百/败/摆/拜， 狗熊掰 bucket rank 73; (3) final
+bucket rank 203, group/prefix/keep caps filled by
+homophone variants. Widening any single cap did not
+rescue (swept edge 32, mid prefix 12, mid keep 64,
+final prefix 16, final keep 288/group 144/prefix 18).
+Mechanism (no case special-casing): exact single-char
+edge reserve 8 (span cap + beam keep); mid-beam best
+state per (last word, lane) within norm window 600
+survives caps; final skeleton cap 3 per
+(first-2,last-2,lane); final MMR reserve per lane
+(clean 48 / corrected 16, window 600, penalty
+25*max(0,shared-1) cap 480, counts seeded from kept
+head 12). Lane split was decisive: a shared pool let
+corrected variants fill every extra slot.
+Numbers (merged+gram): 狗熊掰棒子 shuangpin-boundary
+absent -> rank 38, quanpin absent -> 27; 一去二三里 0,
+百十万字 0, 整句出 12, 是为抢劫 0 (unchanged);
+eval_quanpin FAIL 20 = baseline 20, sentences
+top1 13/33 top3 14/33 unchanged; eval_audit typo
+fit/test TOTAL identical to baseline (171/197/203/205,
+172/191/201/209); fixture 干点漂亮/我买电脑 rank 0/0.
+Expand grid also re-headed with strip order: the full
+set is engine-only and dropped rerank+learning order
+(device rerank a1 狗熊拜棒子， grid showed engine order).
+Swift mirrors the reserves; final MMR window uses
+state.norm (python prune_key omits bonus/20, close).
+Not device-verified; beam pool growth compute cost
+to watch on 13PM (python eval ~10-30% slower).
