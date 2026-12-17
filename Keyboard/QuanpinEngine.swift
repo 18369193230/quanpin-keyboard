@@ -257,12 +257,12 @@ final class QuanpinEngine {
     /// is a common phrase one syllable away
     /// from an exact clean composition -- the
     /// overreach trap （我买电脑 over 我买点奶，
-    /// margin ~1100) vs composition typo
-    /// （干点漂亮 margin ~549). Above the
+    /// margin ~650) vs composition typo
+    /// （干点漂亮 margin ~391). Above the
     /// ceiling the base intercept applies and
     /// the clean reading stays top. Mirror:
     /// CORR_SEG_MARGIN_MAX.
-    private static let corrSegMarginMax = 700
+    private static let corrSegMarginMax = 550
     private static let corrSegBoostIntercept = 3100
     private static let corrSegCleanMax = 400
     /// One-edit exact-word correction penalty.

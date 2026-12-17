@@ -463,10 +463,10 @@ CORR_SEG_MARGIN = _param("QP_CORR_SEG_MARGIN", 250)
 # margin means the corrected reading is a common
 # phrase one syllable away from an exact clean
 # composition -- the overreach trap （我买电脑 over
-# 我买点奶, margin ~1100) vs composition typo
-# （干点漂亮 margin ~549). Above the ceiling the
+# 我买点奶, margin ~650) vs composition typo
+# （干点漂亮 margin ~391). Above the ceiling the
 # base intercept applies and clean stays top.
-CORR_SEG_MARGIN_MAX = _param("QP_CORR_SEG_MARGIN_MAX", 700)
+CORR_SEG_MARGIN_MAX = _param("QP_CORR_SEG_MARGIN_MAX", 550)
 CORR_SEG_BOOST_INT = _param("QP_CORR_SEG_BOOST_INT", 3100)
 # Boost only when the clean composition is also
 # weak in absolute terms; a strong clean reading

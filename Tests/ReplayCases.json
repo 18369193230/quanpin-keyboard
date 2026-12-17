@@ -70,6 +70,11 @@
       "code": "lw",
       "expectTop": "俩",
       "note": "2026-12-17: lw decoded lua, lia/俩 unreachable; W ia branch"
+    },
+    {
+      "code": "wzba",
+      "expectTop": "尾巴",
+      "note": "2026-12-17 yiba/尾巴: wei ba code wzba clean; yi ba row absent in dict, yiba exact 一把"
     }
   ],
   "english": [
