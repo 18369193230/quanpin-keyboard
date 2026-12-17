@@ -43,9 +43,9 @@ final class PerfGateTests: XCTestCase {
         let sorted = samples.sorted()
         let p95 = sorted[min(sorted.count - 1,
                              Int(Double(sorted.count) * 0.95))]
-        print("PERF-GATE compute fixture p95=\(p95)ms "
+        NSLog("PERF-GATE compute fixture p95=\(p95)ms "
               + "max=\(sorted.last ?? 0)ms n=\(sorted.count)")
         XCTAssertLessThanOrEqual(p95, 50.0,
-                                 "compute p95 tripwire")
+                                 "compute p95=\(p95)ms tripwire")
     }
 }
