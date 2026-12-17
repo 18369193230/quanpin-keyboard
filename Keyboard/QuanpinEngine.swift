@@ -3127,8 +3127,8 @@ final class QuanpinEngine {
                 else {
                     return state.last
                 }
-                guard let parent = states[state.parentPos]
-                    [state.parentIdx] else {
+                let parentOpt = states[state.parentPos][state.parentIdx]
+                guard let parent = parentOpt else {
                     return state.last
                 }
                 return String(parent.last.suffix(1))
