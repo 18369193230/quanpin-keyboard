@@ -1575,24 +1575,38 @@ final class Engine {
                 tempURL = url
             }
             defer { try? FileManager.default.removeItem(at: tempURL) }
+            // One streaming pass validates the pack and
+            // builds its sparse index (PoetryLines.scanPack):
+            // the old Data.split validation built 2.66M
+            // slices in this process -- app, or keyboard via
+            // pending requests -- and pinned arena segments.
+            let indexStaging = self.dictsURL
+                .appendingPathComponent(
+                    "poetry_lines.txt.idx.staging")
+            try? FileManager.default.createDirectory(
+                at: self.dictsURL,
+                withIntermediateDirectories: true)
             guard Self.sha256(of: tempURL)
                     == dictionary.sha256.lowercased(),
-                  Self.isValidPoetryPack(at: tempURL)
+                  PoetryLines.buildIndex(
+                    from: tempURL, to: indexStaging)
             else {
+                try? FileManager.default.removeItem(
+                    at: indexStaging)
                 finish(.failure(EngineError.badDictionary))
                 return
             }
             do {
-                try FileManager.default.createDirectory(
-                    at: self.dictsURL,
-                    withIntermediateDirectories: true)
                 let staging = self.dictsURL.appendingPathComponent(
                     "poetry_lines.staging.txt")
                 try? FileManager.default.removeItem(at: staging)
                 try FileManager.default.copyItem(
                     at: tempURL, to: staging)
-                // Atomic replace: the keyboard mmap either sees
-                // the whole old pack or the whole new one.
+                // Atomic replace, pack then index: the
+                // keyboard mmap either sees the whole old
+                // pack or the whole new one, and a stale
+                // index is rejected by PoetryLines'
+                // header/mtime check and healed.
                 if FileManager.default.fileExists(
                         atPath: PoetryLines.sharedURL.path) {
                     _ = try FileManager.default.replaceItemAt(
@@ -1600,6 +1614,16 @@ final class Engine {
                 } else {
                     try FileManager.default.moveItem(
                         at: staging, to: PoetryLines.sharedURL)
+                }
+                let indexURL = PoetryLines.indexURL(
+                    for: PoetryLines.sharedURL)
+                if FileManager.default.fileExists(
+                        atPath: indexURL.path) {
+                    _ = try FileManager.default.replaceItemAt(
+                        indexURL, withItemAt: indexStaging)
+                } else {
+                    try FileManager.default.moveItem(
+                        at: indexStaging, to: indexURL)
                 }
             } catch {
                 finish(.failure(error))
@@ -1611,6 +1635,8 @@ final class Engine {
             versions[dictionary.id] = dictionary.version
             Settings.defaults.set(versions, forKey: "dict_versions")
             PoetryLines.reloadIfChanged()
+            PerfLog.recordAllocStep("poetryImport")
+            ArenaRelief.boundary()
             finish(.success(()))
         }
     }
@@ -1618,27 +1644,11 @@ final class Engine {
     /// anchor<TAB>next per line, anchors non-decreasing in
     /// UTF-8 byte order, at least one line. Anything else is
     /// not a poetry pack (wrong file, truncated download).
+    /// Streaming scan in PoetryLines (256KB chunks, one
+    /// capped anchor buffer): validating the 106MB full
+    /// pack must not allocate per line.
     static func isValidPoetryPack(at url: URL) -> Bool {
-        guard let data = try? Data(contentsOf: url,
-                                       options: .mappedIfSafe),
-              !data.isEmpty else { return false }
-        var previous: Data?
-        var lines = 0
-        for line in data.split(separator: 10,
-                               omittingEmptySubsequences: true) {
-            guard let tab = line.firstIndex(of: 9),
-                  tab > line.startIndex,
-                  tab + 1 < line.endIndex else { return false }
-            let anchor = Data(line[..<tab])
-            if let previous,
-               previous.lexicographicallyPrecedes(anchor) == false,
-               previous != anchor {
-                return false
-            }
-            previous = anchor
-            lines += 1
-        }
-        return lines > 0
+        PoetryLines.validatePack(at: url)
     }
 
     /// Full base package: first install, corrupt local file, or no

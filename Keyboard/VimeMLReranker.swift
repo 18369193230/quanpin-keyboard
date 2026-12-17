@@ -1221,6 +1221,11 @@ final class VimeMLReranker {
                                configuration: config)
         }
         ArenaRelief.boundary()
+        // Price the load's arena step separately from
+        // inference: 2026-12-18 log allocated 80.1->120.1
+        // stamped only as "rerank", in the session whose
+        // score function recompiled for 15.2s.
+        PerfLog.recordAllocStep("modelLoad")
         return model
     }
 

@@ -137,4 +137,74 @@ final class PoetryLinesTests: XCTestCase {
         XCTAssertTrue(PoetryLines.nextLines(
             afterContext: "").isEmpty)
     }
+
+    func testPoetryPackValidation_streamingEdges() throws {
+        let dir = FileManager.default.temporaryDirectory
+        func write(_ name: String, _ text: String) throws -> URL {
+            let url = dir.appendingPathComponent(name)
+            try text.write(to: url, atomically: true,
+                           encoding: .utf8)
+            return url
+        }
+        // No trailing newline, blank lines, equal anchors.
+        XCTAssertTrue(Engine.isValidPoetryPack(at: try write(
+            "poetry-edge1.txt",
+            "\n君不见\t黄河之水天上来，\n"
+                + "君不见\t高堂明镜悲白发，")))
+        // Empty next field and missing anchor are invalid.
+        XCTAssertFalse(Engine.isValidPoetryPack(at: try write(
+            "poetry-edge2.txt", "春眠\t\n")))
+        XCTAssertFalse(Engine.isValidPoetryPack(at: try write(
+            "poetry-edge3.txt", "\t不觉晓，\n")))
+        XCTAssertFalse(Engine.isValidPoetryPack(at: try write(
+            "poetry-edge4.txt", "")))
+        // A line crossing the 256KB read chunk: anchor and
+        // order state must survive chunk boundaries.
+        let filler = String(repeating: "长", count: 300_000)
+        XCTAssertTrue(Engine.isValidPoetryPack(at: try write(
+            "poetry-edge5.txt",
+            "春眠\t\(filler)\n春眠不觉晓\t处处闻啼鸟，\n")))
+    }
+
+    func testPoetry_indexLookupAndStaleIndexFallback() throws {
+        // Copy the fixture pack to a writable temp dir,
+        // build its sparse index, and verify lookup through
+        // the index; then corrupt the index header and
+        // verify the plain binary-search fallback answers
+        // the same (never a wrong line).
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                "poetry-idx-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pack = dir.appendingPathComponent("poetry_lines.txt")
+        let bundle = Bundle(for: PoetryLinesTests.self)
+        let fixture = try XCTUnwrap(bundle.url(
+            forResource: "poetry_fixture", withExtension: "txt"))
+        try FileManager.default.copyItem(at: fixture, to: pack)
+        let index = PoetryLines.indexURL(for: pack)
+        XCTAssertTrue(PoetryLines.buildIndex(
+            from: pack, to: index))
+        PoetryLines.overrideURL = pack
+        XCTAssertEqual(
+            PoetryLines.nextLines(afterContext: "敕勒川"),
+            ["阴山下，"])
+        XCTAssertEqual(
+            PoetryLines.nextLines(afterContext: "春眠"),
+            ["不觉晓，"])
+        XCTAssertEqual(
+            PoetryLines.nextLines(afterContext: "白日依山尽"),
+            ["黄河入海流，"])
+        XCTAssertTrue(PoetryLines.nextLines(
+            afterContext: "今天天气不错").isEmpty)
+        // Stale index (header names another pack size):
+        // rejected, fallback still answers.
+        try "#999\n敕勒川\t0\n".write(
+            to: index, atomically: true, encoding: .utf8)
+        PoetryLines.overrideURL = pack
+        XCTAssertEqual(
+            PoetryLines.nextLines(afterContext: "敕勒川"),
+            ["阴山下，"])
+    }
 }
