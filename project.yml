@@ -17,6 +17,12 @@ targets:
       - Keyboard/Engine.swift
       - Keyboard/QuanpinEngine.swift
       - Keyboard/EnglishWords.swift
+      # Cat view compiled into the host app too so
+      # its unit tests (arm/body/head stack order per
+      # facing, hosted by the app) can see it; the
+      # artwork stays keyboard-only, tests assert
+      # layer order with empty contents.
+      - Keyboard/CatPaw.swift
       # Word list bundled in the host app too so the
       # whole-buffer English judgment (and its unit
       # tests, hosted by the app) sees the same list
