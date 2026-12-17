@@ -28,4 +28,32 @@ final class ProbeTests: XCTestCase {
             modelState: String(repeating: "x", count: 500))
         XCTAssertLessThanOrEqual(line.count, 160)
     }
+
+    /// 2026-12-17 device cold-start log had no
+    /// owners line at all (the installed 1.0.19 IPA
+    /// predated the probe). summary() must always
+    /// emit the line: n/a before the gear panel
+    /// publishes, the published line after.
+    func testSummary_alwaysContainsOwnersLine() {
+        let saved = PerfLog.ownersLine
+        defer { PerfLog.ownersLine = saved }
+        PerfLog.ownersLine = ""
+        XCTAssertTrue(
+            PerfLog.summary()
+                .split(separator: "\n")
+                .contains("owners: n/a"),
+            "empty state must still emit owners line")
+        PerfLog.ownersLine = PerfLog.formatOwners(
+            bgOn: false, bgBitmapKB: 0,
+            bgLayerAttached: false, viewCount: 42,
+            modelState: "unloaded")
+        let lines = PerfLog.summary()
+            .split(separator: "\n")
+        XCTAssertTrue(
+            lines.contains(
+                "owners: bg=off bgBitmap=0KB"
+                    + " bgLayer=detached views=42"
+                    + " model=unloaded"),
+            "published owners line missing: \(lines)")
+    }
 }
