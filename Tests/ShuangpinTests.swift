@@ -228,6 +228,17 @@ final class ShuangpinTests: XCTestCase {
         XCTAssertEqual(
             PinyinDisplay.decode("womldmnk").pinyin,
             "womaidiannao")
+        // W dual mapping ia/ua (2026-12-17 lw
+        // decoded lua, 俩 unreachable): ia branch
+        // initials jqxld, ua elsewhere; yo likewise.
+        XCTAssertEqual(
+            PinyinDisplay.decode("lw").pinyin, "lia")
+        XCTAssertEqual(
+            PinyinDisplay.decode("dw").pinyin, "dia")
+        XCTAssertEqual(
+            PinyinDisplay.decode("gw").pinyin, "gua")
+        XCTAssertEqual(
+            PinyinDisplay.decode("yo").pinyin, "yo")
         let decoded = PinyinDisplay.decode("nihk")
         XCTAssertEqual(
             decoded.boundaries.map { $0.0 }, [0, 2, 5])

@@ -17,7 +17,7 @@ jin nian qu nian xian zai hou lai qian mian li mian wai bian pang bian zuo you d
 zao chen zhong wu pang wan ye li xing qi zhou mo jie ri sheng ri kuai le gao xing xi huan ai chi he shui cha fan cai rou yu
 che lu qiao men kou shou jiao yan jing er duo bi zi zui ba tou fa lian xin li qi liang liang
 sha wei zen yang na li tu shu guan xiao ri shui huo shan chuan tian kong yun yu xue feng lei dian tai yang yue liang xing guang
-gan duan piao dong ban suan chu qin yi nan nao mai nai""".split())
+gan duan piao dong ban suan chu qin yi nan nao mai nai lia dia yo""".split())
 # Replay-case syllables (gjdrpcld, 2026-12-17) keep
 # the full score band: the corrected-composition
 # word edges (gan dian 4034, ban duan 3881) sit

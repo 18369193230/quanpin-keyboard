@@ -46,7 +46,7 @@ def decode_pair(first, second):
         final = "iu"
     elif second == "w":
         final = ("a" if initial == "y"
-                 else "ia" if first in "jqx" else "ua")
+                 else "ia" if first in "jqxld" else "ua")
     elif second == "e":
         final = "e"
     elif second == "r":
@@ -61,7 +61,7 @@ def decode_pair(first, second):
     elif second == "i":
         final = "i"
     elif second == "o":
-        final = "o" if initial == "w" or first in "bpmf" else "uo"
+        final = "o" if initial in "wy" or first in "bpmf" else "uo"
     elif second == "p":
         final = "un"
     elif second == "a":

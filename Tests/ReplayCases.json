@@ -58,13 +58,13 @@
     },
     {
       "code": "womldmnl",
-      "expectInTop": [
-        [
-          "我买点奶",
-          5
-        ]
-      ],
-      "note": "2026-12-17 screenshot: wo'mai'dian'nai exact intent, corrected 我买电脑 took top on device; offline clean already top, fixture no-gram top5"
+      "expectTop": "我买点奶",
+      "note": "2026-12-17 screenshot: wo'mai'dian'nai exact intent, corrected 我买电脑 took top; corr clean-top cap"
+    },
+    {
+      "code": "lw",
+      "expectTop": "俩",
+      "note": "2026-12-17: lw decoded lua, lia/俩 unreachable; W ia branch"
     }
   ],
   "english": [

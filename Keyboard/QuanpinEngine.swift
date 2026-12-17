@@ -511,7 +511,7 @@ final class QuanpinEngine {
     /// lose to correction guesses. Mirror:
     /// tools/eval_quanpin.py BEAM_CLEAN_COMP
     /// (eval sentences/guards unchanged at 300).
-    private static let beamCleanCompBonus = 300
+    private static let beamCleanCompBonus = 0
 
     private static func cleanCompBonus(
         words: Int, syllables: Int, textCount: Int
@@ -4012,11 +4012,30 @@ final class QuanpinEngine {
                beamTopNorm <= Self.corrSegCleanMax {
                 corrIntercept = Self.corrSegBoostIntercept
             }
+            // Clean-top cap (2026-12-17 womldmnl:
+            // exact 我买点奶 lost top to corrected
+            // 我买电脑 -- boost intercept 3100 +
+            // corr norm beat clean norm + 3400
+            // whenever the clean composition is
+            // short-worded and norm-low, coherent
+            // or not). On a segmentable buffer the
+            // as-typed reading exists, so a
+            // correction may approach but never
+            // cross the clean top; illegal-segment
+            // typo buffers keep the uncapped boost
+            // (clean beam there is garbage).
+            let corrCap = (!segs.isEmpty
+                           || knownSeg != nil)
+                ? beamTopNorm.map {
+                    $0 + Self.segBeamIntercept - 50
+                } : nil
             for (text, score, _) in corrRows.prefix(24) {
-                offer(text,
-                      score + corrIntercept
-                          - misinputPen,
-                      n, .corrected)
+                var offered = score + corrIntercept
+                    - misinputPen
+                if let corrCap {
+                    offered = min(offered, corrCap)
+                }
+                offer(text, offered, n, .corrected)
             }
             cacheBypass = false
         }

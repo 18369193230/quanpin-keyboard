@@ -3707,8 +3707,14 @@ enum PinyinDisplay {
         case "q": final = "iu"
         case "w":
             if initial == "y" { final = "a" }
-            else if "jqx".contains(first) { final = "ia" }
-            else { final = "ua" }
+            // ia branch initials are jqx plus l/d
+            // (lia 俩 lw, dia 嗲 dw; dict code column
+            // sweep 2026-12-17: only dw/lw/lo/yo
+            // mismatched, lo stays luo -- 咯 has a
+            // luo row too).
+            else if "jqxld".contains(first) {
+                final = "ia"
+            } else { final = "ua" }
         case "e": final = "e"
         case "r": final = "uan"
         case "t": final = (first == "n" || first == "l") ? "üe" : "ue"
@@ -3717,8 +3723,11 @@ enum PinyinDisplay {
         case "u": final = "u"
         case "i": final = "i"
         case "o":
-            if initial == "w" { final = "o" }
-            else if "bpmf".contains(first) { final = "o" }
+            if initial == "w" || initial == "y" {
+                final = "o"
+            } else if "bpmf".contains(first) {
+                final = "o"
+            }
             else { final = "uo" }
         case "p": final = "un"
         case "a": final = "a"

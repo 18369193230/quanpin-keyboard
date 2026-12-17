@@ -391,7 +391,7 @@ BEAM_PARTICLE = _param("QP_BEAM_PARTICLE", 400)
 # correction guesses). Short clean beam compositions
 # (2+ words, 3-5 syllables, one char per syllable)
 # get a coherence bonus; corrected rows do not.
-BEAM_CLEAN_COMP = _param("QP_BEAM_CLEAN_COMP", 300)
+BEAM_CLEAN_COMP = _param("QP_BEAM_CLEAN_COMP", 0)
 # Long-composition typo batch (2026-12-16): corrected
 # compositions were scored on the beam normalised
 # scale (~800) against prefix exact words on the raw
@@ -2547,10 +2547,18 @@ class QuanpinEngine:
                         and beam_top_norm \
                         <= CORR_SEG_CLEAN_MAX:
                     corr_int = CORR_SEG_BOOST_INT
+            # Clean-top cap (2026-12-17 womldmnl):
+            # segmentable buffer, correction may
+            # approach but never cross clean top.
+            corr_cap = (beam_top_norm + SEG_BEAM_INT - 50
+                        if (segs or known_seg)
+                        and beam_top_norm is not None
+                        else None)
             for text, score, _c in corr_rows[:24]:
-                offer(text, score + corr_int
-                      - mis_pen,
-                      n, "corrected")
+                offered = score + corr_int - mis_pen
+                if corr_cap is not None:
+                    offered = min(offered, corr_cap)
+                offer(text, offered, n, "corrected")
         if not best:
             # Candidate list is never empty: fall back to the
             # commonest character for the first letter,
