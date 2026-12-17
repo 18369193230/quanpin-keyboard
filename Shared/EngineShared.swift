@@ -16,6 +16,17 @@ enum EngineConstants {
     /// Association admission floor for every lane
     /// (dictionary, model, cloud phrases).
     static let associationFloor = 4000
+    /// Stricter floor for on-device model phrases
+    /// only: 4000 admits ~88k dictionary words and
+    /// every generic phrase in the 2026-12-17 device
+    /// sample （当头 4566 / 眉头 4599 / 第一件事 4490 /
+    /// 行不行 4528) passed it. Dictionary collocation
+    /// and cloud lanes keep 4000 (they are anchored
+    /// to the last word / a stronger model); the 20M
+    /// decode must clear 4500 (~35k words) plus the
+    /// PMI gain gate in phrasesLocked. Fewer, related
+    /// phrases over a full bar of generic ones.
+    static let modelAssociationFloor = 4500
     /// Dictionary-collocation remainder gates;
     /// distinct from the addon neutral floor (3500
     /// in Engine) despite today's equal value.

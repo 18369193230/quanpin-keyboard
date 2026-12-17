@@ -477,6 +477,8 @@ final class VimeMLReranker {
                 phrases?.count ?? -1, ms,
                 PerfLog.footprintMB(),
                 (phrases ?? []).joined(separator: "/"))
+                + (self.lastPhraseGainMeta.isEmpty ? ""
+                   : " [" + self.lastPhraseGainMeta + "]")
             DispatchQueue.main.async { completion(phrases) }
         }
     }
@@ -1123,11 +1125,11 @@ final class VimeMLReranker {
             let head = ranked.filter {
                 seenHead.insert($0.text).inserted
             }.prefix(12)
+            var gain: [String: Double] = [:]
             if head.count > 2,
                let unconditional = scoreLocked(
                    context: "",
                    candidates: head.map(\.text)) {
-                var gain: [String: Double] = [:]
                 for (index, hyp) in head.enumerated() {
                     if let base = unconditional[index] {
                         gain[hyp.text] = (hyp.score - base)
@@ -1139,15 +1141,21 @@ final class VimeMLReranker {
                     // gain is largest exactly when the
                     // context is rare (onomatopoeia), where
                     // it reverse-rewarded context-specific
-                    // debris to the head of the bar.
+                    // debris to the head of the bar. Weight
+                    // 0.6 (was 0.3): at 0.3 the maximum
+                    // bonus was +0.45 rank points, too
+                    // small to sink generic phrases below
+                    // context-bound ones (2026-12-17
+                    // device sample: 当头/眉头/广告/行不行
+                    // all reached the bar).
                     func cappedGain(_ text: String) -> Double {
                         min(gain[text] ?? 0, 1.5)
                     }
                     ranked = ranked.sorted {
                         rankScore($0)
-                            + 0.3 * cappedGain($0.text)
+                            + 0.6 * cappedGain($0.text)
                             > rankScore($1)
-                            + 0.3 * cappedGain($1.text)
+                            + 0.6 * cappedGain($1.text)
                     }
                 }
             }
@@ -1165,8 +1173,29 @@ final class VimeMLReranker {
             // whenever the decode produced a real word.
             ranked = ranked.filter {
                 Engine.shared.dictionaryWordScore($0.text)
-                    >= EngineConstants.associationFloor
+                    >= EngineConstants.modelAssociationFloor
             }
+            // PMI gain gate: a phrase the context does
+            // not specifically predict (gain < 0.5
+            // nats/char over the empty-context prior)
+            // is generic filler, however fluent. User
+            // bar (2026-12-17): fewer phrases, but
+            // related ones; an empty slot beats an
+            // unrelated word. Phrases outside the
+            // rescored head have no gain evidence and
+            // drop too. Only when the rescore itself
+            // was unavailable (gain empty) does the
+            // old order stand -- association still
+            // runs either way.
+            if !gain.isEmpty {
+                ranked = ranked.filter {
+                    (gain[$0.text] ?? -Double.infinity) >= 0.5
+                }
+            }
+            lastPhraseGainMeta = ranked.prefix(8).map {
+                String(format: "%@ g=%.2f", $0.text,
+                       gain[$0.text] ?? 0)
+            }.joined(separator: "/")
             // Relative-confidence gate plus an absolute
             // floor: the old "always keep the best two"
             // guaranteed the two least-bad garbage
@@ -1219,31 +1248,6 @@ final class VimeMLReranker {
             // re-pools on demand.
             self?.phraseBoxPool = []
             self?.phraseStepScratch = nil
-        }
-    }
-
-    /// Idle-sweep variant of trimPrefill: drop only
-    /// the phrase scratch pool (~7MB), keep the
-    /// cached prefill so the next rerank does not
-    /// re-prefill. Long on-screen sessions never
-    /// hide, so the pool sat resident pinning arena
-    /// pages through every relief (2026-12-16
-    /// long-use mem 51.3/peak 53.7, allocated 80.1
-    /// vs inUse 31.3, reliefs 12, caches <1MB).
-    /// Completion runs on main after the release
-    /// and relief, so the caller's counted sweep
-    /// lands after the pages are actually free.
-    /// Association itself is untouched: the next
-    /// decode re-pools on demand, exactly as after
-    /// a hide.
-    func trimPhraseScratch(
-        completion: @escaping () -> Void
-    ) {
-        queue.async { [weak self] in
-            self?.phraseBoxPool = []
-            self?.phraseStepScratch = nil
-            ArenaRelief.boundary()
-            DispatchQueue.main.async { completion() }
         }
     }
 
@@ -1358,6 +1362,9 @@ final class VimeMLReranker {
     /// dropped-row counts of the last scoreLocked call. Written and
     /// read on 'queue' only; never feeds back into scoring.
     private var lastScoreMeta = ""
+    /// Diagnostics only: PMI gain per surviving phrase
+    /// of the last decode, for the PerfLog phrase line.
+    private var lastPhraseGainMeta = ""
 
     private func scoreLocked(context: String,
                              candidates: [String]) -> [Double?]? {

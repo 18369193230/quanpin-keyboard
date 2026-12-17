@@ -304,7 +304,7 @@ extension KeyboardViewController {
                 self.scheduleIdleArenaRelief()
                 return
             }
-            self.performArenaRelief(releaseScratch: true)
+            self.performArenaRelief()
         }
         idleReliefWork = work
         DispatchQueue.main.asyncAfter(
@@ -325,47 +325,33 @@ extension KeyboardViewController {
     /// cost is paid once per appearance, and every
     /// cache remains byte/count bounded by quota.
     /// Main-thread, throttled by callers to once/8s.
-    private func performArenaRelief(
-        releaseScratch: Bool = false
-    ) {
+    private func performArenaRelief() {
         lastIdleRelief = Date()
-        // Expand pool is reuse, not residence: at sweep
-        // time keep only a strip-sized warm set (device
-        // candBtn 108 in the mem 55.3 log, pool quota 96
-        // plus strip). Next expansion re-pools on demand,
-        // chunked, so no typing-path cost. Same quota
-        // mechanism as hide/close, tighter button cap;
-        // expand-full list clears through the registry.
+        // One pool quota everywhere (hide/close/sweep
+        // all keep 96): the sweep's tighter 32 cap
+        // freed buttons the next expansion re-pooled,
+        // and release/re-pool churn is exactly what
+        // the 1.0.27 allocsteps priced -- every
+        // subsystem boundary stepped allocated +4.0
+        // (one malloc segment) while inUse rose with
+        // first-touch resident pools. Expand-full
+        // list still clears through the registry.
         if !candidateExpanded {
-            trimExpandPoolsToQuota(buttonCap: 32)
+            trimExpandPoolsToQuota()
             cacheRegistry.clear(group: "expandFull")
         }
-        // Idle sweep releases the phrase scratch
-        // pool through the same trimPrefill mechanism
-        // hide uses, then counted relief after the
-        // pages are free. The pool was the largest
-        // on-screen transient resident (~7MB: 17 KV
-        // boxes + step key/value arrays) and pinned
-        // arena pages through every relief in long
-        // sessions. Commit sweep normally keeps it
-        // (lands right before the next association
-        // decode), but when fragmentation is over
-        // threshold the pool is exactly the live
-        // resident pinning the plateau (1.0.26 log:
-        // allocated 92.1, frag 63.8, reliefs 10,
-        // caches near zero), so release it there too;
-        // next decode re-pools on demand as after a
-        // hide. Association itself is untouched.
+        // Phrase scratch (~7MB KV boxes + step
+        // arrays) is NOT released here any more:
+        // 1.0.27 released it on fragmented commit
+        // sweeps and the next two phrase decodes
+        // each stepped +4.0 re-pooling into fresh
+        // segments interleaved with residents --
+        // release/re-pool ratchets allocated, a
+        // kept pool reuses its own pages. Scratch
+        // still dies on hide/pressure (trimPrefill),
+        // where no decode follows until re-appear.
         PerfLog.recordAllocStep("sweep")
-        let fragmented = ArenaRelief.fragmentationMB()
-            >= ArenaRelief.fragmentedThresholdMB
-        if releaseScratch || fragmented {
-            VimeMLReranker.shared.trimPhraseScratch {
-                ArenaRelief.boundary(counted: true)
-            }
-        } else {
-            ArenaRelief.boundary(counted: true)
-        }
+        ArenaRelief.boundary(counted: true)
     }
 
     /// Sentence-boundary sweep (2026-12-15 long-use log

@@ -371,6 +371,17 @@ enum PerfLog {
     private static var lastAllocStampMB: Double = -1
     static func recordAllocStep(_ subsystem: String) {
         let allocated = mallocAllocatedMB()
+        // 1.0.27 stamps: every subsystem boundary
+        // stepped exactly +4.0 (one malloc segment)
+        // while inUse also rose -- first-touch
+        // resident pools, not relief failing. But
+        // cloudMerge/expandClose/sweep all stamp on
+        // main and rerank/phrase on the model queue,
+        // so thread identity is the discriminator
+        // between per-thread magazine segments and
+        // plain working-set growth; record it (mach
+        // tid, stable per thread) plus frag.
+        let tid = pthread_mach_thread_np(pthread_self())
         lock.lock(); defer { lock.unlock() }
         guard lastAllocStampMB >= 0 else {
             lastAllocStampMB = allocated
@@ -379,9 +390,10 @@ enum PerfLog {
         guard abs(allocated - lastAllocStampMB) >= 2
         else { return }
         allocStepStamps.append(String(
-            format: "%@ %.1f->%.1f inUse=%.1f",
-            subsystem, lastAllocStampMB, allocated,
-            mallocInUseMB()))
+            format: "%@ tid=%u %.1f->%.1f inUse=%.1f frag=%.1f",
+            subsystem, tid, lastAllocStampMB, allocated,
+            mallocInUseMB(),
+            allocated - mallocInUseMB()))
         lastAllocStampMB = allocated
         if allocStepStamps.count > 16 {
             allocStepStamps.removeFirst(

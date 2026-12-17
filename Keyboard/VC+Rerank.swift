@@ -247,8 +247,28 @@ extension KeyboardViewController {
                         / Double(exactLogps.count)
                 func blend(_ slot: Int) -> Double {
                     let model = effectiveScores[slot] ?? 0
+                    // Context-length tiering (2026-12-17
+                    // audit of 15 device rerank samples):
+                    // every harmful top-1 flip was at empty
+                    // or near-empty context, where the model
+                    // score is a prior, not evidence; with
+                    // a real sentence of context the model
+                    // never flipped top-1 wrongly in the
+                    // sample. Exact lane already zeroes the
+                    // model term at empty context; beam
+                    // sentences keep half weight there (one
+                    // good flip, one bad in sample -- half
+                    // weight keeps clear verdicts, drops
+                    // near-tie churn), and the exact extra
+                    // term below only applies once the
+                    // context is a clause, not a word.
+                    let beamPriorFactor =
+                        context.isEmpty
+                        && head[slot].source == .beamClean
+                        ? 0.5 : 1.0
                     var key = model
                         * Self.rerankWeight(for: head[slot].source)
+                        * beamPriorFactor
                         + Double(head[slot].score)
                     if head[slot].source == .exact
                         || head[slot].source == .cloudDict {
@@ -271,10 +291,17 @@ extension KeyboardViewController {
                             // context a 2-char candidate
                             // scores 0 anyway).
                             key = Double(head[slot].score)
-                        } else {
+                        } else if context.count
+                            >= Self.rerankExactExtraMinContext {
                             key += Self.rerankExactExtraWeight
                                 * (model - exactMeanLogp)
                         }
+                        // Short context (1-5 chars): base
+                        // weight 200 only. A word or two of
+                        // context does not turn the model's
+                        // prior into evidence strong enough
+                        // for the 434 slope; near-tie exact
+                        // words still reorder at 200.
                     }
                     // Gram term: collocation score in [0, 2],
                     // same for every lane (lane isolation
@@ -578,6 +605,10 @@ extension KeyboardViewController {
     /// mean (see blend): 200 + 234 = 434 = 1000/ln(10),
     /// the dictionary score's log-prior slope.
     private static let rerankExactExtraWeight = 234.0
+    /// Minimum context length (chars) for the exact
+    /// extra term: below a clause the model score is
+    /// still mostly prior (see blend).
+    private static let rerankExactExtraMinContext = 6
     private static let rerankBeamWeight = 200.0
     private static let rerankCorrectionWeight = 200.0
 
@@ -701,8 +732,12 @@ extension KeyboardViewController {
                 // exact word looked like it won on a
                 // lower blend (dazi 沓子 bl=547 over
                 // 大字 641).
+                let beamPriorFactor = context.isEmpty
+                    && candidate.source == .beamClean
+                    ? 0.5 : 1.0
                 var blendValue = logp * rerankWeight(
                     for: candidate.source)
+                    * beamPriorFactor
                     + Double(candidate.score)
                     + gramTerm - penalty
                 if candidate.source == .exact
@@ -710,7 +745,8 @@ extension KeyboardViewController {
                     if context.isEmpty {
                         blendValue = Double(candidate.score)
                             + gramTerm
-                    } else {
+                    } else if context.count
+                        >= rerankExactExtraMinContext {
                         let exactLogps = head.indices.filter {
                             (head[$0].source == .exact
                                 || head[$0].source == .cloudDict)
