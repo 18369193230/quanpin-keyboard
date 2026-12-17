@@ -257,12 +257,25 @@ extension KeyboardViewController {
         // tree before building this one; they rebuild
         // on their next appear.
         var shedOther = false
-        for entry in Self.controllerRegistry {
-            guard let vc = entry.vc, vc !== self,
-                  vc.viewTreeBuilt else { continue }
-            vc.isOnScreen = false
-            vc.tearDownViewTree()
-            shedOther = true
+        // Drain before relief+rebuild: teardown's
+        // autoreleased UIKit/CA temporaries (constraints,
+        // recognizers, animations) otherwise stay live
+        // through the relief below, their pages cannot
+        // return, and this controller's rebuild then
+        // allocates in a fresh arena segment -- the
+        // +4.0MB allocated step per keyboard show/hide
+        // round on device (1.0.25 log: 84.1 -> 88.1 ->
+        // 92.1 across letters->letters rounds, mem and
+        // inUse flat). Same drain at every teardown
+        // site; relief only after the pool empties.
+        autoreleasepool {
+            for entry in Self.controllerRegistry {
+                guard let vc = entry.vc, vc !== self,
+                      vc.viewTreeBuilt else { continue }
+                vc.isOnScreen = false
+                vc.tearDownViewTree()
+                shedOther = true
+            }
         }
         if shedOther {
             ArenaRelief.boundary()
@@ -449,10 +462,12 @@ extension KeyboardViewController {
             // pressure is exactly when to shed them.
             // The on-screen controller is untouched.
             Self.controllerRegistry.removeAll { $0.vc == nil }
-            for entry in Self.controllerRegistry {
-                guard let vc = entry.vc, vc !== self,
-                      !vc.isOnScreen else { continue }
-                vc.tearDownViewTree()
+            autoreleasepool {
+                for entry in Self.controllerRegistry {
+                    guard let vc = entry.vc, vc !== self,
+                          !vc.isOnScreen else { continue }
+                    vc.tearDownViewTree()
+                }
             }
         } else {
             Engine.shared.trimCaches()
@@ -569,8 +584,33 @@ extension KeyboardViewController {
         // next appear. Done last so every cleanup
         // above still sees the built tree.
         isOnScreen = false
-        tearDownViewTree()
+        // Drain teardown temporaries before relief
+        // (see shedOther note): relief while the
+        // autoreleased tree pieces are still live
+        // returns nothing, and the next appear's
+        // rebuild steps allocated +4.0MB into a fresh
+        // segment every round (1.0.25 device log).
+        autoreleasepool {
+            tearDownViewTree()
+        }
         ArenaRelief.boundary()
+        // UIKit/CA deferred releases (layer backing,
+        // animation teardown) land after this
+        // runloop, past both the drain and the relief
+        // above; one settled relief next runloop,
+        // before the next appear rebuilds over those
+        // pages. Harmless if already re-shown: relief
+        // only returns free pages. The lifecycle stamp
+        // (existing 12-entry ring) prices whether the
+        // step now stops at hide instead of ratcheting
+        // per round.
+        DispatchQueue.main.async { [weak self] in
+            ArenaRelief.boundary()
+            if self?.isOnScreen != true {
+                PerfLog.recordLifecycle(
+                    "teardownSettled")
+            }
+        }
         // Recorded so a footprint spike at the next
         // controller's viewDidLoad can be attributed
         // (disappear teardown vs allocation between

@@ -1242,14 +1242,26 @@ final class SettingsPanelView: UIView {
             self?.onCopyPerfLog?()
             PerfLog.cacheLine = Engine.shared.cacheStats()
                 + QuanpinEngine.shared.cacheStats()
-            UIPasteboard.general.string = PerfLog.summary()
+            let summary = PerfLog.summary()
+            UIPasteboard.general.string = summary
             // Post-copy allocated stamp (see
             // onCopyPerfLog): if the arena step is
             // already here, it is the copy transient,
-            // not the panel return rebuild.
-            PerfLog.diagnoseLine += String(
+            // not the panel return rebuild. The stamp
+            // must ride in the copied text itself --
+            // appending it to diagnoseLine after
+            // summary() meant this copy never showed
+            // it (1.0.25 log) and the next copy showed
+            // the previous click's value. Second write
+            // carries summary + stamp; the stamp is
+            // taken after the first write, so it
+            // prices the copy transient.
+            let stamp = String(
                 format: " afterCopy allocated=%.1f",
                 PerfLog.mallocAllocatedMB())
+            PerfLog.diagnoseLine += stamp
+            UIPasteboard.general.string =
+                summary + "\ndiagnose:" + stamp
         }, for: .touchUpInside)
 
         func group(_ name: String, _ views: [UIView]) -> UIStackView {
