@@ -218,6 +218,16 @@ final class ShuangpinTests: XCTestCase {
             "zheshisha")
         XCTAssertEqual(
             PinyinDisplay.decode("ufme").pinyin, "shenme")
+        // 2026-12-17 womldmnl: natural code l=ai,
+        // k=ao (dict codes ml=买 nl=奶 nk=脑 dm=电);
+        // nl decoding to nai is correct (我买点奶);
+        // 我买电脑 on device was correction overreach.
+        XCTAssertEqual(
+            PinyinDisplay.decode("womldmnl").pinyin,
+            "womaidiannai")
+        XCTAssertEqual(
+            PinyinDisplay.decode("womldmnk").pinyin,
+            "womaidiannao")
         let decoded = PinyinDisplay.decode("nihk")
         XCTAssertEqual(
             decoded.boundaries.map { $0.0 }, [0, 2, 5])

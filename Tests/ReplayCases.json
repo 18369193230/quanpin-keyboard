@@ -50,6 +50,21 @@
       "code": "yebjiuqn",
       "expectTop": "夜班出勤",
       "note": "2026-12-17 screenshot: ye'ban'chu'qin strip 一般出勤/一半出勤/也难出勤 over 夜班出勤; clean composition vs one-edit guesses"
+    },
+    {
+      "code": "womldmnk",
+      "expectTop": "我买电脑",
+      "note": "2026-12-17: wo'mai'dian'nao clean code (k=ao)"
+    },
+    {
+      "code": "womldmnl",
+      "expectInTop": [
+        [
+          "我买点奶",
+          5
+        ]
+      ],
+      "note": "2026-12-17 screenshot: wo'mai'dian'nai exact intent, corrected 我买电脑 took top on device; offline clean already top, fixture no-gram top5"
     }
   ],
   "english": [
