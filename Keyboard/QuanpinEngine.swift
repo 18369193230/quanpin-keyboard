@@ -471,6 +471,34 @@ final class QuanpinEngine {
     private static let beamInitialsFloor = 4800
     private static let typoFinalBonus = 400
     private static let beamLastMultiBonus = 0
+    /// Particle-complement bonus (2026-12-17 device:
+    /// gj'de'pc'ld 干得漂亮 behind 干的/橄的/赶得/感的
+    /// 漂亮）: medial 得/地 (complement / adverbial
+    /// marker) carries grammatical evidence the 的
+    /// variant lacks, but 的's unigram frequency plus
+    /// 的+tail gram fragments systematically outscore
+    /// it in short compositions with no exact entry
+    /// (verb+de+2-char complement class: 的 variant
+    /// won 10/10 offline, gap 38-337). Normalised
+    /// term for short (<=5 syllable) compositions
+    /// containing a medial 得/地, fitted offline
+    /// (class top1 7->16/19 at 400, possessive guard
+    /// 我的朋友 and long 的-noun sentences unchanged;
+    /// unrestricted edge bonus broke those). Mirror:
+    /// tools/eval_quanpin.py BEAM_PARTICLE.
+    private static let beamParticleBonus = 400
+
+    private static func particleBonus(
+        text: String, syllables: Int
+    ) -> Int {
+        guard syllables <= 5, text.count >= 3 else {
+            return 0
+        }
+        let medial = text.dropFirst().dropLast()
+        return medial.contains("得")
+            || medial.contains("地")
+            ? beamParticleBonus : 0
+    }
 
     // MARK: - State
 
@@ -3096,11 +3124,22 @@ final class QuanpinEngine {
                 // garbage paths cover too few letters
                 // as full syllables to be a correction.
                 if state.evidence >= n - 2 {
-                    corrFull.append(
-                        (text(of: state), state.norm, n))
+                    let composed = text(of: state)
+                    corrFull.append((
+                        composed,
+                        state.norm + Self.particleBonus(
+                            text: composed,
+                            syllables: state.syllables),
+                        n))
                 }
             } else {
-                full.append((text(of: state), state.norm, n))
+                let composed = text(of: state)
+                full.append((
+                    composed,
+                    state.norm + Self.particleBonus(
+                        text: composed,
+                        syllables: state.syllables),
+                    n))
             }
         }
         var prefix: [(String, Int, Int)] = []
@@ -3111,9 +3150,14 @@ final class QuanpinEngine {
                 for state in states[pos].prefix(3)
                 where state.textCount > 0
                     && !state.corrected {
-                    prefix.append((text(of: state),
-                                   state.norm + Self.offPrefix,
-                                   pos))
+                    let composed = text(of: state)
+                    prefix.append((
+                        composed,
+                        state.norm + Self.offPrefix
+                            + Self.particleBonus(
+                                text: composed,
+                                syllables: state.syllables),
+                        pos))
                 }
             }
         }
@@ -3169,15 +3213,20 @@ final class QuanpinEngine {
                                   word: word),
                         max(0, 2000 - state.bonusTaken))
                     let total = state.total + eff + bonus
+                    let composed = text(of: state) + word
                     full.append((
-                        text(of: state) + word,
+                        composed,
                         Self.beamNormalised(
                             total: total,
                             words: state.words + 1,
                             syllables: state.syllables + 1,
                             bonusTaken: state.bonusTaken
                                 + bonus,
-                            lastSyllables: 1),
+                            lastSyllables: 1)
+                            + Self.particleBonus(
+                                text: composed,
+                                syllables:
+                                    state.syllables + 1),
                         n))
                 }
             }

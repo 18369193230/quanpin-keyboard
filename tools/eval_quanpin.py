@@ -366,6 +366,23 @@ INIT_FETCH = _param("QP_INIT_FETCH", 48)
 MIXED_LIMIT = _param("QP_MIXED_LIMIT", 24)
 TYPO_FINAL_PENALTY = _param("QP_TYPO_FINAL_PENALTY", -400)
 BEAM_LAST_MULTI = _param("QP_BEAM_LAST_MULTI", 0)
+# Particle-complement bonus (2026-12-17 device:
+# gj'de'pc'ld 干得漂亮 behind 干的/橄的/赶得/感的漂亮):
+# medial 得/地 (complement / adverbial marker)
+# carries grammatical evidence the 的 variant lacks,
+# but 的's unigram frequency (7886, commonest char)
+# plus 的+tail gram fragments systematically
+# outscore it in short compositions with no exact
+# entry (verb+de+2-char complement class: 的
+# variant won 10/10 offline, gap 38-337 normalised).
+# Normalised-score term for short (<=5 syllable)
+# compositions containing a medial 得/地. Long
+# sentences excluded: an unrestricted edge bonus
+# stacked per 得-final edge and broke 的-noun
+# sentences （我妈妈做的饭 -> 做得烦）. Possessive
+# guard （我的朋友） has no medial 得/地 variant
+# with de reading （我得 is dei), untouched.
+BEAM_PARTICLE = _param("QP_BEAM_PARTICLE", 400)
 # Long-composition typo batch (2026-12-16): corrected
 # compositions were scored on the beam normalised
 # scale (~800) against prefix exact words on the raw
@@ -1832,10 +1849,16 @@ class QuanpinEngine:
             # string, jin-tian beats jin-ti-an; without it
             # high-frequency single chars win every split.
             taken = state[5]
+            text = state[1]
+            particle = BEAM_PARTICLE if (
+                syl <= 5 and len(text) >= 3 and any(
+                    ch in "得地" for ch in text[1:-1])
+            ) else 0
             return int((total - BEAM_WORD_PENALTY * (words - 1))
                        / max(1, syl)) - BEAM_SYL_PENALTY * syl \
                 + int(BEAM_GRAM_EXTRA * taken / 100) \
-                + (BEAM_LAST_MULTI if state[6] >= 2 else 0)
+                + (BEAM_LAST_MULTI if state[6] >= 2 else 0) \
+                + particle
 
         full = []
         corr_full = []
