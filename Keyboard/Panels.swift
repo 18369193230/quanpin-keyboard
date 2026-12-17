@@ -1243,6 +1243,13 @@ final class SettingsPanelView: UIView {
             PerfLog.cacheLine = Engine.shared.cacheStats()
                 + QuanpinEngine.shared.cacheStats()
             UIPasteboard.general.string = PerfLog.summary()
+            // Post-copy allocated stamp (see
+            // onCopyPerfLog): if the arena step is
+            // already here, it is the copy transient,
+            // not the panel return rebuild.
+            PerfLog.diagnoseLine += String(
+                format: " afterCopy allocated=%.1f",
+                PerfLog.mallocAllocatedMB())
         }, for: .touchUpInside)
 
         func group(_ name: String, _ views: [UIView]) -> UIStackView {

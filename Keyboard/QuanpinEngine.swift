@@ -1294,6 +1294,91 @@ final class QuanpinEngine {
         return score
     }
 
+    /// Batch-fill charScoreCache for every character
+    /// in `words` with one chunked IN query instead
+    /// of one byWord SQL per uncached character.
+    /// Cold span stage (2026-12-17 log qp-span avg
+    /// 4.14 p95 14.09, compute-sp cold p95 20.96):
+    /// the first dangling-tail key's mixed lane
+    /// offers ~24 words whose 15-34 distinct
+    /// characters were all uncached, so
+    /// compositionBonus fired that many single-char
+    /// queries inside one span -- at the log's
+    /// ~0.55ms/query that is the span tail. Same
+    /// rows as byWord (top 4 per word by stored
+    /// score, window-capped inside SQL), same freq
+    /// max, same cache; only the fetch is batched.
+    /// Fixed 64-key chunks padded by repeating the
+    /// last key keep one statement-cache shape,
+    /// same as prefetchByPinyin.
+    private func prefetchCharScores(
+        forWords words: [String]
+    ) {
+        var missing: [Character] = []
+        var seen = Set<Character>()
+        for word in words where word.count >= 2 {
+            for ch in word
+            where charScoreCache[ch] == nil
+                && seen.insert(ch).inserted {
+                missing.append(ch)
+            }
+        }
+        if missing.isEmpty { return }
+        if !dbChecked { openDictionaryIfNeededLocked() }
+        let marks = Array(
+            repeating: "?", count: 64
+        ).joined(separator: ",")
+        var start = 0
+        while start < missing.count {
+            let chunk = Array(
+                missing[start..<min(
+                    start + 64, missing.count)])
+            start += chunk.count
+            var binds: [DictionaryDB.Bind] = chunk.map {
+                .text(String($0))
+            }
+            while binds.count < 64 {
+                binds.append(.text(String(chunk[0])))
+            }
+            binds.append(.int(64 * 4))
+            var best: [Character: Int] = [:]
+            let rows: [Row] = DictionaryDB.shared.query(
+                sql: "SELECT code, pinyin, word, score"
+                    + " FROM (SELECT code, pinyin, word,"
+                    + " score, ROW_NUMBER() OVER"
+                    + " (PARTITION BY word"
+                    + " ORDER BY score DESC) rn"
+                    + " FROM entries WHERE word IN ("
+                    + marks + ")) WHERE rn <= 4"
+                    + " ORDER BY score DESC LIMIT ?",
+                binds: binds) { stmt in
+                guard let cCode = sqlite3_column_text(
+                        stmt, 0),
+                      let cPinyin = sqlite3_column_text(
+                        stmt, 1),
+                      let cWord = sqlite3_column_text(
+                        stmt, 2)
+                else { return nil }
+                return Row(
+                    code: String(cString: cCode),
+                    pinyin: String(cString: cPinyin),
+                    word: String(cString: cWord),
+                    score: Int(sqlite3_column_int(
+                        stmt, 3)))
+            }
+            for row in rows {
+                guard let ch = row.word.first,
+                      row.word.count == 1 else { continue }
+                if row.freq > (best[ch] ?? Int.min) {
+                    best[ch] = row.freq
+                }
+            }
+            for ch in chunk {
+                charScoreCache[ch] = best[ch] ?? -1
+            }
+        }
+    }
+
     private func compositionBonus(word: String,
                                   dailyScore: Int,
                                   percent: Int) -> Int {
@@ -2284,11 +2369,22 @@ final class QuanpinEngine {
             // (2026-12-16 qp compute batch; the two-
             // letter low-band page keyed on limit>=120
             // no longer fires here, sweep included it).
+            // Collect first so compositionBonus char
+            // scores batch-prefetch (see
+            // prefetchCharScores); offer order and
+            // scores unchanged.
+            var initialsRows: [Row] = []
             forEachInitialsRow(span, limit: 48,
                                syllables: span.count) { row in
+                initialsRows.append(row)
+                return true
+            }
+            prefetchCharScores(
+                forWords: initialsRows.map(\.word))
+            for row in initialsRows {
                 if forBeam, span.count >= 5,
                    row.freq < Self.beamInitialsFloor {
-                    return true
+                    continue
                 }
                 offer(row.word, row.freq
                       + compositionBonus(
@@ -2297,7 +2393,6 @@ final class QuanpinEngine {
                           percent: Self.charBlendInitials)
                       + Self.offInitials + ambiguity,
                       span.count)
-                return true
             }
         }
         if allowInitials, span.count <= (forBeam ? 16 : 20) {
@@ -2310,6 +2405,11 @@ final class QuanpinEngine {
                 }]
             } ?? tokenizations(
                 span, maxTokens: forBeam ? 4 : 6)
+            // Collect across parses first so char
+            // scores batch-prefetch once per span
+            // (quanpin tokenizations offer the same
+            // characters parse after parse).
+            var mixedOffers: [(SpanWord, Int, Int)] = []
             for tokens in tokenParses {
                 guard tokens.count >= 2 else { continue }
                 let full = tokens.filter(\.isFullSyllable).count
@@ -2342,14 +2442,21 @@ final class QuanpinEngine {
                 // initials fetch depth above.
                 for word in mixedWords(
                     tokens, limit: min(limit, 24)) {
-                    offer(word.word, word.score
-                          + compositionBonus(
-                              word: word.word,
-                              dailyScore: word.score,
-                              percent: Self.charBlendMixed)
-                          + Self.offMixed - guessPenalty,
-                          word.syllables, fullLetters)
+                    mixedOffers.append(
+                        (word, fullLetters, guessPenalty))
                 }
+            }
+            prefetchCharScores(
+                forWords: mixedOffers.map { $0.0.word })
+            for (word, fullLetters, guessPenalty)
+                in mixedOffers {
+                offer(word.word, word.score
+                      + compositionBonus(
+                          word: word.word,
+                          dailyScore: word.score,
+                          percent: Self.charBlendMixed)
+                      + Self.offMixed - guessPenalty,
+                      word.syllables, fullLetters)
             }
         }
         if forBeam, allowInitials, span.count == 1,

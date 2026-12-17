@@ -1503,9 +1503,21 @@ extension KeyboardViewController {
             // Copy-click footprint stamp: separates the
             // panel's own residency from the diagnose
             // transient it triggers (diagnoseLine).
+            // allocated alongside mem: the 2026-12-17
+            // 1.0.24 log's arena step (84.1 -> 88.1)
+            // landed during the settings dwell, before
+            // settings->letters was even tapped, and
+            // later panel switches never stepped again.
+            // The copy transient (summary + pasteboard
+            // + diagnose) is the one large allocation
+            // in that dwell; stamp allocated before it
+            // here and after it in the button action so
+            // the next log prices copy vs dwell.
             PerfLog.diagnoseLine = String(
-                format: "diagnose: copyClick mem=%.1fMB",
-                PerfLog.footprintMB())
+                format: "diagnose: copyClick mem=%.1fMB"
+                    + " allocated=%.1f",
+                PerfLog.footprintMB(),
+                PerfLog.mallocAllocatedMB())
             self?.publishSubsystemStats()
             VimeMLReranker.shared.diagnoseOnDemand()
         }
