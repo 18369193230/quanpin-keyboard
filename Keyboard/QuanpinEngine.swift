@@ -263,17 +263,28 @@ final class QuanpinEngine {
     /// the clean reading stays top. Mirror:
     /// CORR_SEG_MARGIN_MAX.
     private static let corrSegMarginMax = 550
-    /// Boost intercept lowered 3100 -> 2900
-    /// (2026-12-17 device baishiwanzi: expand grid
-    /// flooded with corrected 还是丸子/该是丸子 over
-    /// the clean 百十万字 reading -- user: 纠错有点
-    /// 重）. At 3100 a boosted corrected row
-    /// (norm ~819) lands ~3919, over a coherent
-    /// clean composition (~3775); at 2900 it lands
-    /// ~3719, under it, while the gj'dr'pc'ld case
-    /// (clean norm 146, corr 695) still reaches the
-    /// head: 2900+695=3595 > 3400+146=3546.
-    private static let corrSegBoostIntercept = 2900
+    /// Boost split by clean coherence (2026-12-17
+    /// device baishiwanzi vs CI replay gjdrpcld: no
+    /// single intercept separates them -- flat 3100
+    /// floods the coherent clean 百十万字 composition
+    /// with corrected 还是丸子 (norm ~819 lands ~3919
+    /// over clean ~3775), flat 2900 drops the
+    /// gjdrpcld 干点漂亮 recovery out of top5
+    /// (corrected 3557 under clean stitching 3666 on
+    /// the fixture dict; the earlier 3595 > 3546
+    /// norm arithmetic used the wrong clean top).
+    /// The clean path shape separates them:
+    /// baishiwanzi clean top is a coherent two-word
+    /// composition （百十+万字）, gjdrpcld clean top is
+    /// single-char stitching （感+断+漂亮）. A coherent
+    /// clean path (two-word, 3-5 syllables) within
+    /// corrSegCoherentWindow of the clean top norm
+    /// gets the lower boost; incoherent clean gets
+    /// the full one. Mirror: CORR_SEG_BOOST_INT /
+    /// CORR_SEG_BOOST_COH_INT / CORR_SEG_COH_WINDOW.
+    private static let corrSegBoostIntercept = 3100
+    private static let corrSegBoostCoherentIntercept = 2900
+    private static let corrSegCoherentWindow = 150
     private static let corrSegCleanMax = 400
     /// One-edit exact-word correction penalty.
     private static let typoExactPenalty = 1200
@@ -352,6 +363,18 @@ final class QuanpinEngine {
     private static let exactComp2Percent = 50
     private static let exactComp2MinChar = 5400
     private static let exactComp2GapMin = 2000
+    /// Weak-tier bonus cap (2026-12-17 CI replay
+    /// womldmnk: uncapped, 我卖 row 3887 with chars
+    /// 7470/5482 earned +1294 and inverted over the
+    /// commoner 我买 row 4652 -- the gap bonus is
+    /// anti-frequency among same-pinyin productive
+    /// words, the rarer row earns more). Capping at
+    /// 650 keeps 我买电脑 top on fixture and merged
+    /// dicts while 整句出 still improves rank
+    /// 21 -> 12 (uncapped 6); percent cut to 25 was
+    /// worse (sentences/passed both lower).
+    /// Mirror: EXACT_COMP2_CAP.
+    private static let exactComp2Cap = 650
     /// Beam word-edge soft cap divisor: the hard cap
     /// flattened every edge above 5200 to one score
     /// (kjkj/guandog whole rows tied, order by text).
@@ -1467,7 +1490,8 @@ final class QuanpinEngine {
         }
         if comp2, minChar >= Self.exactComp2MinChar,
            gap >= Self.exactComp2GapMin {
-            return Self.exactComp2Percent * gap / 100
+            return min(Self.exactComp2Cap,
+                       Self.exactComp2Percent * gap / 100)
         }
         return 0
     }
@@ -2745,7 +2769,8 @@ final class QuanpinEngine {
         boundaries: [Int]? = nil
     ) -> (full: [(String, Int, Int)],
           prefix: [(String, Int, Int)],
-          corrFull: [(String, Int, Int)]) {
+          corrFull: [(String, Int, Int)],
+          coherentNorm: Int?) {
         let chars = Array(buf)
         let n = chars.count
         // A buffer that splits cleanly into syllables is
@@ -3520,6 +3545,7 @@ final class QuanpinEngine {
         }
         var full: [(String, Int, Int)] = []
         var corrFull: [(String, Int, Int)] = []
+        var coherentNorm: Int?
         for state in states[n] where state.words >= 2 {
             // 1-word paths are the exact lane.
             if state.corrected {
@@ -3537,16 +3563,25 @@ final class QuanpinEngine {
                 }
             } else {
                 let composed = text(of: state)
-                full.append((
-                    composed,
-                    state.norm + Self.particleBonus(
+                let norm = state.norm
+                    + Self.particleBonus(
                         text: composed,
                         syllables: state.syllables)
-                        + Self.cleanCompBonus(
-                            words: state.words,
-                            syllables: state.syllables,
-                            textCount: state.textCount),
-                    n))
+                    + Self.cleanCompBonus(
+                        words: state.words,
+                        syllables: state.syllables,
+                        textCount: state.textCount)
+                full.append((composed, norm, n))
+                // Coherent clean composition shape
+                // (see corrSegBoostIntercept): two
+                // word edges, 3-5 syllables, one char
+                // per syllable.
+                if state.words == 2,
+                   (3...5).contains(state.syllables),
+                   state.textCount == state.syllables {
+                    coherentNorm = max(
+                        coherentNorm ?? norm, norm)
+                }
             }
         }
         var prefix: [(String, Int, Int)] = []
@@ -3649,7 +3684,7 @@ final class QuanpinEngine {
             }
             break
         }
-        return (full, prefix, corrFull)
+        return (full, prefix, corrFull, coherentNorm)
     }
 
     // MARK: - Tail completion (niha -> ni hao)
@@ -3885,6 +3920,7 @@ final class QuanpinEngine {
         var bestExactEvidence: Int?
         var corrRows: [(String, Int, Int)] = []
         var beamTopNorm: Int?
+        var beamCoherentNorm: Int?
         var misinputPen = 0
 
         // Stage attribution (qp- prefix): this engine had
@@ -4019,13 +4055,15 @@ final class QuanpinEngine {
                     || (!segs.isEmpty && !fullExactCoverage
                         && (knownSeg.map { $0.count <= 6 }
                             ?? (n <= Self.typoSegMaxLetters))))
-                let (full, prefix, corr) = beam(
+                let (full, prefix, corr,
+                     coherentNorm) = beam(
                     buf, previous: previousWord,
                     allowInitials: segs.isEmpty,
                     corrected: corrIntent,
                     boundaries: boundaries)
                 corrRows = corr
                 beamTopNorm = full.map(\.1).max()
+                beamCoherentNorm = coherentNorm
                 var intercept: Int
                 if jianpin || (segs.isEmpty
                                && coverage * 2 <= n) {
@@ -4394,7 +4432,12 @@ final class QuanpinEngine {
                corrTop - beamTopNorm
                    <= Self.corrSegMarginMax,
                beamTopNorm <= Self.corrSegCleanMax {
-                corrIntercept = Self.corrSegBoostIntercept
+                corrIntercept = beamCoherentNorm.map {
+                    $0 >= beamTopNorm
+                        - Self.corrSegCoherentWindow
+                } == true
+                    ? Self.corrSegBoostCoherentIntercept
+                    : Self.corrSegBoostIntercept
             }
             for (text, score, _) in corrRows.prefix(24) {
                 offer(text,

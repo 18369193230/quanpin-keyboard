@@ -1220,3 +1220,47 @@ Fix, two parts, no case rules:
    still heads: 3595 > 3546.
 Number/measure sweep （三六九/十几万/两百万/十万个/
 一句话/两句话） all rank 0 before and after.
+
+## 2026-12-17 CI replay failures (gjdrpcld / womldmnk)
+
+1.0.30 CI ReplayTests failed two cases. Root causes
+separated by env ablation on the fixture dict (CI
+dict is the fixture subset, no gram -- offline
+merged.db numbers do not transfer):
+1. gjdrpcld 干点漂亮 out of top5 = corrSegBoost
+   flat 2900, not the weak tier (comp2=0 identical
+   top). Corrected 3557 under clean stitching
+   感断漂亮 3666; the earlier 3595 > 3546 claim used
+   the wrong clean top. Flat 3100 fixes it (rank 0
+   fixture, 4 merged) but floods device
+   baishiwanzi. No single intercept separates:
+   fixture gj needs >=3010, device baishi <=2956.
+   Clean path shape does: baishiwanzi clean top is
+   a coherent two-word composition （百十+万字）,
+   gjdrpcld clean top is single-char stitching
+   （感+断+漂亮）. Boost split: coherent clean path
+   (words==2, 3-5 syllables, char==syllable) within
+   150 of clean top norm -> 2900, else 3100.
+   beam() returns coherentNorm alongside full.
+2. womldmnk 我卖电脑 over 我买电脑 = weak tier
+   uncapped: 我卖 row 3887, chars 7470/5482, gap
+   2589, bonus +1294 inverts over 我买 row 4652
+   (gap bonus is anti-frequency among same-pinyin
+   productive words). Weak-tier bonus capped at
+   650 (percent cut to 25 rejected: passed 13/20
+   vs cap 14/20, sentences lower). Cap sweep
+   500/650/700/750/800: womai fixture rank
+   0/0/0/0/1, zhengjuchu merged rank 13/12/11/10/9
+   (no-comp2 baseline 21, uncapped 6).
+Numbers after fix (fixture / merged): gjdrpcld
+干点漂亮 rank 0 / 4, womldmnk 我买电脑 rank 0 / 0,
+zhengjuchu 整句出 - / 12, baishiwanzi 百十万字
+- / 2 (corrected rows not in top). eval_quanpin
+merged gram-off: passed 14/20, sentences top1
+8/33 top3 10/33 (uncapped+flat2900: 14/20, 9/11 --
+one sentence traded for the replay case).
+eval_audit merged full: typo/typo-vowel/typo-long
+identical to baseline; comp4-typo fit top1
+16 -> 17, test 26 -> 27 (top5 46 -> 49);
+composition fit 84 -> 98, test 80 -> 94;
+partialAboveFull 0 everywhere.

@@ -98,8 +98,16 @@ EXACT_COMP_GAPMIN = _param("QP_EXACT_COMP_GAPMIN", 3000)
 # under the strong tier, so the productive reading got
 # no bonus while lexicalised homophones 证据/政局 won).
 # Same evidence at lower confidence: chars >= 5400 and
-# gap >= 2000 earn a smaller share. Fitted below.
+# gap >= 2000 earn a smaller share. Bonus capped
+# (2026-12-17 CI replay womldmnk: uncapped, 我卖
+# row 3887 chars 7470/5482 earned +1294 and
+# inverted over commoner 我买 4652 -- gap bonus is
+# anti-frequency among same-pinyin productive
+# words). Cap 650: 我买电脑 top on fixture+merged,
+# 整句出 rank 21 -> 12 (uncapped 6), passed 14/20
+# (percent cut to 25: 13/20, sentences lower).
 EXACT_COMP2 = _param("QP_EXACT_COMP2", 50)
+EXACT_COMP2_CAP = _param("QP_EXACT_COMP2_CAP", 650)
 EXACT_COMP2_MINCHAR = _param("QP_EXACT_COMP2_MINCHAR", 5400)
 EXACT_COMP2_GAPMIN = _param("QP_EXACT_COMP2_GAPMIN", 2000)
 OFF_TAIL = _param("QP_OFF_TAIL", -800)
@@ -498,11 +506,22 @@ CORR_SEG_MARGIN = _param("QP_CORR_SEG_MARGIN", 250)
 # （干点漂亮 margin ~391). Above the ceiling the
 # base intercept applies and clean stays top.
 CORR_SEG_MARGIN_MAX = _param("QP_CORR_SEG_MARGIN_MAX", 550)
-# Lowered 3100 -> 2900 (2026-12-17 baishiwanzi:
-# boosted corrected rows flooded over the clean
-# 百十万字 reading; 2900 keeps the gj'dr'pc'ld
-# recovery above its clean top, see Swift comment).
-CORR_SEG_BOOST_INT = _param("QP_CORR_SEG_BOOST_INT", 2900)
+# Boost split by clean coherence (2026-12-17 CI
+# replay: flat 2900 dropped gjdrpcld 干点漂亮 out
+# of top5 -- corrected 3557 under clean stitching
+# 3666 on the fixture dict; flat 3100 floods the
+# device baishiwanzi clean 百十万字 composition).
+# No single intercept separates them; the clean
+# path shape does: baishiwanzi clean top is a
+# coherent two-word composition （百十+万字）, the
+# gjdrpcld clean top is single-char stitching
+# （感+断+漂亮）. Coherent clean (two-word path
+# within the window of the clean top norm) gets
+# the lower boost, incoherent clean the full one.
+CORR_SEG_BOOST_INT = _param("QP_CORR_SEG_BOOST_INT", 3100)
+CORR_SEG_BOOST_COH_INT = _param(
+    "QP_CORR_SEG_BOOST_COH_INT", 2900)
+CORR_SEG_COH_WINDOW = _param("QP_CORR_SEG_COH_WINDOW", 150)
 # Boost only when the clean composition is also
 # weak in absolute terms; a strong clean reading
 # (norm > 400) is a coherent phrase whose corrected
@@ -1353,8 +1372,10 @@ class QuanpinEngine:
                         elif avg is not None and EXACT_COMP2 and comp2 \
                                 and minchar >= EXACT_COMP2_MINCHAR \
                                 and avg - d >= EXACT_COMP2_GAPMIN:
-                            bonus += int(EXACT_COMP2
-                                         * (avg - d) / 100)
+                            bonus += min(
+                                EXACT_COMP2_CAP,
+                                int(EXACT_COMP2
+                                    * (avg - d) / 100))
                     offer(word, daily(score, word) + bonus
                           + OFF_FUZZY * subs, len(seg),
                           len(span),
@@ -2025,6 +2046,7 @@ class QuanpinEngine:
 
         full = []
         corr_full = []
+        coherent_norm = None
         for state in states.get(n, []):
             if state[2] >= 2:  # 1-word paths are the exact lane
                 row = (state[1], normalised(state), n)
@@ -2033,6 +2055,11 @@ class QuanpinEngine:
                         corr_full.append(row)
                 else:
                     full.append(row)
+                    if state[2] == 2 and 3 <= state[3] <= 5 \
+                            and len(state[1]) == state[3]:
+                        coherent_norm = row[1] \
+                            if coherent_norm is None \
+                            else max(coherent_norm, row[1])
         prefix = []
         for pos in (boundaries[1:-1] if boundaries
                     else range(2, n)):
@@ -2109,7 +2136,7 @@ class QuanpinEngine:
                     full.append((new[1],
                                  normalised(new), n))
             break
-        return full, prefix, corr_full
+        return full, prefix, corr_full, coherent_norm
 
     # ---- tail completion (niha -> ni hao) ----
 
@@ -2384,7 +2411,7 @@ class QuanpinEngine:
                         and (len(known_seg) <= 6
                              if known_seg is not None
                              else n <= TYPO_SEG_MAXN)))
-                full, prefix, corr_rows = self.beam(
+                full, prefix, corr_rows, coherent_norm = self.beam(
                     buf, previous, corrected=corr_intent,
                     boundaries=boundaries)
                 if full:
@@ -2697,7 +2724,11 @@ class QuanpinEngine:
                         <= CORR_SEG_MARGIN_MAX \
                         and beam_top_norm \
                         <= CORR_SEG_CLEAN_MAX:
-                    corr_int = CORR_SEG_BOOST_INT
+                    corr_int = CORR_SEG_BOOST_COH_INT \
+                        if coherent_norm is not None \
+                        and coherent_norm \
+                        >= beam_top_norm - CORR_SEG_COH_WINDOW \
+                        else CORR_SEG_BOOST_INT
             for text, score, _c in corr_rows[:24]:
                 offer(text, score + corr_int
                       - mis_pen,
