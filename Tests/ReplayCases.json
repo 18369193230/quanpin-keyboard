@@ -36,10 +36,10 @@
       "expectInTop": [
         [
           "干点漂亮",
-          10
+          5
         ]
       ],
-      "note": "2026-12-17 screenshot: gan-duan-piao-liang expand all incoherent stitchings, corrected composition never admitted; corr clean-top cap (2026-12-17) puts it below clean head in fixture, device gram promotion is the top5 path"
+      "note": "2026-12-17 screenshot: gan-duan-piao-liang expand all incoherent stitchings, corrected composition never admitted"
     },
     {
       "code": "gjdepcld",
@@ -64,7 +64,7 @@
           5
         ]
       ],
-      "note": "2026-12-17 screenshot: wo'mai'dian'nai exact intent, corrected 我买电脑 took top; corr clean-top cap, fixture no-gram clean head 我卖点奶"
+      "note": "2026-12-17 screenshot: wo'mai'dian'nai exact intent, corrected 我买电脑 took top; corr margin ceiling, fixture no-gram clean head 我卖点奶"
     },
     {
       "code": "lw",

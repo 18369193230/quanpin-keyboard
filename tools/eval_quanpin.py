@@ -459,6 +459,14 @@ CORR_BEAM = _param("QP_CORR_BEAM", 1)
 # comp4-typo fit (typo recovery vs clean4 guard),
 # verified on test; see FITTING.md.
 CORR_SEG_MARGIN = _param("QP_CORR_SEG_MARGIN", 250)
+# Margin ceiling (2026-12-17 womldmnl): a huge
+# margin means the corrected reading is a common
+# phrase one syllable away from an exact clean
+# composition -- the overreach trap （我买电脑 over
+# 我买点奶, margin ~1100) vs composition typo
+# （干点漂亮 margin ~549). Above the ceiling the
+# base intercept applies and clean stays top.
+CORR_SEG_MARGIN_MAX = _param("QP_CORR_SEG_MARGIN_MAX", 700)
 CORR_SEG_BOOST_INT = _param("QP_CORR_SEG_BOOST_INT", 3100)
 # Boost only when the clean composition is also
 # weak in absolute terms; a strong clean reading
@@ -2542,23 +2550,16 @@ class QuanpinEngine:
             if corr_rows and beam_top_norm is not None:
                 corr_top = max(
                     sc for _t, sc, _c in corr_rows)
-                if corr_top - beam_top_norm \
-                        >= CORR_SEG_MARGIN \
+                if CORR_SEG_MARGIN \
+                        <= corr_top - beam_top_norm \
+                        <= CORR_SEG_MARGIN_MAX \
                         and beam_top_norm \
                         <= CORR_SEG_CLEAN_MAX:
                     corr_int = CORR_SEG_BOOST_INT
-            # Clean-top cap (2026-12-17 womldmnl):
-            # segmentable buffer, correction may
-            # approach but never cross clean top.
-            corr_cap = (beam_top_norm + SEG_BEAM_INT - 50
-                        if (segs or known_seg)
-                        and beam_top_norm is not None
-                        else None)
             for text, score, _c in corr_rows[:24]:
-                offered = score + corr_int - mis_pen
-                if corr_cap is not None:
-                    offered = min(offered, corr_cap)
-                offer(text, offered, n, "corrected")
+                offer(text, score + corr_int
+                      - mis_pen,
+                      n, "corrected")
         if not best:
             # Candidate list is never empty: fall back to the
             # commonest character for the first letter,

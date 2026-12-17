@@ -252,6 +252,17 @@ final class QuanpinEngine {
     /// reach the head. Fitted on comp4-typo fit,
     /// verified on test (tools/FITTING.md).
     private static let corrSegMargin = 250
+    /// Margin ceiling (2026-12-17 womldmnl): a
+    /// huge margin means the corrected reading
+    /// is a common phrase one syllable away
+    /// from an exact clean composition -- the
+    /// overreach trap （我买电脑 over 我买点奶，
+    /// margin ~1100) vs composition typo
+    /// （干点漂亮 margin ~549). Above the
+    /// ceiling the base intercept applies and
+    /// the clean reading stays top. Mirror:
+    /// CORR_SEG_MARGIN_MAX.
+    private static let corrSegMarginMax = 700
     private static let corrSegBoostIntercept = 3100
     private static let corrSegCleanMax = 400
     /// One-edit exact-word correction penalty.
@@ -4009,33 +4020,16 @@ final class QuanpinEngine {
                let beamTopNorm,
                corrTop - beamTopNorm
                    >= Self.corrSegMargin,
+               corrTop - beamTopNorm
+                   <= Self.corrSegMarginMax,
                beamTopNorm <= Self.corrSegCleanMax {
                 corrIntercept = Self.corrSegBoostIntercept
             }
-            // Clean-top cap (2026-12-17 womldmnl:
-            // exact 我买点奶 lost top to corrected
-            // 我买电脑 -- boost intercept 3100 +
-            // corr norm beat clean norm + 3400
-            // whenever the clean composition is
-            // short-worded and norm-low, coherent
-            // or not). On a segmentable buffer the
-            // as-typed reading exists, so a
-            // correction may approach but never
-            // cross the clean top; illegal-segment
-            // typo buffers keep the uncapped boost
-            // (clean beam there is garbage).
-            let corrCap = (segmentable
-                           || knownSeg != nil)
-                ? beamTopNorm.map {
-                    $0 + Self.segBeamIntercept - 50
-                } : nil
             for (text, score, _) in corrRows.prefix(24) {
-                var offered = score + corrIntercept
-                    - misinputPen
-                if let corrCap {
-                    offered = min(offered, corrCap)
-                }
-                offer(text, offered, n, .corrected)
+                offer(text,
+                      score + corrIntercept
+                          - misinputPen,
+                      n, .corrected)
             }
             cacheBypass = false
         }
