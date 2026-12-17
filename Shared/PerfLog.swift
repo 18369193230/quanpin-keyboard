@@ -111,14 +111,25 @@ enum PerfLog {
     static func formatOwners(
         bgOn: Bool, bgBitmapKB: Int,
         bgLayerAttached: Bool, viewCount: Int,
-        modelState: String
+        modelState: String,
+        treesBuilt: Int = -1, poolButtons: Int = -1,
+        stripButtons: Int = -1
     ) -> String {
+        // trees/pool/strip (2026-12-17 typing log
+        // mem 60.5/frag 71.3/vc=4): vc alone cannot
+        // say whether retained controllers still hold
+        // view trees, nor how much of the arena the
+        // expand pool + strip pin. Fixed fields,
+        // still capped (200) like every probe line.
         let line = "owners: bg=\(bgOn ? "on" : "off")"
             + " bgBitmap=\(bgBitmapKB)KB"
             + " bgLayer=\(bgLayerAttached ? "attached" : "detached")"
             + " views=\(viewCount)"
             + " model=\(modelState)"
-        return String(line.prefix(160))
+            + " trees=\(treesBuilt)"
+            + " pool=\(poolButtons)"
+            + " strip=\(stripButtons)"
+        return String(line.prefix(200))
     }
     // Panel open/close footprint snapshots (last 12), so a
     // footprint jump can be attributed to a panel transition

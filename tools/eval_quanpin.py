@@ -383,6 +383,15 @@ BEAM_LAST_MULTI = _param("QP_BEAM_LAST_MULTI", 0)
 # guard （我的朋友） has no medial 得/地 variant
 # with de reading （我得 is dei), untouched.
 BEAM_PARTICLE = _param("QP_BEAM_PARTICLE", 400)
+# Clean-composition coherence (2026-12-17 device
+# ye'ban'chu'qin: clean 夜班出勤 4th under one-edit
+# 一般出勤/一半出勤/也难出勤; offline clean already
+# 1st, so the device gap is corrected/rerank-side --
+# as-typed multi-word compositions must not lose to
+# correction guesses). Short clean beam compositions
+# (2+ words, 3-5 syllables, one char per syllable)
+# get a coherence bonus; corrected rows do not.
+BEAM_CLEAN_COMP = _param("QP_BEAM_CLEAN_COMP", 300)
 # Long-composition typo batch (2026-12-16): corrected
 # compositions were scored on the beam normalised
 # scale (~800) against prefix exact words on the raw
@@ -1854,11 +1863,15 @@ class QuanpinEngine:
                 syl <= 5 and len(text) >= 3 and any(
                     ch in "得地" for ch in text[1:-1])
             ) else 0
+            clean_comp = BEAM_CLEAN_COMP if (
+                not state[7] and words >= 2
+                and 3 <= syl <= 5 and len(text) == syl
+            ) else 0
             return int((total - BEAM_WORD_PENALTY * (words - 1))
                        / max(1, syl)) - BEAM_SYL_PENALTY * syl \
                 + int(BEAM_GRAM_EXTRA * taken / 100) \
                 + (BEAM_LAST_MULTI if state[6] >= 2 else 0) \
-                + particle
+                + particle + clean_comp
 
         full = []
         corr_full = []

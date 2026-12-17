@@ -527,7 +527,15 @@ extension KeyboardViewController {
             bgLayerAttached:
                 backgroundImageView.superview != nil,
             viewCount: PerfLog.currentViewCount,
-            modelState: VimeMLReranker.shared.debugState)
+            modelState: VimeMLReranker.shared.debugState,
+            treesBuilt: Self.controllerRegistry
+                .filter { $0.vc?.viewTreeBuilt == true }
+                .count,
+            poolButtons: expandButtonPool.count
+                + expandRowPool.count
+                + expandSeparatorPool.count
+                + expandSidebarPool.count,
+            stripButtons: stripButtons.count)
     }
 
     override func viewWillDisappear(_ animated: Bool) {

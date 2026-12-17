@@ -500,6 +500,27 @@ final class QuanpinEngine {
             ? beamParticleBonus : 0
     }
 
+    /// Clean-composition coherence (2026-12-17
+    /// device ye'ban'chu'qin: clean 夜班出勤 4th
+    /// under one-edit 一般出勤/一半出勤/也难出勤;
+    /// offline clean already 1st, so the device
+    /// gap is corrected/rerank-side). Short clean
+    /// multi-word compositions get a coherence
+    /// bonus; corrected rows never do, so an
+    /// as-typed exact-word composition does not
+    /// lose to correction guesses. Mirror:
+    /// tools/eval_quanpin.py BEAM_CLEAN_COMP
+    /// (eval sentences/guards unchanged at 300).
+    private static let beamCleanCompBonus = 300
+
+    private static func cleanCompBonus(
+        words: Int, syllables: Int, textCount: Int
+    ) -> Int {
+        words >= 2 && (3...5).contains(syllables)
+            && textCount == syllables
+            ? beamCleanCompBonus : 0
+    }
+
     // MARK: - State
 
     private let lock = NSLock()
@@ -3138,7 +3159,11 @@ final class QuanpinEngine {
                     composed,
                     state.norm + Self.particleBonus(
                         text: composed,
-                        syllables: state.syllables),
+                        syllables: state.syllables)
+                        + Self.cleanCompBonus(
+                            words: state.words,
+                            syllables: state.syllables,
+                            textCount: state.textCount),
                     n))
             }
         }
@@ -3156,7 +3181,11 @@ final class QuanpinEngine {
                         state.norm + Self.offPrefix
                             + Self.particleBonus(
                                 text: composed,
-                                syllables: state.syllables),
+                                syllables: state.syllables)
+                            + Self.cleanCompBonus(
+                                words: state.words,
+                                syllables: state.syllables,
+                                textCount: state.textCount),
                         pos))
                 }
             }
@@ -3226,7 +3255,13 @@ final class QuanpinEngine {
                             + Self.particleBonus(
                                 text: composed,
                                 syllables:
-                                    state.syllables + 1),
+                                    state.syllables + 1)
+                            + Self.cleanCompBonus(
+                                words: state.words + 1,
+                                syllables:
+                                    state.syllables + 1,
+                                textCount:
+                                    state.textCount + 1),
                         n))
                 }
             }

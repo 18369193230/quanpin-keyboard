@@ -26,7 +26,7 @@ final class ProbeTests: XCTestCase {
             bgOn: true, bgBitmapKB: Int.max / 1024,
             bgLayerAttached: true, viewCount: Int.max,
             modelState: String(repeating: "x", count: 500))
-        XCTAssertLessThanOrEqual(line.count, 160)
+        XCTAssertLessThanOrEqual(line.count, 200)
     }
 
     /// 2026-12-17 device cold-start log had no
@@ -53,7 +53,8 @@ final class ProbeTests: XCTestCase {
             lines.contains(
                 "owners: bg=off bgBitmap=0KB"
                     + " bgLayer=detached views=42"
-                    + " model=unloaded"),
+                    + " model=unloaded trees=-1"
+                    + " pool=-1 strip=-1"),
             "published owners line missing: \(lines)")
     }
 }

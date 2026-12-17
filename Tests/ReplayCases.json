@@ -45,6 +45,11 @@
       "code": "gjdepcld",
       "expectTop": "干得漂亮",
       "note": "2026-12-17 screenshot: gan-de-piao-liang strip 橄的漂亮/赶得漂亮/感的漂亮 over 干得漂亮; medial particle class"
+    },
+    {
+      "code": "yebjiuqn",
+      "expectTop": "夜班出勤",
+      "note": "2026-12-17 screenshot: ye'ban'chu'qin strip 一般出勤/一半出勤/也难出勤 over 夜班出勤; clean composition vs one-edit guesses"
     }
   ],
   "english": [
