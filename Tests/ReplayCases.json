@@ -4,7 +4,8 @@
     {"code": "klmf", "expectTop": "开门", "note": "2026-12-17 screenshot: singles row after 开门"},
     {"code": "veuiua", "expectInTop": [["这是啥", 5]], "note": "2026-12-16 screenshot: 这/着 singles over whole phrase"},
     {"code": "ufme", "expectTop": "什么", "note": "2026-12-16 screenshot: 神/深/身 singles after 什么"},
-    {"code": "jxjtfhanne", "expectInTop": [["解决方案呢", 5]], "note": "2026-12-17 screenshot: 解决方案能/内 over 呢"}
+    {"code": "jxjtfhanne", "expectInTop": [["解决方案呢", 5]], "note": "2026-12-17 screenshot: 解决方案能/内 over 呢"},
+    {"code": "gjdrpcld", "expectInTop": [["干点漂亮", 5]], "note": "2026-12-17 screenshot: gan-duan-piao-liang expand all incoherent stitchings, corrected composition never admitted"}
   ],
   "english": [
     {"buffer": "ios", "expectAdmission": "iOS", "note": "2026-12-16 screenshot: no iOS candidate"},

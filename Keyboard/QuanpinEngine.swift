@@ -230,6 +230,30 @@ final class QuanpinEngine {
     /// held joint; tools/FITTING.md).
     private static let typoBeamIntercept = 2200
     private static let typoSegBeamIntercept = 1000
+    /// Segmentable composition correction
+    /// (2026-12-17 device gj'dr'pc'ld
+    /// gan-duan-piao-liang: expand grid all
+    /// incoherent 1+1+2 stitchings, no corrected
+    /// composition anywhere). Corrected rows were
+    /// offered only when the exact-word probe found
+    /// a whole-buffer variant, which a 4-syllable
+    /// composition typo never has (eval_audit
+    /// comp4-typo recovery 0/160 fit+test), so they
+    /// are now always admitted in the segmentable
+    /// lane at typoSegBeamIntercept. When the best
+    /// corrected normalised score beats the best
+    /// clean beam normalised score by corrSegMargin
+    /// and the clean top is weak in absolute terms
+    /// (<= corrSegCleanMax; device buffer clean 146
+    /// vs corr 695, coherent phrases sit higher),
+    /// they are offered at corrSegBoostIntercept
+    /// (composition intercept minus a correction
+    /// penalty) so a coherent one-edit reading can
+    /// reach the head. Fitted on comp4-typo fit,
+    /// verified on test (tools/FITTING.md).
+    private static let corrSegMargin = 250
+    private static let corrSegBoostIntercept = 3100
+    private static let corrSegCleanMax = 400
     /// One-edit exact-word correction penalty.
     private static let typoExactPenalty = 1200
     /// Per uncovered letter beyond two, corrected
@@ -1543,6 +1567,96 @@ final class QuanpinEngine {
                 .joined(separator: " ")
         }
         return buffer
+    }
+
+    /// Cloud LLM sentence admission (2026-12-17):
+    /// a returned sentence was inserted at rank 2
+    /// with full coverage and no reading check, so
+    /// a sentence that does not read as the typed
+    /// buffer could sit over every local candidate
+    /// (coverage discipline promotes full rows).
+    /// Admit only when every character has a
+    /// dictionary reading matching the buffer
+    /// syllable at its position (polyphonic chars
+    /// match any reading; quanpin buffers match any
+    /// segmentation with the sentence's syllable
+    /// count; a pure-initials buffer matches
+    /// reading initials). Trailing punctuation is
+    /// ignored; embedded ASCII rejects. No
+    /// dictionary = no evidence, admit (the strip
+    /// shows the import prompt anyway). Runs once
+    /// per returned sentence, never per key: one
+    /// indexed word lookup per character, cached.
+    func sentenceAligns(_ sentence: String,
+                        buffer: String,
+                        boundaries: [Int]? = nil) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let chars = Array(sentence).filter {
+            !$0.isWhitespace
+        }
+        let han = chars.filter { ch in
+            ch.unicodeScalars.first.map {
+                (0x3400...0x9FFF).contains($0.value)
+            } ?? false
+        }
+        guard !han.isEmpty,
+              han.count == chars.count
+                  || chars.dropFirst(han.count)
+                      .allSatisfy({
+                          "。！？，、；：…—".contains($0)
+                      }),
+              Array(chars.prefix(han.count)) == han
+        else { return false }
+        if !dbChecked { openDictionaryIfNeededLocked() }
+        guard DictionaryDB.shared.isOpen else {
+            return true
+        }
+        var readings: [Set<String>] = []
+        for ch in han {
+            let rows = query(
+                condition: "word = ?",
+                binds: [.text(String(ch))], limit: 32,
+                cacheKey: QueryKey(
+                    kind: 9, arg: String(ch),
+                    limit: 32, syllables: 0))
+            let set = Set(rows.compactMap { row in
+                row.pinyin.split(separator: " ").count == 1
+                    ? row.pinyin.replacingOccurrences(
+                        of: "ü", with: "v")
+                    : nil
+            })
+            if set.isEmpty { return false }
+            readings.append(set)
+        }
+        func matches(_ syllables: [String]) -> Bool {
+            syllables.count == readings.count
+                && zip(syllables, readings).allSatisfy {
+                    $1.contains($0)
+                }
+        }
+        let buf = Self.normalized(buffer)
+        if let boundaries, boundaries.count >= 2 {
+            let syllables = zip(boundaries,
+                                boundaries.dropFirst())
+                .map { String(Array(buf)[$0..<$1]) }
+            return matches(syllables)
+        }
+        let segs = segmentations(
+            buf, maxSyllables: han.count, cap: 32)
+        if !segs.isEmpty {
+            return segs.contains(where: matches)
+        }
+        // Pure-initials buffer: reading initials
+        // (zh/ch/sh collapse to z/c/s in the
+        // initials column) must spell the buffer.
+        guard buf.count == han.count else {
+            return false
+        }
+        return zip(Array(buf), readings).allSatisfy {
+            letter, set in
+            set.contains { $0.first == letter }
+        }
     }
 
     private static func isDigraph(
@@ -3304,6 +3418,7 @@ final class QuanpinEngine {
         var fullExactCoverage = false
         var bestExactEvidence: Int?
         var corrRows: [(String, Int, Int)] = []
+        var beamTopNorm: Int?
         var misinputPen = 0
 
         // Stage attribution (qp- prefix): this engine had
@@ -3444,6 +3559,7 @@ final class QuanpinEngine {
                     corrected: corrIntent,
                     boundaries: boundaries)
                 corrRows = corr
+                beamTopNorm = full.map(\.1).max()
                 var intercept: Int
                 if jianpin || (segs.isEmpty
                                && coverage * 2 <= n) {
@@ -3798,12 +3914,25 @@ final class QuanpinEngine {
                               n, .fuzzy, low)
                     }
                 }
-                for (text, score, _) in corrRows.prefix(24) {
-                    offer(text,
-                          score + Self.typoSegBeamIntercept
-                              - misinputPen,
-                          n, .corrected)
-                }
+            }
+            // Corrected compositions are admitted
+            // whether or not an exact whole-word
+            // variant exists (a composition typo has
+            // none); the coherence margin decides the
+            // intercept (see corrSegMargin).
+            var corrIntercept = Self.typoSegBeamIntercept
+            if let corrTop = corrRows.map(\.1).max(),
+               let beamTopNorm,
+               corrTop - beamTopNorm
+                   >= Self.corrSegMargin,
+               beamTopNorm <= Self.corrSegCleanMax {
+                corrIntercept = Self.corrSegBoostIntercept
+            }
+            for (text, score, _) in corrRows.prefix(24) {
+                offer(text,
+                      score + corrIntercept
+                          - misinputPen,
+                      n, .corrected)
             }
             cacheBypass = false
         }

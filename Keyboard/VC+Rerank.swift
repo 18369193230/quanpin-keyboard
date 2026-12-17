@@ -806,6 +806,27 @@ extension KeyboardViewController {
         return config
     }
 
+    /// Reading admission for a cloud LLM sentence:
+    /// every character must read as the buffer
+    /// syllable at its position (QuanpinEngine.
+    /// sentenceAligns), otherwise the sentence is
+    /// not inserted at full coverage over the local
+    /// candidates. Checked at every insertion site,
+    /// cached or fresh.
+    func llmSentenceAdmissible(
+        _ sentence: String, for snapshot: String
+    ) -> Bool {
+        if isQuanpin {
+            return QuanpinEngine.shared.sentenceAligns(
+                sentence, buffer: snapshot)
+        }
+        let (pinyin, boundaries) =
+            PinyinDisplay.decode(snapshot)
+        return QuanpinEngine.shared.sentenceAligns(
+            sentence, buffer: pinyin,
+            boundaries: boundaries.map(\.0))
+    }
+
     /// Insert a cached LLM sentence at index 1 without touching
     /// the strip. Returns whether it inserted. The fast-type
     /// timer calls this, then merges cloud, then rebuilds once:
@@ -815,6 +836,7 @@ extension KeyboardViewController {
         guard snapshot.count >= 8,
               isQuanpin || snapshot.count % 2 == 0,
               let cached = llmSentenceCache[snapshot],
+              llmSentenceAdmissible(cached, for: snapshot),
               !candidates.contains(where: { $0.text == cached })
         else { return false }
         candidates.insert(
@@ -842,6 +864,7 @@ extension KeyboardViewController {
         guard snapshot.count >= 8,
               isQuanpin || snapshot.count % 2 == 0 else { return }
         if let cached = llmSentenceCache[snapshot],
+           llmSentenceAdmissible(cached, for: snapshot),
            !candidates.contains(where: { $0.text == cached }) {
             // Window: leave it cached. The shared timer inserts
             // it (option b) so a space mid-burst still commits
@@ -876,6 +899,8 @@ extension KeyboardViewController {
                   !sentence.isEmpty else { return }
             await MainActor.run {
                 guard let self, self.buffer == snapshot,
+                      self.llmSentenceAdmissible(
+                          sentence, for: snapshot),
                       !self.candidates.contains(where: { $0.text == sentence })
                 else { return }
                 self.llmSentenceCache[snapshot] = sentence

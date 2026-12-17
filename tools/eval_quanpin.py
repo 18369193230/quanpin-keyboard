@@ -413,6 +413,32 @@ BEAM_UNCOV_W = _param("QP_BEAM_UNCOV_W", 400)
 # edge's eff total; the offer intercept above puts
 # the composition on the word scale.
 CORR_BEAM = _param("QP_CORR_BEAM", 1)
+# Segmentable composition correction (2026-12-17
+# device gj'dr'pc'ld): corrected compositions were
+# offered only when the exact-word probe found a
+# whole-buffer variant, which a 4-syllable
+# composition typo never has (comp4-typo audit
+# recovery 0/160 fit+test), so the expand grid was
+# all incoherent as-typed stitchings. Corrected
+# rows are now always admitted in the segmentable
+# lane at TYPO_SEG_BEAM_INT; when the best
+# corrected normalised score beats the best clean
+# beam normalised score by CORR_SEG_MARGIN (the
+# as-typed composition is incoherent relative to a
+# one-edit alternative -- clean top 146 vs corr
+# top 695 on the device buffer, coherent corpus
+# phrases sit at margin <= ~0), they are offered
+# at CORR_SEG_BOOST_INT instead, the composition
+# intercept minus a correction penalty. Fitted on
+# comp4-typo fit (typo recovery vs clean4 guard),
+# verified on test; see FITTING.md.
+CORR_SEG_MARGIN = _param("QP_CORR_SEG_MARGIN", 250)
+CORR_SEG_BOOST_INT = _param("QP_CORR_SEG_BOOST_INT", 3100)
+# Boost only when the clean composition is also
+# weak in absolute terms; a strong clean reading
+# (norm > 400) is a coherent phrase whose corrected
+# neighbours must not flood it (clean4 guard).
+CORR_SEG_CLEAN_MAX = _param("QP_CORR_SEG_CLEAN_MAX", 400)
 CORR_EDGE_PENALTY = _param("QP_CORR_EDGE_PENALTY", 0)
 CORR_CHAR_KEEP = _param("QP_CORR_CHAR_KEEP", 3)
 CORR_EVID_MINUS = _param("QP_CORR_EVID_MINUS", 2)
@@ -2061,6 +2087,7 @@ class QuanpinEngine:
                 boundaries = known_seg = None
         best = {}
         corr_rows = []
+        beam_top_norm = None
         mis_pen = 0
 
         def offer(text, score, consumed, source="exact",
@@ -2174,6 +2201,9 @@ class QuanpinEngine:
                 full, prefix, corr_rows = self.beam(
                     buf, previous, corrected=corr_intent,
                     boundaries=boundaries)
+                if full:
+                    beam_top_norm = max(
+                        sc for _t, sc, _c in full)
                 # Unified length-scaled intercept for
                 # jianpin / low-coverage initials intent
                 # at any length (fitted on eval_audit
@@ -2467,11 +2497,24 @@ class QuanpinEngine:
                         rows, key=lambda r: -r[1])[:3]:
                     offer(word, score - penalty,
                           n, "fuzzy")
-            if scored:
-                for text, score, _c in corr_rows[:24]:
-                    offer(text, score + TYPO_SEG_BEAM_INT
-                          - mis_pen,
-                          n, "corrected")
+            # Corrected compositions are admitted
+            # whether or not an exact whole-word
+            # variant exists (composition typo has
+            # none); coherence margin decides the
+            # intercept (see CORR_SEG_MARGIN).
+            corr_int = TYPO_SEG_BEAM_INT
+            if corr_rows and beam_top_norm is not None:
+                corr_top = max(
+                    sc for _t, sc, _c in corr_rows)
+                if corr_top - beam_top_norm \
+                        >= CORR_SEG_MARGIN \
+                        and beam_top_norm \
+                        <= CORR_SEG_CLEAN_MAX:
+                    corr_int = CORR_SEG_BOOST_INT
+            for text, score, _c in corr_rows[:24]:
+                offer(text, score + corr_int
+                      - mis_pen,
+                      n, "corrected")
         if not best:
             # Candidate list is never empty: fall back to the
             # commonest character for the first letter,

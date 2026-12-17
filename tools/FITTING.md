@@ -1106,3 +1106,39 @@ Merge parity gram-on: top1 179 -> 180/228, top5
 211 -> 210/228 (one multi-pronunciation artifact
 sentence leaves top5; alternate-parse readings
 the decoder ruled out no longer compete).
+
+Segmentable composition correction (2026-12-17
+device gj'dr'pc'ld gan-duan-piao-liang: expand
+grid all incoherent 1+1+2 stitchings, first
+candidate the as-typed beam top; green is the
+rank-0 colour, and the cloud sentence, if any,
+read exactly as typed, so reading validation
+alone cannot fix this buffer). Attribution
+offline, gram on: clean beam top normalised 146
+(edges single+single+word, gram pair -400 on the
+word junction, the single+single junction has no
+table length to probe), corrected beam top 695,
+but corrected rows were offered only when the
+exact-word probe found a whole-buffer variant --
+a 4-syllable composition typo never has one.
+New audit class comp4-typo (corpus 4-char
+phrases, known boundaries, one final/vowel swap
+staying legal; clean4 guard stratum): baseline
+typo recovery top5 0/160 fit+test. Fix: corrected
+rows always admitted in the segmentable lane at
+typoSegBeamIntercept 1000; coherence boost to
+3100 when corrTop - cleanTop >= 250 and cleanTop
+<= 400 (swept margin 100-400 plateau at
+cleanMax 400, boost 2800/3100/3400: 3100 knee,
+3400 floods clean4). Fit: clean4 top1/top5/top16
+30/46/48 -> 31/44/46, typo4-vowel top5 0 -> 23,
+typo4-final top5 0 -> 1 (final-swap intended
+chars often outside corrected char keep).
+Test: clean4 37/48/54 -> 35/47/52, typo top5
+0 -> 20, top16 1 -> 28. Parity gram-on:
+typo, typo-vowel, composition identical
+fit+test; tail-complete top5 -1 fit, -1 test.
+Cloud LLM sentence admission now also checks
+reading alignment (sentenceAligns) at every
+insertion site; the device sentence aligned, so
+that guard is for non-aligning returns only.

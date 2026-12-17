@@ -16,9 +16,16 @@ zai you mei bu le de yi er san si wu liu qi ba jiu shi bai qian wan yi zhi zhi d
 jin nian qu nian xian zai hou lai qian mian li mian wai bian pang bian zuo you dong xi nan bei chun xia qiu dong
 zao chen zhong wu pang wan ye li xing qi zhou mo jie ri sheng ri kuai le gao xing xi huan ai chi he shui cha fan cai rou yu
 che lu qiao men kou shou jiao yan jing er duo bi zi zui ba tou fa lian xin li qi liang liang
-sha wei zen yang na li tu shu guan xiao ri shui huo shan chuan tian kong yun yu xue feng lei dian tai yang yue liang xing guang""".split())
+sha wei zen yang na li tu shu guan xiao ri shui huo shan chuan tian kong yun yu xue feng lei dian tai yang yue liang xing guang
+gan duan piao dong ban suan""".split())
+# Replay-case syllables (gjdrpcld, 2026-12-17) keep
+# the full score band: the corrected-composition
+# word edges (gan dian 4034, ban duan 3881) sit
+# below the 4200 cutoff, and a fixture without
+# them cannot reproduce the device beam margin.
+replay_syl=set("gan duan piao liang dian dong ban suan".split())
 rows=src.execute("select code,word,score,pinyin,initials from entries").fetchall()
-keep=[r for r in rows if r[3] and len(r[1])<=4 and (r[2]>=4200 or len(r[1])==1) and all(s in syl for s in r[3].split())]
+keep=[r for r in rows if r[3] and len(r[1])<=4 and (r[2]>=4200 or len(r[1])==1 or all(s in replay_syl for s in r[3].split())) and all(s in syl for s in r[3].split())]
 chars=set(''.join(r[1] for r in keep))
 import collections
 byp=collections.defaultdict(list)

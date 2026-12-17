@@ -736,6 +736,96 @@ def build(db_path):
     cases += [(w, w, "whole-list") for w in noise[:120]]
     sets["en-mixed"] = cases
 
+    # Four-syllable composition typo (2026-12-17
+    # device: gj'dr'pc'ld gan-duan-piao-liang, expand
+    # grid all incoherent 1+1+2 stitchings, no
+    # corrected composition anywhere). A coherent
+    # corpus 4-char phrase typed with known syllable
+    # boundaries (decoded shuangpin shape) and one
+    # syllable swapped for a confusable final / vowel
+    # that stays a legal syllable, so the buffer
+    # segmentable-probe lane is the only correction
+    # path and no exact whole-word variant exists for
+    # a composition. The clean stratum is the guard:
+    # the same phrases typed correctly must not be
+    # buried by corrected alternatives. Corpus rows
+    # only (coherent phrases, not random word pairs:
+    # a random pair is itself incoherent and cannot
+    # fit a coherence gate). Separate rng, sets above
+    # unchanged; device case excluded.
+    rng11 = random.Random(20261227)
+    pool4 = [r["expect"] for r in corpus
+             if len(r["expect"]) == 4
+             and all(c in char_py for c in r["expect"])]
+    rng11.shuffle(pool4)
+    finals4 = [("uan", "un"), ("un", "uan"),
+               ("iang", "ian"), ("ian", "iang"),
+               ("uang", "uan"), ("uan", "uang"),
+               ("iong", "ong"), ("ong", "iong"),
+               ("ang", "an"), ("an", "ang"),
+               ("eng", "en"), ("en", "eng"),
+               ("ing", "in"), ("in", "ing")]
+    cases = []
+    got = {"clean4": 0, "typo4-final": 0,
+           "typo4-vowel": 0}
+    for text in pool4:
+        if all(v >= 160 for v in got.values()):
+            break
+        syls = [char_py[c] for c in text]
+        if " ".join(syls) in exact_py:
+            continue
+        bounds = [0]
+        for s in syls:
+            bounds.append(bounds[-1] + len(s))
+        if got["clean4"] < 160:
+            cases.append(("".join(syls), text, "clean4",
+                          None, bounds[-1], bounds))
+            got["clean4"] += 1
+        order = list(range(4))
+        rng11.shuffle(order)
+        for kind in ("typo4-final", "typo4-vowel"):
+            if got[kind] >= 160:
+                continue
+            typed = None
+            for idx in order:
+                syl = syls[idx]
+                swaps = []
+                if kind == "typo4-final":
+                    for src, dst in finals4:
+                        if syl.endswith(src) and \
+                                len(syl) > len(src):
+                            swaps.append(
+                                syl[:-len(src)] + dst)
+                else:
+                    for pos, ch in enumerate(syl):
+                        if ch in "aeiou":
+                            swaps += [
+                                syl[:pos] + v
+                                + syl[pos + 1:]
+                                for v in "aeiou"
+                                if v != ch]
+                rng11.shuffle(swaps)
+                for sw in swaps:
+                    if sw == syl or \
+                            sw not in syllables:
+                        continue
+                    cand = list(syls)
+                    cand[idx] = sw
+                    if " ".join(cand) in exact_py:
+                        continue
+                    typed = cand
+                    break
+                if typed:
+                    break
+            if typed:
+                tb = [0]
+                for s in typed:
+                    tb.append(tb[-1] + len(s))
+                cases.append(("".join(typed), text,
+                              kind, None, tb[-1], tb))
+                got[kind] += 1
+    sets["comp4-typo"] = cases
+
     return sets
 
 
