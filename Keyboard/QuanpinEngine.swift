@@ -3581,8 +3581,15 @@ final class QuanpinEngine {
                     guard state.words >= 2 else {
                         return state.last
                     }
-                    let parent = states[state.parentPos]
-                        [state.parentIdx]
+                    guard state.parentPos >= 0,
+                        state.parentIdx >= 0,
+                        state.parentPos < states.count,
+                        state.parentIdx
+                            < states[state.parentPos].count,
+                        let parent = states[state.parentPos]
+                            [state.parentIdx] else {
+                        return state.last
+                    }
                     return String(parent.last.suffix(1))
                         + state.last
                 }
