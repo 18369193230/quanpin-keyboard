@@ -50,6 +50,7 @@ extension KeyboardViewController {
     }
 
     private func runRerank() {
+        guard viewTreeBuilt, isOnScreen else { return }
         rerankGeneration &+= 1
         let generation = rerankGeneration
         pendingRerank = nil
@@ -137,6 +138,7 @@ extension KeyboardViewController {
             scores: [Double?]?, meta: String
         ) in
             guard let self, generation == self.rerankGeneration,
+                  self.viewTreeBuilt, self.isOnScreen,
                   self.buffer == snapshot,
                   self.candidatesBuffer == snapshot
             else { return }
@@ -157,7 +159,17 @@ extension KeyboardViewController {
             // up. The engine already decides how much of the
             // code a pick should cover; the model only ranks
             // candidates covering the same amount.
-            var order = self.candidates.map(\.text)
+            // Order is built from the scored head snapshot
+            // alone, never by writing reranked texts into
+            // slots of the current list: a cloud/LLM word
+            // that landed during inference sits in one of
+            // those slots, and slot-overwriting displaced
+            // it to the tail (or duplicated the reranked
+            // word over it). applyRerankOrder merges this
+            // head order back by text, so words inserted
+            // since scoring keep their insertion position
+            // and nothing is dropped or duplicated.
+            var order = head.map(\.text)
             let scoredSlots = head.indices.filter {
                 effectiveScores[$0] != nil || !gram.isEmpty
             }
@@ -512,7 +524,7 @@ extension KeyboardViewController {
             // phrase; the applied order passes the same
             // guarantee as the engine list.
             var byText: [String: Candidate] = [:]
-            for c in self.candidates
+            for c in head
             where byText[c.text] == nil {
                 byText[c.text] = c
             }
@@ -525,8 +537,8 @@ extension KeyboardViewController {
                 head: head, scores: effectiveScores,
                 gramScores: gram, boosts: boosts,
                 pinned: pinned, order: order,
-                changed: order != self.candidates.map(\.text)))
-            guard order != self.candidates.map(\.text) else {
+                changed: order != head.map(\.text)))
+            guard order != head.map(\.text) else {
                 PerfLog.recordSegRerank(
                     buffer: snapshot, top: order,
                     applied: false)
@@ -787,7 +799,8 @@ extension KeyboardViewController {
     func applyPendingRerank() -> Bool {
         guard let pending = pendingRerank else { return false }
         pendingRerank = nil
-        guard pending.buffer == buffer,
+        guard viewTreeBuilt, isOnScreen,
+              pending.buffer == buffer,
               candidatesBuffer == buffer else {
             PerfLog.recordSegRerank(
                 buffer: pending.buffer, top: pending.order,
@@ -801,32 +814,61 @@ extension KeyboardViewController {
         return applied
     }
 
-    /// Reorder candidates to match `order` (candidate texts).
-    /// Candidates not named keep their relative order at the
-    /// tail; nothing is dropped or duplicated.
+    /// Reorder candidates to match `order` (the scored
+    /// head's texts, reranked). Candidates the order does
+    /// not name -- cloud/LLM words inserted after scoring,
+    /// and the tail beyond the scored head -- keep their
+    /// exact current index; only the slots the named
+    /// candidates occupy are refilled, in `order` sequence.
+    /// The old leftover-to-tail merge sank a just-inserted
+    /// cloud/LLM word from the head to the end of the full
+    /// list whenever a pending rerank applied after it.
+    /// Nothing is dropped or duplicated, however the list
+    /// changed since scoring: an order text no longer in
+    /// the list is skipped, a list text the order never
+    /// named stays put. Duplicate texts are matched by
+    /// occurrence count.
     @discardableResult
     private func applyRerankOrder(_ order: [String]) -> Bool {
+        var orderCount: [String: Int] = [:]
+        for text in order { orderCount[text, default: 0] += 1 }
+        // Which current slots the order covers: the first
+        // `orderCount[text]` occurrences of each text.
+        var seenCount: [String: Int] = [:]
+        var covered: [Bool] = []
+        covered.reserveCapacity(candidates.count)
         var byText: [String: [Candidate]] = [:]
         for candidate in candidates {
-            byText[candidate.text, default: []].append(candidate)
-        }
-        var reordered: [Candidate] = []
-        for text in order {
-            if var queue = byText[text], !queue.isEmpty {
-                reordered.append(queue.removeFirst())
-                byText[text] = queue
+            let occurrence = seenCount[candidate.text,
+                                       default: 0]
+            seenCount[candidate.text] = occurrence + 1
+            let isCovered = occurrence
+                < (orderCount[candidate.text] ?? 0)
+            covered.append(isCovered)
+            if isCovered {
+                byText[candidate.text, default: []]
+                    .append(candidate)
             }
         }
-        for candidate in candidates
-        where byText[candidate.text]?.isEmpty == false {
-            // Leftovers (list changed since scoring): keep them
-            // after the reranked head, in their current order.
-            if let at = byText[candidate.text]?
-                .firstIndex(where: {
-                    $0.consumed == candidate.consumed
-                        && $0.score == candidate.score
-                }) {
-                byText[candidate.text]?.remove(at: at)
+        // Fill sequence: `order`, minus texts whose covered
+        // candidates have since left the list.
+        var fillCount = byText.mapValues(\.count)
+        var fill: [String] = []
+        for text in order where (fillCount[text] ?? 0) > 0 {
+            fill.append(text)
+            fillCount[text, default: 0] -= 1
+        }
+        var fillIndex = 0
+        var reordered: [Candidate] = []
+        reordered.reserveCapacity(candidates.count)
+        for (index, candidate) in candidates.enumerated() {
+            if covered[index], fillIndex < fill.count,
+               var queue = byText[fill[fillIndex]],
+               !queue.isEmpty {
+                byText[fill[fillIndex]] = Array(queue.dropFirst())
+                fillIndex += 1
+                reordered.append(queue.removeFirst())
+            } else {
                 reordered.append(candidate)
             }
         }
@@ -841,9 +883,11 @@ extension KeyboardViewController {
            !newTop.hasPrefix(oldTop), !oldTop.hasPrefix(newTop) {
             rerankCarry = (buffer, newTop, oldTop, Date())
         }
-        // Leftovers appended after the reranked head
-        // can be full-coverage rows behind partials;
-        // the applied list passes the same partition.
+        // A kept-position word can still be a
+        // full-coverage row behind a partial (or the
+        // reverse); the applied list passes the same
+        // stable partition, which preserves position
+        // within each coverage tier.
         candidates = CandidatePipeline.finalize(
             reordered, bufferCount: buffer.count)
         return true
@@ -970,6 +1014,16 @@ extension KeyboardViewController {
         }
         let config = currentLLMConfig()
         guard config.enabled else { return }
+        // Teardown (and clearLLMSuggestions) bump
+        // llmGeneration and cancel sentenceTask, but a
+        // task already past its sleep / inside the
+        // network call may not observe cancellation;
+        // without a generation check its sentence
+        // landed after a teardown + reappear on the
+        // same retained buffer, resurrecting a lane
+        // teardown had invalidated (the reappear
+        // re-request is the one that may land).
+        let generation = llmGeneration
         sentenceTask = Task { [weak self] in
             // 350ms: long enough to skip mid-typing buffers, short
             // enough that the sentence lands while still composing.
@@ -984,7 +1038,11 @@ extension KeyboardViewController {
                 pinyin: pinyin, config: config),
                   !sentence.isEmpty else { return }
             await MainActor.run {
-                guard let self, self.buffer == snapshot,
+                guard let self,
+                      generation == self.llmGeneration,
+                      self.viewTreeBuilt,
+                      self.isOnScreen,
+                      self.buffer == snapshot,
                       self.llmSentenceAdmissible(
                           sentence, for: snapshot),
                       !self.candidates.contains(where: { $0.text == sentence })
@@ -1061,6 +1119,9 @@ extension KeyboardViewController {
     /// at the top of the keyboard, WeChat style. Nothing is sent to the
     /// host while composing; commits are plain insertText.
     func updateComposingPreview() {
+        // A landing after teardown must not touch the
+        // dismantled skeleton views (see tearDownViewTree).
+        guard viewTreeBuilt else { return }
         if buffer.isEmpty {
             if !previewLabel.isHidden { previewLabel.isHidden = true }
             return

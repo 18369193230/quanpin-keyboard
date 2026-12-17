@@ -561,7 +561,12 @@ var rerankWork: DispatchWorkItem?
         weak var vc: KeyboardViewController?
     }
     static var controllerRegistry: [WeakController] = []
-    var memoryPressureSource:
+    /// The one process-wide memory-pressure source
+    /// (see startMemoryPressureMonitor); never
+    /// cancelled -- it must outlive any single
+    /// controller, and a deinit cancelling it would
+    /// disarm pressure trimming for the rest.
+    static var sharedMemoryPressureSource:
         DispatchSourceMemoryPressure?
     var stripTrailingToExpand: NSLayoutConstraint?
     var stripTrailingToClear: NSLayoutConstraint?
@@ -689,7 +694,6 @@ var rerankWork: DispatchWorkItem?
     var cachedContextBefore: String?
 
     deinit {
-        memoryPressureSource?.cancel()
         // A controller deiniting without a final disappear
         // left its 0.5s clipboard timer in the runloop
         // forever (weak capture, empty ticks) plus the

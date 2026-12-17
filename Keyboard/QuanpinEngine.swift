@@ -199,12 +199,46 @@ final class QuanpinEngine {
     /// (tools/FITTING.md).
     private static let beamEdgeCharReserve = 8
     private static let beamLastReserveWindow = 600
+    /// Hard caps on the mid-beam last-word reserve set
+    /// itself (per lane, best norm first): uncapped, the
+    /// reserve bypassed every keep cap, the next bucket
+    /// inherited the surplus as parents and reserved
+    /// again -- positive feedback (offline reserved set
+    /// reached 100 states, kept bucket 166). With caps
+    /// a mid bucket is bounded by keep+reserve per lane
+    /// (32+24 clean, 16+12 corrected).
+    private static let beamLastReserveCleanCap = 24
+    private static let beamLastReserveCorrCap = 12
     private static let beamFinalSkelCap = 3
     private static let beamFinalMMRExtraClean = 48
     private static let beamFinalMMRExtraCorr = 16
     private static let beamFinalMMRPenalty = 25
     private static let beamFinalMMRCap = 480
     private static let beamFinalMMRWindow = 600
+    /// Corrected rows offered downstream: final corr
+    /// keep (32) + corr MMR extras (16). Offering only
+    /// the first 24 made the MMR extras a dead pool --
+    /// appended after the kept head, never reached.
+    /// Tiered by admission (2026-12-17 review round 2):
+    /// the dead-end/typo lane and a segmentable buffer
+    /// admitted to the corrSegBoost offer the full
+    /// 48; a segmentable buffer at the base intercept
+    /// offers only the kept head 24 -- the clean reading
+    /// is coherent there, and the MMR extras at base
+    /// intercept only flood the expand grid ahead of
+    /// it. (A boosted buffer keeps 48 even when its
+    /// clean reading is the intent: gouxiongbaibangzi
+    /// is boost-admitted, so its rank does not move.)
+    /// Mirror:
+    /// CORR_OFFER_CAP / CORR_OFFER_CAP_SEG_BASE.
+    private static let beamCorrOfferCap = 48
+    private static let beamCorrOfferCapSegBase = 24
+    /// Final bucket accumulates raw expansions from
+    /// every feeder and prunes (caps + MMR) once after
+    /// the last feeder; past this size it prunes early
+    /// as a memory safety valve (amortised: each early
+    /// prune needs another threshold of appends).
+    private static let beamFinalPruneThreshold = 8192
     /// Single-char beam edge compression anchor/cap:
     /// value = anchor + (min(score, cap) - anchor)/4.
     /// Numerically 4000 like the association floor but
@@ -754,6 +788,20 @@ final class QuanpinEngine {
     /// New fragment probes spent this candidates() call.
     private var gramProbesUsed = 0
     private var gramCorrProbesUsed = 0
+    /// Pairs whose gram probe was skipped because the
+    /// per-call budget was exhausted, memoised for the
+    /// rest of the call: without it every repeat of the
+    /// same pair re-hashed the shared memo and
+    /// re-checked the budget. Cleared with the probe
+    /// counters (a new call gets a new budget, so a
+    /// stale miss must not survive it); capped so the
+    /// memo itself stays bounded.
+    private struct GramMissKey: Hashable {
+        let last: String
+        let word: String
+        let corrected: Bool
+    }
+    private var gramBudgetMiss = Set<GramMissKey>()
     /// Typo/probe lanes bypass cache writes: one-edit
     /// variants are one-off strings, and caching them
     /// flushed the typing working set out of the FIFO
@@ -2657,11 +2705,15 @@ final class QuanpinEngine {
             // (see beamEdgeCharReserve).
             let head = Array(result.prefix(resultCap))
             let have = Set(head.map(\.word))
+            // True +8 beyond the cap: filter out chars
+            // already in the head BEFORE taking 8 (taking
+            // the top 8 exact chars first reserved only
+            // the ones the cap had already kept).
             let reserve = result.filter {
                 $0.syllables == 1 && $0.word.count == 1
                     && $0.coverage >= span.count
+                    && !have.contains($0.word)
             }.prefix(Self.beamEdgeCharReserve)
-                .filter { !have.contains($0.word) }
             result = head + reserve
         } else {
             result = Array(result.prefix(resultCap))
@@ -2696,6 +2748,9 @@ final class QuanpinEngine {
             weight: Self.gramWeight, cap: Self.gramCap,
             penalty: corrected ? 0 : Self.gramPenalty,
             suffixHalf: true)
+        let missKey = GramMissKey(
+            last: last, word: word, corrected: corrected)
+        if gramBudgetMiss.contains(missKey) { return 0 }
         // Shared shaped-pair memo (GramModel, both
         // modes): hits are free against the budget.
         if let memo = GramModel.shared.cachedPairBonus(
@@ -2705,12 +2760,18 @@ final class QuanpinEngine {
         if corrected {
             guard gramCorrProbesUsed
                 < Self.gramCorrProbeBudget else {
+                if gramBudgetMiss.count < 4096 {
+                    gramBudgetMiss.insert(missKey)
+                }
                 return 0
             }
             gramCorrProbesUsed += 1
         } else {
             guard gramProbesUsed
                 < Self.gramProbeBudget else {
+                if gramBudgetMiss.count < 4096 {
+                    gramBudgetMiss.insert(missKey)
+                }
                 return 0
             }
             gramProbesUsed += 1
@@ -2932,10 +2993,368 @@ final class QuanpinEngine {
                 }
             }
         }
+        // One prune mechanism for every bucket:
+        // mid buckets prune per feeder, the final
+        // bucket accumulates all feeders and prunes
+        // once (caps + MMR), and a bucket left
+        // unpruned by corrected appends with no main
+        // edge prunes lazily before it expands.
+        func pruneBucket(
+            _ bucket: [BeamState], end: Int,
+            finalMMR: Bool
+        ) -> [BeamState] {
+            // Prune by final normalised score, not raw
+            // total (raw total always favours more
+            // single-char edges). Diversity caps per
+            // (words, syllables) and per 2-char prefix
+            // keep near-identical variants from flooding
+            // out the word-edge path.
+            // Sort indices (state swaps copy 3
+            // strings); (norm, index) = stable order.
+            var order = Array(bucket.indices)
+            order.sort {
+                bucket[$0].norm != bucket[$1].norm
+                    ? bucket[$0].norm > bucket[$1].norm
+                    : $0 < $1
+            }
+            seen.removeAll(keepingCapacity: true)
+            perGroup.removeAll(keepingCapacity: true)
+            perPrefix.removeAll(keepingCapacity: true)
+            var kept: [BeamState] = []
+            // Packed Int group key and Substring
+            // prefix: the prune built a "\(words)-
+            // \(syllables)" string and a 2-char String
+            // per bucket state per (pos, end).
+            let groupCap = end == n ? 48 : 24
+            // Mid keep 32 (was 48): audit-identical
+            // on fit, expansions per key drop ~1/3.
+            let keepCap = end == n ? 96 : 32
+            // Corrected states keep their own pool
+            // (shuangpin 32 clean + 8 corrected
+            // shape), never displacing clean paths.
+            let corrKeepCap = end == n ? 32 : 16
+            kept.reserveCapacity(keepCap + corrKeepCap)
+            var keptClean = 0
+            var keptCorr = 0
+            // Last-word reserve (mid positions):
+            // best state per (last word, lane)
+            // within the window survives caps (see
+            // beamEdgeCharReserve note).
+            var reserved = Set<Int>()
+            if end != n, !order.isEmpty {
+                // Window anchors at each lane's own
+                // top norm (same rule as the final
+                // MMR reserve): anchored at the global
+                // (clean) top, corrected states were
+                // windowed against a score their lane
+                // never reaches and the corrected
+                // reserve starved whenever clean ran
+                // hot. The scan still breaks once
+                // below both lanes' windows.
+                var cleanTopNorm: Int?
+                var corrTopNorm: Int?
+                for index in order {
+                    let state = bucket[index]
+                    if state.corrected {
+                        if corrTopNorm == nil {
+                            corrTopNorm = state.norm
+                        }
+                    } else if cleanTopNorm == nil {
+                        cleanTopNorm = state.norm
+                    }
+                    if cleanTopNorm != nil,
+                       corrTopNorm != nil {
+                        break
+                    }
+                }
+                let floorNorm = min(
+                    cleanTopNorm ?? Int.max,
+                    corrTopNorm ?? Int.max)
+                    - Self.beamLastReserveWindow
+                var seenLast = Set<String>()
+                // Hard cap per lane, best norm first (order
+                // is norm-descending): the reserve bypasses
+                // keep/group/prefix caps, so without its
+                // own cap it fed itself bucket to bucket.
+                var reservedClean = 0
+                var reservedCorr = 0
+                for index in order {
+                    let state = bucket[index]
+                    if state.norm < floorNorm {
+                        break
+                    }
+                    let laneTopNorm = state.corrected
+                        ? corrTopNorm : cleanTopNorm
+                    if let laneTopNorm,
+                       state.norm < laneTopNorm
+                           - Self.beamLastReserveWindow {
+                        continue
+                    }
+                    let key = state.last
+                        + (state.corrected
+                           ? "\u{1}" : "")
+                    guard seenLast.insert(key).inserted
+                    else { continue }
+                    if state.corrected {
+                        if reservedCorr
+                            < Self.beamLastReserveCorrCap {
+                            reservedCorr += 1
+                            reserved.insert(index)
+                        }
+                    } else if reservedClean
+                        < Self.beamLastReserveCleanCap {
+                        reservedClean += 1
+                        reserved.insert(index)
+                    }
+                }
+            }
+            // Final-bucket skeleton counts, keyed
+            // prefix2 + suffix2 + lane.
+            var perSkel: [String: Int] = [:]
+            func suffix2(of state: BeamState)
+                -> String {
+                if state.last.count >= 2 {
+                    return String(state.last.suffix(2))
+                }
+                guard state.words >= 2 else {
+                    return state.last
+                }
+                guard state.parentPos >= 0,
+                    state.parentIdx >= 0,
+                    state.parentPos < states.count,
+                    state.parentIdx
+                        < states[state.parentPos].count
+                else {
+                    return state.last
+                }
+                let parent = states[state.parentPos]
+                    [state.parentIdx]
+                return String(parent.last.suffix(1))
+                    + state.last
+            }
+            for index in order {
+                let state = bucket[index]
+                let group = state.words << 8
+                    | state.syllables
+                    | (state.corrected ? 1 << 16 : 0)
+                let isReserved = reserved.contains(index)
+                if !isReserved,
+                   (perGroup[group] ?? 0) >= groupCap {
+                    continue
+                }
+                let prefix = state.corrected
+                    ? state.prefix2 + "\u{1}"
+                    : state.prefix2
+                // Final bucket keeps 6 same-prefix
+                // variants, intermediate 5 (stage 2
+                // refit from 3: same-prefix sentence
+                // paths were pruned mid-buffer and
+                // never reached the head).
+                if !isReserved,
+                   (perPrefix[prefix] ?? 0)
+                    >= (end == n ? 6 : 5) { continue }
+                var skel = ""
+                if end == n {
+                    skel = state.prefix2
+                        + suffix2(of: state)
+                        + (state.corrected
+                           ? "\u{1}" : "")
+                    if (perSkel[skel] ?? 0)
+                        >= Self.beamFinalSkelCap {
+                        continue
+                    }
+                }
+                // Dedupe after the caps: a duplicate
+                // of a kept state shares its group
+                // and prefix, so cap-first ordering
+                // keeps/rejects identically.
+                let seenKey = state.corrected
+                    ? state.textHash ^ 0x9E37_79B9_7F4A_7C15
+                    : state.textHash
+                if seen.contains(seenKey) { continue }
+                if state.corrected {
+                    if keptCorr >= corrKeepCap,
+                       !isReserved {
+                        continue
+                    }
+                    keptCorr += 1
+                } else {
+                    if keptClean >= keepCap,
+                       !isReserved { continue }
+                    keptClean += 1
+                }
+                perGroup[group, default: 0] += 1
+                perPrefix[prefix, default: 0] += 1
+                if end == n {
+                    perSkel[skel, default: 0] += 1
+                }
+                seen.insert(seenKey)
+                kept.append(state)
+            }
+            // Final-bucket MMR reserve per lane:
+            // score caps keep hundreds of
+            // near-identical variants ahead of a
+            // diverse reading ~480 norm below the
+            // top. Greedily add states within the
+            // window penalised by shared
+            // prefix/suffix with the kept head and
+            // already-reserved states of the lane.
+            // Runs once, after every feeder into the
+            // final bucket (see beamFinalPruneThreshold
+            // for the early-prune safety valve), not
+            // once per feeder. Window anchors at the
+            // lane's own top norm: anchored at the
+            // global (clean) top, the corrected pool
+            // was windowed against a score it never
+            // reaches. Corrected extras must pass the
+            // same typed-evidence admission as the
+            // kept corrected head, or the slots fill
+            // with states downstream discards.
+            if end == n, finalMMR, !order.isEmpty {
+                for (laneCorr, extra) in [
+                    (false,
+                     Self.beamFinalMMRExtraClean),
+                    (true,
+                     Self.beamFinalMMRExtraCorr),
+                ] {
+                    guard let laneTop = order.first(
+                        where: {
+                            bucket[$0].corrected == laneCorr
+                        }) else { continue }
+                    let laneTopNorm = bucket[laneTop].norm
+                    // Integer keys for prefix/suffix
+                    // counts: the greedy scan is
+                    // extras x pool, and string-concat
+                    // keys made every step hash two
+                    // fresh strings.
+                    var preIndex: [String: Int] = [:]
+                    var sufIndex: [String: Int] = [:]
+                    var preCount: [Int] = []
+                    var sufCount: [Int] = []
+                    func preIdx(_ key: String) -> Int {
+                        if let idx = preIndex[key] {
+                            return idx
+                        }
+                        preIndex[key] = preCount.count
+                        preCount.append(0)
+                        return preCount.count - 1
+                    }
+                    func sufIdx(_ key: String) -> Int {
+                        if let idx = sufIndex[key] {
+                            return idx
+                        }
+                        sufIndex[key] = sufCount.count
+                        sufCount.append(0)
+                        return sufCount.count - 1
+                    }
+                    for state in kept.filter({
+                        $0.corrected == laneCorr
+                    }).prefix(12) {
+                        preCount[preIdx(state.prefix2)] += 1
+                        sufCount[sufIdx(
+                            suffix2(of: state))] += 1
+                    }
+                    var pool: [(index: Int, pre: Int,
+                                suf: Int, norm: Int)] = []
+                    for index in order {
+                        let state = bucket[index]
+                        if state.norm < laneTopNorm
+                            - Self.beamFinalMMRWindow {
+                            break
+                        }
+                        guard state.corrected == laneCorr
+                        else { continue }
+                        if laneCorr,
+                           state.evidence < n - 2 {
+                            continue
+                        }
+                        let seenKey = state.corrected
+                            ? state.textHash
+                                ^ 0x9E37_79B9_7F4A_7C15
+                            : state.textHash
+                        if seen.contains(seenKey) {
+                            continue
+                        }
+                        pool.append((
+                            index: index,
+                            pre: preIdx(state.prefix2),
+                            suf: sufIdx(suffix2(of: state)),
+                            norm: state.norm))
+                    }
+                    // Mark-and-skip instead of
+                    // pool.remove(at:): removal shifted
+                    // the tail every pick.
+                    var alive = [Bool](
+                        repeating: true, count: pool.count)
+                    var remaining = pool.count
+                    for _ in 0..<extra {
+                        if remaining == 0 { break }
+                        var bestAt = -1
+                        var bestValue = Int.min
+                        for at in pool.indices
+                        where alive[at] {
+                            let item = pool[at]
+                            let shared = preCount[item.pre]
+                                + sufCount[item.suf]
+                            let value = item.norm - min(
+                                Self.beamFinalMMRCap,
+                                Self.beamFinalMMRPenalty
+                                    * max(0, shared - 1))
+                            if value > bestValue {
+                                bestValue = value
+                                bestAt = at
+                            }
+                        }
+                        alive[bestAt] = false
+                        remaining -= 1
+                        let chosen = pool[bestAt]
+                        let state = bucket[chosen.index]
+                        kept.append(state)
+                        seen.insert(state.corrected
+                            ? state.textHash
+                                ^ 0x9E37_79B9_7F4A_7C15
+                            : state.textHash)
+                        preCount[chosen.pre] += 1
+                        sufCount[chosen.suf] += 1
+                    }
+                }
+            }
+            return kept
+        }
+        var finalPrunedAtCount = -1
         let positions = boundaries.map {
             Array($0.dropLast())
         } ?? Array(0..<n)
         for pos in positions {
+            // Corrected appends land in states[end]
+            // before the main edges prune that bucket;
+            // an end with no main edge (or whose last
+            // feeder added only corrected states) was
+            // never pruned, so corrected states
+            // accumulated unbounded and expanded as
+            // parents at full size. Prune lazily here,
+            // once every feeder into pos has run, when
+            // either lane exceeds its keep+reserve
+            // bound.
+            if pos > 0, !states[pos].isEmpty {
+                var cleanCount = 0
+                var corrCount = 0
+                for state in states[pos] {
+                    if state.corrected {
+                        corrCount += 1
+                    } else {
+                        cleanCount += 1
+                    }
+                }
+                if cleanCount > 32
+                    + Self.beamLastReserveCleanCap
+                    || corrCount > 16
+                        + Self.beamLastReserveCorrCap {
+                    states[pos] = pruneBucket(
+                        states[pos], end: pos,
+                        finalMMR: false)
+                }
+            }
             let current = states[pos]
             if current.isEmpty { continue }
             let posIdx = boundaries?.firstIndex(of: pos)
@@ -2946,20 +3365,33 @@ final class QuanpinEngine {
             // budget consumption identical.
             var lastIndex: [String: Int] = [:]
             var lasts: [String] = []
-            var lastCorrOnly: [Bool] = []
+            // Which lanes hold each last word: the gram
+            // penalty is per state lane (corrected paths
+            // pay no unattested penalty), so a last word
+            // shared by a clean and a corrected state
+            // needs both shaped bonuses. The old
+            // lastCorrOnly flag charged the corrected
+            // sibling the clean penalty whenever a clean
+            // sibling existed (python mirror keys its
+            // pair memo by (last, word, corrected)).
+            var lastHasClean: [Bool] = []
+            var lastHasCorr: [Bool] = []
             var stateLast: [Int] = []
             stateLast.reserveCapacity(current.count)
             for state in current {
                 if let index = lastIndex[state.last] {
                     stateLast.append(index)
-                    if !state.corrected {
-                        lastCorrOnly[index] = false
+                    if state.corrected {
+                        lastHasCorr[index] = true
+                    } else {
+                        lastHasClean[index] = true
                     }
                 } else {
                     lastIndex[state.last] = lasts.count
                     stateLast.append(lasts.count)
                     lasts.append(state.last)
-                    lastCorrOnly.append(state.corrected)
+                    lastHasClean.append(!state.corrected)
+                    lastHasCorr.append(state.corrected)
                 }
             }
             if corrected,
@@ -3413,8 +3845,8 @@ final class QuanpinEngine {
                 beamEdges += edges.filter {
                     $0.syllables == 1 && $0.word.count == 1
                         && $0.coverage >= span.count
+                        && !haveEdge.contains($0.word)
                 }.prefix(Self.beamEdgeCharReserve)
-                    .filter { !haveEdge.contains($0.word) }
                 // Edge eff is state-independent: once
                 // per (pos, end), not per expansion.
                 var effs: [Int] = []
@@ -3446,17 +3878,27 @@ final class QuanpinEngine {
                     }
                     effs.append(value)
                 }
-                // Pair bonus per distinct last, flat
-                // lasts x edges buffer (was an array of
-                // per-last arrays per (pos, end)).
+                // Pair bonus per distinct (last, lane),
+                // flat lasts x 2 lanes x edges buffer
+                // (was an array of per-last arrays per
+                // (pos, end)); lanes absent at this
+                // position stay 0 and spend no probes.
                 var bonuses: [Int] = []
                 bonuses.reserveCapacity(
-                    lasts.count * beamEdges.count)
+                    lasts.count * 2 * beamEdges.count)
                 for (lastIdx, last) in lasts.enumerated() {
-                    for edge in beamEdges {
-                        bonuses.append(pairBonus(
-                            last: last, word: edge.word,
-                            corrected: lastCorrOnly[lastIdx]))
+                    for laneCorr in [false, true] {
+                        let present = laneCorr
+                            ? lastHasCorr[lastIdx]
+                            : lastHasClean[lastIdx]
+                        for edge in beamEdges {
+                            bonuses.append(present
+                                ? pairBonus(
+                                    last: last,
+                                    word: edge.word,
+                                    corrected: laneCorr)
+                                : 0)
+                        }
                     }
                 }
                 var bucket = states[end]
@@ -3470,7 +3912,8 @@ final class QuanpinEngine {
                         // cap (overlapping pairs must not
                         // double-count), as shuangpin.
                         let bonus = min(
-                            bonuses[stateLast[parentIdx]
+                            bonuses[(stateLast[parentIdx] * 2
+                                + (state.corrected ? 1 : 0))
                                 * beamEdges.count + edgeIdx],
                             max(0, Self.gramSentenceCap
                                 - state.bonusTaken))
@@ -3515,227 +3958,39 @@ final class QuanpinEngine {
                                 + edge.coverage))
                     }
                 }
-                // Prune by final normalised score, not raw
-                // total (raw total always favours more
-                // single-char edges). Diversity caps per
-                // (words, syllables) and per 2-char prefix
-                // keep near-identical variants from flooding
-                // out the word-edge path.
-                // Sort indices (state swaps copy 3
-                // strings); (norm, index) = stable order.
-                var order = Array(bucket.indices)
-                order.sort {
-                    bucket[$0].norm != bucket[$1].norm
-                        ? bucket[$0].norm > bucket[$1].norm
-                        : $0 < $1
+                if end == n {
+                    // Defer: every feeder appends raw
+                    // expansions; caps + MMR run once
+                    // after the last feeder instead of
+                    // re-sorting and re-running the
+                    // greedy MMR per feeder (quadratic
+                    // in feeder count). Early prune
+                    // only as a memory safety valve.
+                    states[end] = bucket
+                    if bucket.count
+                        > Self.beamFinalPruneThreshold {
+                        states[end] = pruneBucket(
+                            bucket, end: end,
+                            finalMMR: true)
+                        finalPrunedAtCount =
+                            states[end].count
+                    }
+                } else {
+                    states[end] = pruneBucket(
+                        bucket, end: end,
+                        finalMMR: false)
                 }
-                seen.removeAll(keepingCapacity: true)
-                perGroup.removeAll(keepingCapacity: true)
-                perPrefix.removeAll(keepingCapacity: true)
-                var kept: [BeamState] = []
-                // Packed Int group key and Substring
-                // prefix: the prune built a "\(words)-
-                // \(syllables)" string and a 2-char String
-                // per bucket state per (pos, end).
-                let groupCap = end == n ? 48 : 24
-                // Mid keep 32 (was 48): audit-identical
-                // on fit, expansions per key drop ~1/3.
-                let keepCap = end == n ? 96 : 32
-                // Corrected states keep their own pool
-                // (shuangpin 32 clean + 8 corrected
-                // shape), never displacing clean paths.
-                let corrKeepCap = end == n ? 32 : 16
-                kept.reserveCapacity(keepCap + corrKeepCap)
-                var keptClean = 0
-                var keptCorr = 0
-                // Last-word reserve (mid positions):
-                // best state per (last word, lane)
-                // within the window survives caps (see
-                // beamEdgeCharReserve note).
-                var reserved = Set<Int>()
-                if end != n, let top = order.first {
-                    let topNorm = bucket[top].norm
-                    var seenLast = Set<String>()
-                    for index in order {
-                        let state = bucket[index]
-                        if state.norm < topNorm
-                            - Self.beamLastReserveWindow {
-                            break
-                        }
-                        let key = state.last
-                            + (state.corrected
-                               ? "\u{1}" : "")
-                        if seenLast.insert(key).inserted {
-                            reserved.insert(index)
-                        }
-                    }
-                }
-                // Final-bucket skeleton counts, keyed
-                // prefix2 + suffix2 + lane.
-                var perSkel: [String: Int] = [:]
-                func suffix2(of state: BeamState)
-                    -> String {
-                    if state.last.count >= 2 {
-                        return String(state.last.suffix(2))
-                    }
-                    guard state.words >= 2 else {
-                        return state.last
-                    }
-                    guard state.parentPos >= 0,
-                        state.parentIdx >= 0,
-                        state.parentPos < states.count,
-                        state.parentIdx
-                            < states[state.parentPos].count,
-                        let parent = states[state.parentPos]
-                            [state.parentIdx] else {
-                        return state.last
-                    }
-                    return String(parent.last.suffix(1))
-                        + state.last
-                }
-                for index in order {
-                    let state = bucket[index]
-                    let group = state.words << 8
-                        | state.syllables
-                        | (state.corrected ? 1 << 16 : 0)
-                    let isReserved = reserved.contains(index)
-                    if !isReserved,
-                       (perGroup[group] ?? 0) >= groupCap {
-                        continue
-                    }
-                    let prefix = state.corrected
-                        ? state.prefix2 + "\u{1}"
-                        : state.prefix2
-                    // Final bucket keeps 6 same-prefix
-                    // variants, intermediate 5 (stage 2
-                    // refit from 3: same-prefix sentence
-                    // paths were pruned mid-buffer and
-                    // never reached the head).
-                    if !isReserved,
-                       (perPrefix[prefix] ?? 0)
-                        >= (end == n ? 6 : 5) { continue }
-                    var skel = ""
-                    if end == n {
-                        skel = state.prefix2
-                            + suffix2(of: state)
-                            + (state.corrected
-                               ? "\u{1}" : "")
-                        if (perSkel[skel] ?? 0)
-                            >= Self.beamFinalSkelCap {
-                            continue
-                        }
-                    }
-                    // Dedupe after the caps: a duplicate
-                    // of a kept state shares its group
-                    // and prefix, so cap-first ordering
-                    // keeps/rejects identically.
-                    let seenKey = state.corrected
-                        ? state.textHash ^ 0x9E37_79B9_7F4A_7C15
-                        : state.textHash
-                    if seen.contains(seenKey) { continue }
-                    if state.corrected {
-                        if keptCorr >= corrKeepCap,
-                           !isReserved {
-                            continue
-                        }
-                        keptCorr += 1
-                    } else {
-                        if keptClean >= keepCap,
-                           !isReserved { continue }
-                        keptClean += 1
-                    }
-                    perGroup[group, default: 0] += 1
-                    perPrefix[prefix, default: 0] += 1
-                    if end == n {
-                        perSkel[skel, default: 0] += 1
-                    }
-                    seen.insert(seenKey)
-                    kept.append(state)
-                }
-                // Final-bucket MMR reserve per lane:
-                // score caps keep hundreds of
-                // near-identical variants ahead of a
-                // diverse reading ~480 norm below the
-                // top. Greedily add states within the
-                // window penalised by shared
-                // prefix/suffix with the kept head and
-                // already-reserved states of the lane.
-                if end == n, let top = order.first {
-                    let topNorm = bucket[top].norm
-                    var preCount: [String: Int] = [:]
-                    var sufCount: [String: Int] = [:]
-                    for state in kept.prefix(12) {
-                        let lane = state.corrected
-                            ? "\u{1}" : ""
-                        preCount[state.prefix2 + lane,
-                                 default: 0] += 1
-                        sufCount[suffix2(of: state) + lane,
-                                 default: 0] += 1
-                    }
-                    for (laneCorr, extra) in [
-                        (false,
-                         Self.beamFinalMMRExtraClean),
-                        (true,
-                         Self.beamFinalMMRExtraCorr),
-                    ] {
-                        var pool: [(Int, String, String)] = []
-                        for index in order {
-                            let state = bucket[index]
-                            if state.norm < topNorm
-                                - Self.beamFinalMMRWindow {
-                                break
-                            }
-                            guard state.corrected
-                                == laneCorr else { continue }
-                            let seenKey = state.corrected
-                                ? state.textHash
-                                    ^ 0x9E37_79B9_7F4A_7C15
-                                : state.textHash
-                            if seen.contains(seenKey) {
-                                continue
-                            }
-                            pool.append((index,
-                                         state.prefix2,
-                                         suffix2(of: state)))
-                        }
-                        let lane = laneCorr ? "\u{1}" : ""
-                        for _ in 0..<extra {
-                            if pool.isEmpty { break }
-                            var bestAt = 0
-                            var bestValue = Int.min
-                            for (at, item)
-                                in pool.enumerated() {
-                                let shared = (preCount[
-                                    item.1 + lane] ?? 0)
-                                    + (sufCount[
-                                        item.2 + lane] ?? 0)
-                                let value = bucket[item.0]
-                                    .norm - min(
-                                        Self.beamFinalMMRCap,
-                                        Self.beamFinalMMRPenalty
-                                        * max(0, shared - 1))
-                                if value > bestValue {
-                                    bestValue = value
-                                    bestAt = at
-                                }
-                            }
-                            let chosen = pool.remove(
-                                at: bestAt)
-                            let state = bucket[chosen.0]
-                            kept.append(state)
-                            seen.insert(state.corrected
-                                ? state.textHash
-                                    ^ 0x9E37_79B9_7F4A_7C15
-                                : state.textHash)
-                            preCount[chosen.1 + lane,
-                                     default: 0] += 1
-                            sufCount[chosen.2 + lane,
-                                     default: 0] += 1
-                        }
-                    }
-                }
-                states[end] = kept
             }
+        }
+        // Final bucket: one prune after all feeders
+        // (skipped only when the safety-valve prune
+        // already ran on exactly this bucket --
+        // re-pruning would let the keep caps eat the
+        // MMR extras it just reserved).
+        if !states[n].isEmpty,
+           states[n].count != finalPrunedAtCount {
+            states[n] = pruneBucket(
+                states[n], end: n, finalMMR: true)
         }
         var full: [(String, Int, Int)] = []
         var corrFull: [(String, Int, Int)] = []
@@ -4063,6 +4318,7 @@ final class QuanpinEngine {
         loadLearningIfNeededLocked()
         gramProbesUsed = 0
         gramCorrProbesUsed = 0
+        gramBudgetMiss.removeAll()
         let n = buf.count
         // Known syllable boundaries (decoded
         // shuangpin): segmentation/coverage/jianpin
@@ -4498,7 +4754,7 @@ final class QuanpinEngine {
             cacheBypass = false
             let uncovPenalty = Self.corrUncovWeight
                 * max(0, n - coverage - 2)
-            for (text, score, _) in corrRows.prefix(24) {
+            for (text, score, _) in corrRows.prefix(Self.beamCorrOfferCap) {
                 offer(text,
                       score + Self.typoBeamIntercept
                           - uncovPenalty - misinputPen,
@@ -4619,6 +4875,7 @@ final class QuanpinEngine {
             // none); the coherence margin decides the
             // intercept (see corrSegMargin).
             var corrIntercept = Self.typoSegBeamIntercept
+            var corrBoosted = false
             if let corrTop = corrRows.map(\.1).max(),
                let beamTopNorm,
                corrTop - beamTopNorm
@@ -4626,6 +4883,7 @@ final class QuanpinEngine {
                corrTop - beamTopNorm
                    <= Self.corrSegMarginMax,
                beamTopNorm <= Self.corrSegCleanMax {
+                corrBoosted = true
                 corrIntercept = beamCoherentNorm.map {
                     $0 >= beamTopNorm
                         - Self.corrSegCoherentWindow
@@ -4633,7 +4891,15 @@ final class QuanpinEngine {
                     ? Self.corrSegBoostCoherentIntercept
                     : Self.corrSegBoostIntercept
             }
-            for (text, score, _) in corrRows.prefix(24) {
+            // Offer tier follows the admission: boosted
+            // corrections are the intended reading and
+            // keep the full pool; base-intercept extras
+            // stay out of the expand grid (see
+            // beamCorrOfferCap).
+            let corrOfferCap = corrBoosted
+                ? Self.beamCorrOfferCap
+                : Self.beamCorrOfferCapSegBase
+            for (text, score, _) in corrRows.prefix(corrOfferCap) {
                 offer(text,
                       score + corrIntercept
                           - misinputPen,

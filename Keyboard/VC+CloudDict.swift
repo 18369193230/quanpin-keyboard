@@ -188,6 +188,7 @@ extension KeyboardViewController {
                 // fetch; the words are still valid partial
                 // candidates for the extended buffer.
                 guard generation == self.cloudDictGeneration,
+                      self.viewTreeBuilt, self.isOnScreen,
                       self.buffer.hasPrefix(snapshot),
                       self.isQuanpin == quanpin else { return }
                 self.cloudDictBuffer = snapshot

@@ -37,6 +37,11 @@ extension KeyboardViewController {
                 if self.expandFullInFlightKey == key {
                     self.expandFullInFlightKey = ""
                 }
+                // Torn down while preparing: filling the
+                // cache would re-resident exactly what
+                // teardown's registry clear just shed, on
+                // a controller that may stay off-screen.
+                guard self.viewTreeBuilt else { return }
                 self.expandFullCacheKey = key
                 self.expandFullCache = full
                 // Rebuild only when the grid still wants
@@ -258,7 +263,15 @@ extension KeyboardViewController {
         // grid must rebuild from the interim head set to
         // the full set even though buffer/candidates did
         // not change.
-        let signature = "\(buffer)|\(expandSingleOnly)|\(expandFilterConsumed)|\(candidates.count)|\(candidates.first?.text ?? "")|\(expandFullCacheKey)"
+        // Head text sequence in the signature: count +
+        // first text alone missed a rerank swapping
+        // ranks 2-16, leaving the open grid in engine
+        // order while the strip showed rerank order.
+        // 16 = the rerank head; cloud/LLM inserts land
+        // inside it too.
+        let headSignature = candidates.prefix(16)
+            .map(\.text).joined(separator: "\u{2}")
+        let signature = "\(buffer)|\(expandSingleOnly)|\(expandFilterConsumed)|\(candidates.count)|\(headSignature)|\(expandFullCacheKey)"
         guard signature != expandSignature else { return }
         // Scroll policy for the rebuild below: a fresh expansion
         // (signature was cleared while hidden), a syllable-filter
@@ -415,10 +428,42 @@ extension KeyboardViewController {
             // grid showed raw engine order with it
             // buried). The full set is engine-only, so
             // re-head it with the strip's current order;
-            // the rest keeps engine order.
-            if baseCandidates.count > candidates.count {
+            // the rest keeps engine order. Unconditional:
+            // the old count> gate skipped the common
+            // <=80-candidate case (full set no larger
+            // than the strip list), so the grid showed
+            // engine order while the strip showed rerank
+            // order. Strip texts absent from the base
+            // (LLM sentence) are skipped by the queue
+            // lookup; base texts the strip never named
+            // keep engine order after the head -- except
+            // cloud words this grid merge placed but
+            // the strip list does not carry (the gate
+            // runs against different lists, and the
+            // strip merge is buffer-guarded while this
+            // one is not): re-heading sank those behind
+            // the whole strip-named head, undoing the
+            // merge's gated head position. They are
+            // held out of the re-head and re-inserted
+            // at their post-merge (gated + coverage-
+            // finalized) index, so they sit near that
+            // position in the grid instead of at the
+            // tail of the head.
+            do {
+                let stripTexts = Set(candidates.map(\.text))
+                var gatedClouds: [(Int, Candidate)] = []
+                for (offset, candidate)
+                    in baseCandidates.enumerated()
+                where candidate.source == .cloudDict
+                    && !stripTexts.contains(candidate.text) {
+                    gatedClouds.append((offset, candidate))
+                }
+                let gatedOffsets = Set(
+                    gatedClouds.map { $0.0 })
                 var byText: [String: [Candidate]] = [:]
-                for candidate in baseCandidates {
+                for (offset, candidate)
+                    in baseCandidates.enumerated()
+                where !gatedOffsets.contains(offset) {
                     byText[candidate.text, default: []]
                         .append(candidate)
                 }
@@ -432,9 +477,11 @@ extension KeyboardViewController {
                         byText[candidate.text] = queue
                     }
                 }
-                for candidate in baseCandidates
-                where byText[candidate.text]?.isEmpty
-                    == false {
+                for (offset, candidate)
+                    in baseCandidates.enumerated()
+                where !gatedOffsets.contains(offset)
+                    && byText[candidate.text]?.isEmpty
+                        == false {
                     if let at = byText[candidate.text]?
                         .firstIndex(where: {
                             $0.consumed
@@ -446,6 +493,16 @@ extension KeyboardViewController {
                             .remove(at: at)
                         reheaded.append(candidate)
                     }
+                }
+                // Increasing gated offsets: each insert
+                // shifts later positions by one, which
+                // is exactly the next cloud word's own
+                // offset accounting (merged cloud words
+                // sit consecutively at the gate).
+                for (offset, cloud) in gatedClouds {
+                    reheaded.insert(
+                        cloud,
+                        at: min(offset, reheaded.count))
                 }
                 if reheaded.count == baseCandidates.count {
                     baseCandidates = reheaded
@@ -505,7 +562,7 @@ extension KeyboardViewController {
         // the synchronous first chunk the strip max,
         // 27.70ms in the 1.0.5 log, strip max ==
         // strip-expand max; ~25 cells are visible, the
-        // rest of the 120 budget lands over the next
+        // rest of the budget lands over the next
         // runloops): a full
         // rebuild (yi: 135+ cells, style + constraints +
         // stack arrange each) in one main-thread pass was
@@ -533,10 +590,17 @@ extension KeyboardViewController {
             expandScroll.setContentOffset(.zero,
                                           animated: false)
         }
+        // Budget aligned with the expand pool quota
+        // (trimExpandPoolsToQuota keeps 96 buttons):
+        // 90 is the largest 30-cell chunk multiple
+        // within it, so first materialisation alone
+        // cannot grow the pool past what close/hide
+        // keeps warm. The old 120 budget pooled 24
+        // buttons every close then trimmed away.
         var cellBudget = resetExpandScroll
-            ? 120
-            : max(120,
-                  Int(previousExpandOffsetY / 50.5) * 6 + 120)
+            ? 90
+            : max(90,
+                  Int(previousExpandOffsetY / 50.5) * 6 + 90)
         var shownIndex = 0
         var buildExpandChunk: (() -> Void)!
         buildExpandChunk = { [weak self] in
@@ -641,7 +705,8 @@ extension KeyboardViewController {
         if shownIndex < shown.count {
             if shownIndex < cellBudget {
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, self.candidateExpanded,
+                    guard let self, self.viewTreeBuilt,
+                          self.candidateExpanded,
                           self.expandSignature == signature
                     else { return }
                     buildExpandChunk()
@@ -653,10 +718,11 @@ extension KeyboardViewController {
                 flushRow()
                 self.expandPendingSignature = signature
                 self.expandPendingBuild = { [weak self] in
-                    guard let self, self.candidateExpanded,
+                    guard let self, self.viewTreeBuilt,
+                          self.candidateExpanded,
                           self.expandSignature == signature
                     else { return }
-                    cellBudget += 120
+                    cellBudget += 90
                     buildExpandChunk()
                 }
             }
@@ -790,6 +856,14 @@ extension KeyboardViewController {
     }
 
     func refreshTopBar() {
+        // Central teardown guard: an async landing
+        // (cloud/LLM/rerank/timer) after tearDownViewTree
+        // must not rebuild strip buttons into the
+        // dismantled skeleton -- that resurrected the
+        // view tree teardown just shed. Every legitimate
+        // caller runs after buildViewTreeIfNeeded set
+        // viewTreeBuilt (it sets it before setup/refresh).
+        guard viewTreeBuilt else { return }
         registerCatPatHook()
         let perfT0 = CFAbsoluteTimeGetCurrent()
         defer { PerfLog.record(&PerfLog.strip, perfT0) }

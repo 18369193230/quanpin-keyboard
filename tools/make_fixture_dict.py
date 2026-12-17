@@ -5,6 +5,17 @@ pinyin syllables in the set below), word length<=4,
 score>=4200 or single char, top40 per pinyin, plus
 legacy code rows over the kept character set.
 Usage: make_fixture_dict.py <unified_dict.db> <out.db>
+
+Source generation note (2026-12-17 rebuild): built
+from ~/workspace/quanpin-keyboard/Keyboard/
+unified_dict.db (2026-12-15 file, pre-consolidation
+unified dictionary; the shipping base+expand packs
+are newer). Replay-case word scores were checked
+against that source and the offline mirror ranks on
+the fixture match the full-source ranks for every
+ReplayCases.json case, so the older generation does
+not move the asserted orderings; rebuild from a
+current unified_dict.db when one is in the tree.
 """
 import sqlite3, os
 import sys
@@ -17,13 +28,22 @@ jin nian qu nian xian zai hou lai qian mian li mian wai bian pang bian zuo you d
 zao chen zhong wu pang wan ye li xing qi zhou mo jie ri sheng ri kuai le gao xing xi huan ai chi he shui cha fan cai rou yu
 che lu qiao men kou shou jiao yan jing er duo bi zi zui ba tou fa lian xin li qi liang liang
 sha wei zen yang na li tu shu guan xiao ri shui huo shan chuan tian kong yun yu xue feng lei dian tai yang yue liang xing guang
-gan duan piao dong ban suan chu qin yi nan nao mai nai lia dia yo""".split())
+gan duan piao dong ban suan chu qin yi nan nao mai nai lia dia yo
+qiang zheng ju gou xiong bang dou yong xing""".split())
 # Replay-case syllables (gjdrpcld, 2026-12-17) keep
 # the full score band: the corrected-composition
 # word edges (gan dian 4034, ban duan 3881) sit
 # below the 4200 cutoff, and a fixture without
 # them cannot reproduce the device beam margin.
-replay_syl=set("gan duan piao liang dian dong ban suan ye chu qin yi nan nao wo mai dian".split())
+# 2026-12-17 expansion, same reason: shi wei (3724),
+# zheng ju (3634), bai shi (4154), wan zi (4146),
+# da zi / 沓子 (3903), kan sha / sha dou (4000) and
+# the association forbiddens dou bu yong / dou mei
+# you / dou bu xing all sit at or below the cutoff;
+# without the full band the 是为抢劫 / 百十万字 /
+# 整句出 / 狗熊掰棒子 / 沓子 / 看啥联想 cases
+# cannot reproduce on the fixture at all.
+replay_syl=set("gan duan piao liang dian dong ban suan ye chu qin yi nan nao wo mai shi wei qiang jie bai wan zi zheng ju gou xiong bang da kan sha dou bu yong mei you xing".split())
 rows=src.execute("select code,word,score,pinyin,initials from entries").fetchall()
 keep=[r for r in rows if r[3] and len(r[1])<=4 and (r[2]>=4200 or len(r[1])==1 or all(s in replay_syl for s in r[3].split())) and all(s in syl for s in r[3].split())]
 chars=set(''.join(r[1] for r in keep))

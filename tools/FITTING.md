@@ -1304,3 +1304,139 @@ Swift mirrors the reserves; final MMR window uses
 state.norm (python prune_key omits bonus/20, close).
 Not device-verified; beam pool growth compute cost
 to watch on 13PM (python eval ~10-30% slower).
+
+## 2026-12-17 diversity-reserve review fixes (bounds + once-only final MMR)
+
+Review of the reserves above found the bounds were
+not bounds. Fixes, one mechanism each, Swift+python
+mirrored (local only, not pushed/packaged,
+not device-verified, no local Swift toolchain):
+
+1. Mid last-word reserve set had no cap and bypassed
+   keep/group/prefix caps: reserved set reached 100
+   states (kept bucket 166) on a 27-letter sentence,
+   each surplus bucket seeding the next reserve.
+   Hard cap per lane, best norm first: clean 24 /
+   corrected 12. Mid bucket bound is now keep+reserve
+   per lane (56/28); observed reserved max 36.
+2. Final-bucket prune+MMR re-ran per feeder (2-7x,
+   re-sorting the accumulated bucket each time).
+   Final bucket now accumulates raw expansions and
+   prunes once after the last feeder (early prune
+   only past 8192 raw states, amortised); observed
+   final raw bucket max 2889 (was 25386 in one feeder
+   pre-cap) and exactly one final prune per buffer.
+   MMR inner scan uses integer prefix/suffix keys and
+   mark-and-skip instead of string-concat keys +
+   pool.remove(at:)/pop(i).
+3. Corrected MMR extras were a dead pool: kept head
+   32 + extras 16 appended behind it, downstream
+   offered corrRows.prefix(24). Offer cap is now 48
+   (=32+16) at both sites. MMR window anchors at the
+   lane's own top norm (was global clean top), counts
+   seed from the lane's kept head 12, and corrected
+   extras must pass typed-evidence admission
+   (evidence >= n-2) before taking a slot.
+4. Gram penalty per state lane: Swift lastCorrOnly
+   charged a corrected state the clean unattested
+   penalty whenever a clean sibling shared its last
+   word; bonuses are now per (last, lane), matching
+   the python pair memo key (last, word, corrected).
+   Budget-exhausted gram misses are memoised for the
+   rest of the call (Swift per candidates() call,
+   python until beam() resets the budget; both
+   capped, cleared with the budget so no stale miss
+   survives into a fresh budget).
+5. Exact-char edge reserve was "top 8 exact chars,
+   minus those already kept", not +8 beyond the cap:
+   head chars are excluded before taking 8, at both
+   the span-result cap (24+8) and the beam edge keep
+   (12+8).
+6. Corrected states appended to a bucket with no
+   main edge were never pruned and expanded as
+   parents at full size. Buckets prune lazily before
+   expanding when either lane exceeds keep+reserve;
+   a corrected-only final bucket goes through the
+   same final prune.
+
+Numbers (merged.db + gram, before -> after):
+eval_quanpin FAIL 20 -> 20, 15/20 passed, sentences
+top1 13/33 top3 14/33 unchanged; only line diff is
+already-failing fuzzy rengzhen rank 67 -> 70 (corr
+rows now offered). eval_audit typo fit/test TOTAL
+identical (171/197/203/205, 172/191/201/209),
+typo-vowel identical; typo-long top16 -1 fit / -1
+test and top3 -1 test, comp4-typo fit top16 -1;
+partialAboveFull 0 everywhere. Audit wall time down
+(typo-vowel fit 10.4s -> 6.1s, typo-long fit
+21.7s -> 18.3s). Device cases: 狗熊掰棒子 quanpin
+rank 27 -> 27, shuangpin-boundary 38 -> 47 (ablation:
+corr offer 24->48 costs ~6 grid ranks as corrected
+rows become reachable, reserve cap ~3; total list
+143 -> 191), 百十万字 0, 整句出 12, 是为抢劫 0
+unchanged. Long buffers (python, warm median):
+womenjintiandehuiyikaishile 797ms -> 263ms,
+yongfianxindegushihenchanghenchang 307ms -> 145ms,
+wmjtdhykshlwmjtdhykshl 198ms -> 102ms; buffers past
+the n<=36 beam gate unchanged. Mirror divergences
+kept: python prune_key omits bonus/20, python MMR
+counts only >=2-char prefix/suffix, gram budget
+window is per beam() in python vs per candidates()
+in Swift. Swift compile/device unverified.
+
+## 2026-12-17 review round 2 (compile fix + corr offer tier + mid reserve anchor)
+
+Local only, not pushed/packaged, not device-verified,
+no local Swift toolchain (compile still unverified):
+
+1. Compile error: suffix2 bound the non-optional
+   array subscript states[parentPos][parentIdx] with
+   guard let. Bounds guard kept, plain let after it.
+   Whole-file scan: the other 50 guard/if-let
+   bindings are all optional sources (dictionary
+   subscripts, .first/.max()/firstIndex, optional
+   vars/params, Int?/String? returns, sqlite column
+   pointers); suffix2 was the only one of its class.
+2. Corr offer tiered by admission: dead-end/typo
+   lane 48; segmentable lane 48 when the corrSegBoost
+   admission holds, 24 (kept head only) at the base
+   intercept. New constant beamCorrOfferCapSegBase /
+   CORR_OFFER_CAP_SEG_BASE.
+3. Mid last-word reserve window anchors at each
+   lane's own top norm (was the global clean top),
+   same rule as the final MMR reserve; scan breaks
+   below both lanes' windows.
+4. ReplayTests: association cases assert on the
+   strip's first 8 slots; ReplayCases count floors
+   (shuangpin 17 / quanpin 3 / english 2 /
+   association 2) so an empty file cannot pass
+   vacuously; expectBefore now fails when the later
+   text is absent (was a silent pass).
+
+Numbers (merged.db + gram, before -> after):
+eval_quanpin line-identical to the previous round
+(FAIL 20, sentences top1 13/33 top3 14/33, gram
+probes 30374). eval_audit typo-long identical:
+fit top1/top3/top5/top16 37/52/59/70, test
+32/48/57/69, partialAboveFull 0. Full audit tail
+(en-mixed, comp4-typo) identical. Device cases:
+我买电脑 rank 0, 我买点奶 0, 百十万字 0 unchanged;
+干点漂亮 merged+gram rank 121 -> 125 (base
+intercept there, corr offered 48 -> 24, all behind
+it; the move is the mid-anchor pool change), total
+174 -> 154. Fixture (gram off, CI caliber):
+干点漂亮 0 (boosted, 32 corr offered), 我买电脑 0,
+我买点奶 3, 百十万字 3, 狗熊掰棒子 25.
+
+Target miss, premise conflict: 狗熊掰棒子 shuangpin
+rank stays 47 (total 191 -> 167), not ~41. The
+buffer is corrSegBoost-admitted (incoherent boost
+3100; ablating QP_CORR_SEG_BOOST_INT moves the corr
+head, QP_TYPO_SEG_BEAM_INT does not), so under the
+tier rule it keeps the full 48 offer. The ~41
+estimate assumed base intercept. Forcing the
+segmentable offer to 24 (QP_CORR_OFFER_CAP=24)
+gives rank 39; that variant was not taken -- it
+contradicts the tier rule as specified. Needs a
+decision: accept 47, or re-tier boosted buffers
+whose clean reading is coherent/long.

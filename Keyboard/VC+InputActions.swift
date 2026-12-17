@@ -102,7 +102,10 @@ extension KeyboardViewController {
     /// touch-down would pollute it on every space-drag).
     func spaceTapped()
         -> (undo: (() -> Void)?, commit: (() -> Void)?) {
-        flushCandidateRefresh()
+        // Space commits candidates.first below: a cloud
+        // word merged by this flush must not become that
+        // first pick unseen (see flushCandidateRefresh).
+        flushCandidateRefresh(protectTopFromCloudMerge: true)
         feedback()
         if buffer.isEmpty, let first = assocSuggestions.first {
             // Space commits the first association word; a literal space
@@ -195,7 +198,7 @@ extension KeyboardViewController {
     /// Tap is send: commit the best candidate, then return. In a
     /// send/search field the host treats the return as send.
     func returnTapped() {
-        flushCandidateRefresh()
+        flushCandidateRefresh(protectTopFromCloudMerge: true)
         if !buffer.isEmpty {
             // Return while composing commits the raw letters (nihk).
             insertRawLetters()
@@ -250,7 +253,8 @@ extension KeyboardViewController {
         stripRefreshTimer = Timer.scheduledTimer(
             withTimeInterval: Self.stripDeferWindow, repeats: false
         ) { [weak self] _ in
-            guard let self else { return }
+            guard let self, self.viewTreeBuilt,
+                  self.isOnScreen else { return }
             if self.shouldDeferStripRefresh {
                 self.scheduleDeferredStripRefresh()
                 return
@@ -441,7 +445,9 @@ extension KeyboardViewController {
                 self.candidateStateLock.lock()
                 let still = self.candidateGeneration
                 self.candidateStateLock.unlock()
-                guard still == generation, self.buffer == snapshot else { return }
+                guard still == generation,
+                      self.viewTreeBuilt, self.isOnScreen,
+                      self.buffer == snapshot else { return }
                 self.candidateRefreshScheduled = false
                 self.dismissResetPopup()
                 self.candidates = result
@@ -472,9 +478,89 @@ extension KeyboardViewController {
     /// search already queued, so a late result cannot overwrite
     /// the list this commit just used. Always rebuilds the strip:
     /// the caller is committing or tapping, not mid-burst.
-    func flushCandidateRefresh() {
+    /// `protectTopFromCloudMerge`: the commit path
+    /// (space/return via commitBuffer) picks
+    /// candidates.first immediately after flushing, so
+    /// cloud words the user has not seen rendered must
+    /// not sit above the local first choice -- space
+    /// would commit an unseen word. Same defence as
+    /// the LLM sentence, which only ever inserts at
+    /// index 1. One merge inserts up to three cloud
+    /// words, and a merge during the strip-defer
+    /// window already put them in `candidates` without
+    /// rendering them, so neither "demote only the
+    /// first" nor "candidates.first before the flush
+    /// was already cloud" is proof the user saw them:
+    /// seen-ness is judged against the rendered strip
+    /// (lastVisibleSignature, the exact list setStrip
+    /// last drew; the open grid renders the candidate
+    /// head instead). Cloud words that were rendered
+    /// keep their place; other flush callers (tap
+    /// re-pick by text, refresh) merge unprotected as
+    /// before.
+    func flushCandidateRefresh(
+        protectTopFromCloudMerge: Bool = false
+    ) {
         let perfT0 = CFAbsoluteTimeGetCurrent()
         defer { PerfLog.record(&PerfLog.flush, perfT0) }
+        let mergeCloudForFlush = { [weak self] in
+            guard let self else { return }
+            // Rendered identities, captured before the
+            // merge: text + consumed + source, the same
+            // triple lastVisibleSignature entries carry.
+            let rendered: Set<String> =
+                self.candidateExpanded
+                    && self.expandFilterConsumed == 0
+                    && !self.expandSingleOnly
+                ? Set(self.candidates.prefix(20).map {
+                    "\($0.text)\u{2}\($0.consumed)"
+                        + "\u{2}\($0.source)"
+                })
+                : Set(self.lastVisibleSignature
+                    .split(separator: "\u{1}")
+                    .map(String.init))
+            self.mergeCloudDictCandidates(refresh: false)
+            guard protectTopFromCloudMerge,
+                  let anchor = self.candidates.firstIndex(
+                      where: { $0.source != .cloudDict })
+            else { return }
+            // Every unseen cloud word above the local
+            // first choice demotes below it, in merge
+            // order -- demoting only the first of up to
+            // three left the second unseen cloud word
+            // as the space pick. Unseen cloud words
+            // already below the anchor stay put (moving
+            // them up to just behind it would promote
+            // them over candidates the user did see).
+            var demoted: [Candidate] = []
+            var kept: [Candidate] = []
+            kept.reserveCapacity(self.candidates.count)
+            for (index, candidate)
+                in self.candidates.enumerated() {
+                let identity = "\(candidate.text)"
+                    + "\u{2}\(candidate.consumed)"
+                    + "\u{2}\(candidate.source)"
+                if index < anchor,
+                   candidate.source == .cloudDict,
+                   !rendered.contains(identity) {
+                    demoted.append(candidate)
+                } else {
+                    kept.append(candidate)
+                }
+            }
+            guard !demoted.isEmpty,
+                  let keptAnchor = kept.firstIndex(
+                      where: { $0.source != .cloudDict })
+            else { return }
+            kept.insert(contentsOf: demoted,
+                        at: keptAnchor + 1)
+            // Demotion can put a full-coverage cloud
+            // word behind a partial local first choice;
+            // the coverage invariant is finalize's to
+            // restore, in the one place that owns it.
+            self.candidates = CandidatePipeline.finalize(
+                kept, bufferCount: self.buffer.count)
+        }
         candidateStateLock.lock()
         candidateGeneration &+= 1
         candidateStateLock.unlock()
@@ -486,7 +572,7 @@ extension KeyboardViewController {
         // select paths flush constantly.
         if candidatesBuffer == buffer,
            candidatesDictGeneration == engineGeneration {
-            mergeCloudDictCandidates(refresh: false)
+            mergeCloudForFlush()
             updateComposingPreview()
             refreshTopBar()
             return
@@ -496,7 +582,7 @@ extension KeyboardViewController {
         applyRerankCarry()
         candidatesBuffer = buffer
         candidatesDictGeneration = engineGeneration
-        mergeCloudDictCandidates(refresh: false)
+        mergeCloudForFlush()
         updateComposingPreview()
         refreshTopBar()
     }

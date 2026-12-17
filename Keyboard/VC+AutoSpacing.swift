@@ -310,6 +310,7 @@ extension KeyboardViewController {
                 context: context, config: config) { [weak self] word in
                 Task { @MainActor in
                     guard let self, generation == self.llmGeneration,
+                          self.viewTreeBuilt, self.isOnScreen,
                           self.buffer.isEmpty, self.panel == .letters else { return }
                     self.insertLLMWord(word)
                     self.refreshTopBar()
@@ -317,6 +318,7 @@ extension KeyboardViewController {
             }) ?? []
             await MainActor.run {
                 guard generation == self.llmGeneration,
+                      self.viewTreeBuilt, self.isOnScreen,
                       self.buffer.isEmpty, self.panel == .letters,
                       self.textDocumentProxy.documentContextBeforeInput?
                         .hasSuffix(context) == true else { return }
@@ -332,7 +334,10 @@ extension KeyboardViewController {
     /// Commit any composing buffer (best candidate, or raw letters).
     func commitBuffer(clearCalc: Bool = true) {
         stripRefreshTimer?.invalidate()
-        flushCandidateRefresh()
+        // Space/return commits candidates.first: a cloud
+        // word merged by this flush must not become that
+        // first pick unseen (see flushCandidateRefresh).
+        flushCandidateRefresh(protectTopFromCloudMerge: true)
         if clearCalc { calcBuffer = "" }
         while !buffer.isEmpty {
             if let first = candidates.first {
@@ -353,7 +358,8 @@ extension KeyboardViewController {
                     // word for the remaining buffer.
                     // Recompute synchronously for the
                     // remainder before the next pick.
-                    flushCandidateRefresh()
+                    flushCandidateRefresh(
+                        protectTopFromCloudMerge: true)
                 }
             } else {
                 insertRawBuffer()
@@ -461,7 +467,10 @@ extension KeyboardViewController {
                 text: original, config: config),
                   fixed != original else { return }
             await MainActor.run {
-                guard let self,
+                // Hidden/shed while correcting: do not edit
+                // the host text from off-screen.
+                guard let self, self.viewTreeBuilt,
+                      self.isOnScreen,
                       self.textDocumentProxy.documentContextBeforeInput?
                         .hasSuffix(original) == true else { return }
                 for _ in original { self.textDocumentProxy.deleteBackward() }

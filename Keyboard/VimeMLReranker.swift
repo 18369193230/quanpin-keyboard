@@ -1528,10 +1528,6 @@ struct VimeMLTokenizer {
     private var byFirstScalar: [Unicode.Scalar:
         [(piece: [Unicode.Scalar], score: Float, id: Int)]] = [:]
     private var minScore: Float = 0
-    /// Pure-hanzi pieces (id, text, char count): the only
-    /// tokens phrase prediction may emit.
-    private(set) var hanziTokens:
-        [(id: Int32, text: String, chars: Int)] = []
 
     init(vocabURL: URL) throws {
         let text = try String(contentsOf: vocabURL, encoding: .utf8)
@@ -1551,12 +1547,6 @@ struct VimeMLTokenizer {
             // never enter the lattice.
             guard type == 0 else { continue }
             let piece = Self.unescape(String(fields[2]))
-            if !piece.isEmpty, piece.unicodeScalars.allSatisfy({
-                (0x4E00...0x9FFF).contains($0.value)
-            }) {
-                hanziTokens.append(
-                    (Int32(id), piece, piece.count))
-            }
             let scalars = Array(piece.unicodeScalars)
             guard let first = scalars.first else { continue }
             byFirstScalar[first, default: []].append(

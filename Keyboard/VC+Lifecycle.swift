@@ -72,6 +72,21 @@ extension KeyboardViewController {
     private func buildViewTreeIfNeeded() {
         guard !viewTreeBuilt else { return }
         viewTreeBuilt = true
+        // Teardown removes the overlay observer (a shed
+        // controller must not keep receiving it); the
+        // first build finds viewDidLoad's registration
+        // still in place and skips.
+        if overlayObserver == nil {
+            overlayObserver = NotificationCenter.default
+                .addObserver(
+                    forName: .dictionaryOverlayLoaded,
+                    object: nil, queue: .main
+                ) { [weak self] _ in
+                    guard let self, self.viewTreeBuilt,
+                          !self.buffer.isEmpty else { return }
+                    self.scheduleCandidateRefresh()
+                }
+        }
         view.backgroundColor = UIColor(white: 0, alpha: 0.01)
         view.isMultipleTouchEnabled = true
         installHeightConstraintsIfNeeded()
@@ -128,6 +143,58 @@ extension KeyboardViewController {
     func tearDownViewTree() {
         guard viewTreeBuilt, viewIfLoaded != nil else { return }
         viewTreeBuilt = false
+        isOnScreen = false
+        // Invalidate every in-flight landing before the
+        // tree comes apart. Teardown used to leave the
+        // candidate/rerank/cloud/LLM generations and
+        // tasks untouched, so a result landing after a
+        // shed (app-switch shedOther, pressure trim)
+        // merged into the list and rebuilt strip buttons
+        // into the dismantled skeleton -- resurrecting
+        // the tree teardown just freed, on a controller
+        // that stays off-screen. Generation bumps drop
+        // landings already past their cancellation point;
+        // the viewTreeBuilt/isOnScreen guards at each
+        // landing and in refreshTopBar are the second
+        // line. lastRerankSignature resets so the next
+        // appear re-reranks instead of treating the
+        // dropped order as already applied.
+        candidateStateLock.lock()
+        candidateGeneration &+= 1
+        candidateStateLock.unlock()
+        candidateRefreshScheduled = false
+        rerankGeneration &+= 1
+        pendingRerank = nil
+        lastRerankSignature = ""
+        llmGeneration += 1
+        llmTask?.cancel()
+        llmTask = nil
+        sentenceTask?.cancel()
+        sentenceTask = nil
+        cloudDictGeneration &+= 1
+        cloudDictTask?.cancel()
+        cloudDictTask = nil
+        // Clipboard poll/observer and the paste offer
+        // are on-screen state: viewWillDisappear cleared
+        // them, but the shedOther/pressure paths reached
+        // teardown without it, leaving a 0.5s timer and
+        // a pasteboard observer running (and a paste
+        // offer resident) on every shed controller.
+        // Reappear re-arms timer/observer and re-checks
+        // the pasteboard (viewWillAppear).
+        clipboardTimer?.invalidate()
+        clipboardTimer = nil
+        if let pasteboardObserver {
+            NotificationCenter.default.removeObserver(
+                pasteboardObserver)
+            self.pasteboardObserver = nil
+        }
+        if let overlayObserver {
+            NotificationCenter.default.removeObserver(
+                overlayObserver)
+            self.overlayObserver = nil
+        }
+        pendingPaste = nil
         candidateExpanded = false
         expandSignature = ""
         expandPendingBuild = nil
@@ -341,6 +408,29 @@ extension KeyboardViewController {
         // keystroke's beam probes fault its pages one
         // by one (1.1.25 expand p95 50ms cold).
         GramModel.shared.prewarm()
+        // Retained composition after a teardown: the
+        // buffer and candidate list survived, but
+        // teardown invalidated every in-flight landing
+        // (candidate/rerank/cloud/LLM generations and
+        // tasks) and reset lastRerankSignature, and
+        // nothing on appear re-triggered any of them --
+        // the rebuilt strip showed the retained list
+        // frozen, with no rerank, cloud words or LLM
+        // sentence ever landing until the next
+        // keystroke. Re-issue the whole chain for the
+        // retained buffer: scheduleCandidateRefresh
+        // re-runs the cloud lookup and the async
+        // candidate compute (its landing merges cloud
+        // and re-requests rerank + LLM sentence over
+        // the fresh list); the explicit rerank/LLM
+        // requests restore those lanes over the
+        // retained list meanwhile, and the landing's
+        // re-requests simply reschedule them.
+        if !buffer.isEmpty {
+            scheduleCandidateRefresh()
+            requestRerank()
+            requestLLMSentence()
+        }
         // User approved deleting legacy container backups;
         // deleteLegacyFiles refuses until dicts/model/
         // learning all exist in the shared container.
@@ -398,15 +488,33 @@ extension KeyboardViewController {
 
     /// Memory-pressure events can arrive before UIKit's
     /// warning (and while hidden); route them into the
-    /// same trim as the warning / hide paths.
+    /// same trim as the warning / hide paths. One
+    /// process-wide source, not one per controller: the
+    /// system retains ~7 controllers, each used to arm
+    /// its own source, and one pressure event ran seven
+    /// serial full trims (engine/model release, registry
+    /// walks, arena relief) back to back. The single
+    /// handler trims once, on the on-screen controller
+    /// when there is one -- trimMemory(full:) already
+    /// sheds every other controller's tree -- and on
+    /// any live controller otherwise, so the shared
+    /// engines/model still shed while hidden.
     private func startMemoryPressureMonitor() {
+        guard Self.sharedMemoryPressureSource == nil
+        else { return }
         let source = DispatchSource.makeMemoryPressureSource(
             eventMask: [.warning, .critical], queue: .main)
-        source.setEventHandler { [weak self] in
-            self?.trimMemory(full: true)
+        source.setEventHandler {
+            Self.controllerRegistry.removeAll { $0.vc == nil }
+            let live = Self.controllerRegistry
+                .compactMap(\.vc)
+            let target = live.first(where: { $0.isOnScreen })
+                ?? live.first(where: { $0.viewTreeBuilt })
+                ?? live.first
+            target?.trimMemory(full: true)
         }
         source.resume()
-        memoryPressureSource = source
+        Self.sharedMemoryPressureSource = source
     }
 
     /// Single reclaim entry (F2): memory warning, memory
