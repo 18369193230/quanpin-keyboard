@@ -69,6 +69,16 @@ final class ReplayTests: XCTestCase {
     override class func setUp() {
         super.setUp()
         EngineInvariantTests.setUp()
+        // Poetry data is download-only (no bundled copy);
+        // association cases run against the small fixture.
+        PoetryLines.overrideURL = Bundle(for: ReplayTests.self)
+            .url(forResource: "poetry_fixture",
+                 withExtension: "txt")
+    }
+
+    override class func tearDown() {
+        PoetryLines.overrideURL = nil
+        super.tearDown()
     }
 
     private func loadCases() throws -> Cases {

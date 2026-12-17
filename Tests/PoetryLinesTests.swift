@@ -7,6 +7,32 @@ import XCTest
 /// 2-char prefixes complete the line （春眠 -> 不觉晓，).
 /// No hit, no guess.
 final class PoetryLinesTests: XCTestCase {
+    /// No poetry data is bundled any more: tests inject the
+    /// small fixture pack (Tests/Fixtures/poetry_fixture.txt,
+    /// anchors extracted verbatim from the famous-source set
+    /// that ships inside the full download pack).
+    override func setUpWithError() throws {
+        let bundle = Bundle(for: PoetryLinesTests.self)
+        PoetryLines.overrideURL = try XCTUnwrap(bundle.url(
+            forResource: "poetry_fixture", withExtension: "txt"))
+    }
+
+    override func tearDown() {
+        PoetryLines.overrideURL = nil
+        super.tearDown()
+    }
+
+    func testPoetry_noPack_emptyNoCrash() {
+        // Before the first pack download poetry offers
+        // nothing and must not crash.
+        PoetryLines.overrideURL = FileManager.default
+            .temporaryDirectory
+            .appendingPathComponent("poetry-absent.txt")
+        XCTAssertTrue(PoetryLines.nextLines(
+            afterContext: "白日依山尽").isEmpty)
+        XCTAssertTrue(PoetryLines.nextLines(
+            afterContext: "春眠").isEmpty)
+    }
     func testPoetry_fullLine_nextLine() {
         XCTAssertEqual(
             PoetryLines.nextLines(afterContext: "白日依山尽"),
@@ -67,6 +93,37 @@ final class PoetryLinesTests: XCTestCase {
             afterContext: "这个国家").isEmpty)
         XCTAssertTrue(PoetryLines.nextLines(
             afterContext: "已经").isEmpty)
+    }
+
+    func testPoetry_yuefu() {
+        // 乐府/北朝民歌 (wikisource source in the build script).
+        XCTAssertEqual(
+            PoetryLines.nextLines(afterContext: "敕勒川"),
+            ["阴山下，"])
+        XCTAssertEqual(
+            PoetryLines.nextLines(afterContext: "天苍苍"),
+            ["野茫茫，"])
+        XCTAssertEqual(
+            PoetryLines.nextLines(afterContext: "唧唧复唧唧"),
+            ["木兰当户织，"])
+    }
+
+    func testPoetryPackValidation() throws {
+        let dir = FileManager.default.temporaryDirectory
+        let good = dir.appendingPathComponent("poetry-good.txt")
+        try "敕勒川\t阴山下。\n春眠\t不觉晓，\n"
+            .write(to: good, atomically: true, encoding: .utf8)
+        XCTAssertTrue(Engine.isValidPoetryPack(at: good))
+        let unsorted = dir.appendingPathComponent("poetry-bad.txt")
+        try "春眠\t不觉晓，\n敕勒川\t阴山下。\n"
+            .write(to: unsorted, atomically: true, encoding: .utf8)
+        XCTAssertFalse(Engine.isValidPoetryPack(at: unsorted))
+        let noTab = dir.appendingPathComponent("poetry-notab.txt")
+        try "敕勒川阴山下\n"
+            .write(to: noTab, atomically: true, encoding: .utf8)
+        XCTAssertFalse(Engine.isValidPoetryPack(at: noTab))
+        XCTAssertFalse(Engine.isValidPoetryPack(
+            at: dir.appendingPathComponent("poetry-missing.txt")))
     }
 
     func testPoetry_noHit_empty() {

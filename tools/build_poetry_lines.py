@@ -1,13 +1,31 @@
 #!/usr/bin/env python3
-"""Build Keyboard/poetry_lines.txt (poetry next-line association).
+"""Build the poetry download pack (next-line association).
 
-Source: https://github.com/chinese-poetry/chinese-poetry (MIT License).
-Subset, in priority order (earlier source wins anchor collisions):
+Sources: https://github.com/chinese-poetry/chinese-poetry (MIT
+License; the poems themselves are public domain) -- full
+collection, in priority order (earlier source wins anchor
+collisions, so famous lines keep their next line):
   1. mengxue/tangshisanbaishou.json  Tang shi san bai shou (t2s)
   2. mengxue/qianjiashi.json         Qian jia shi (t2s)
   3. ci.song.*.json                  top 600 by rank/ci baidu count
   4. shijing.json                    Shi jing
   5. nalan ci collection
+  6. yuefu / Northern-dynasties folk songs (zh.wikisource.org,
+     public domain; chinese-poetry has no yuefu directory --
+     this is where 敕勒歌/木兰辞/孔雀东南飞 come from)
+  7. chuci, caocao, wudai (huajianji + nantang), yuanqu,
+     mengxue rhymed primers (shenglvqimeng/qianziwen/sanzijing)
+  8. ci.song.*.json                  all remaining Song ci
+  9. poet.tang.*.json                all Tang poems (~55k)
+ 10. poet.song.*.json                all Song poems (~260k)
+Excluded: prose collections （四书五经/论语/幽梦影/古文观止 etc --
+not poetry, would only add mis-trigger anchors), 御定全唐詩 and
+水墨唐诗 (duplicates of poet.tang), author/rank metadata.
+Delivery is the dictionary-pack channel only (catalog kind
+"poetry"): no poetry data is bundled in the app or keyboard
+extension. The pack merges the famous-source anchors (suffix
++ 2-char prefix) with the full collection; the famous subset
+is also written to dict-src/ for inspection.
 Traditional sources are converted with OpenCC t2s
 (pip install --target dict-src/pylibs opencc-python-reimplemented).
 Source files are cached under dict-src/poetry/ (gitignored) and
@@ -43,7 +61,12 @@ import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_DIR = os.path.join(ROOT, "dict-src", "poetry")
-OUT = os.path.join(ROOT, "Keyboard", "poetry_lines.txt")
+OUT = os.path.join(ROOT, "dict-src", "poetry_famous.txt")
+# Full-collection pack for the dictionary channel upload:
+# famous-source anchors (OUT subset) merged with ci-rest/
+# poet-tang/poet-song whole-segment anchors. dict-src/ is
+# gitignored; nothing here enters the app bundle.
+PACK_OUT = os.path.join(ROOT, "dict-src", "poetry_pack.txt")
 RAW = "https://raw.githubusercontent.com/chinese-poetry/chinese-poetry/master/"
 CI_TOP = 600
 MAX_NEXT_PER_ANCHOR = 4
@@ -170,18 +193,153 @@ def poems_nalan():
         yield segments(poem["para"])
 
 
+
+def poems_generic(rel_path, key="paragraphs", convert=True):
+    for poem in load(rel_path):
+        if isinstance(poem, dict):
+            yield segments(
+                _paragraph_strings(poem.get(key, [])),
+                convert=convert)
+
+
+def poems_ci_rest():
+    poems, ranks = [], []
+    for start in range(0, 22000, 1000):
+        try:
+            batch = load("宋词/ci.song.%d.json" % start)
+            rank = load("rank/ci/ci.song.rank.%d.json" % start)
+        except Exception:
+            continue
+        n = min(len(batch), len(rank))
+        poems.extend(batch[:n])
+        ranks.extend(rank[:n])
+    order = sorted(range(len(poems)),
+                   key=lambda i: ranks[i].get("baidu", 0), reverse=True)
+    for i in order[CI_TOP:]:
+        yield segments(poems[i]["paragraphs"])
+
+
+def poems_poet(kind):
+    # poet.tang.0..57000 / poet.song.0..254000, 1000 per file;
+    # stop after two consecutive missing batches.
+    missing = 0
+    start = 0
+    while missing < 2:
+        try:
+            batch = load("全唐诗/poet.%s.%d.json" % (kind, start))
+            missing = 0
+        except Exception:
+            missing += 1
+            start += 1000
+            continue
+        for poem in batch:
+            yield segments(
+                _paragraph_strings(poem.get("paragraphs", [])),
+                convert=True)
+        start += 1000
+
+
+YUEFU_TITLES = [
+    "敕勒歌", "木蘭詩", "孔雀東南飛", "長歌行 (青青園中葵)",
+    "日出東南隅行", "十五從軍征", "西洲曲", "上邪", "孤兒行",
+    "飲馬長城窟行 (蔡邕)", "江南", "采蓮曲", "子夜四時歌",
+    "懊儂歌", "烏夜啼", "莫愁樂", "估客樂", "襄陽樂",
+]
+
+
+def _wikitext_poem(wikitext):
+    m = re.search(r"<poem[^>]*>(.*?)</poem>", wikitext, re.S)
+    if m:
+        text = m.group(1)
+    else:
+        m = re.search(r"<onlyinclude>(.*?)</onlyinclude>",
+                      wikitext, re.S)
+        text = m.group(1) if m else ""
+    # -{zh-hans:X;zh-hant:Y}- -> X
+    text = re.sub(r"-\{zh-hans:([^;}]*)[^}]*\}-", r"\1", text)
+    text = re.sub(r"\{\{[^}]*\}\}", "", text)
+    text = re.sub(r"<[^>]+>", "\n", text)
+    text = re.sub(r"\[\[[^\]|]*\|([^\]]*)\]\]", r"\1", text)
+    text = re.sub(r"\[\[([^\]]*)\]\]", r"\1", text)
+    return [line.strip() for line in text.splitlines()
+            if line.strip()]
+
+
+def poems_yuefu():
+    import json as _json
+    import urllib.parse
+    import urllib.request
+    for title in YUEFU_TITLES:
+        name = "wikisource_" + title.replace("/", "_") + ".json"
+        path = os.path.join(SRC_DIR, name)
+        if not os.path.exists(path):
+            os.makedirs(SRC_DIR, exist_ok=True)
+            url = ("https://zh.wikisource.org/w/api.php"
+                   "?action=parse&prop=wikitext&redirects=1"
+                   "&format=json&page="
+                   + urllib.parse.quote(title))
+            print("download wikisource", title)
+            req = urllib.request.Request(
+                url, headers={"User-Agent": "poetry-build/1.0"})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    data = resp.read()
+            except Exception as e:
+                print("skip yuefu", title, e)
+                continue
+            with open(path, "wb") as f:
+                f.write(data)
+        with open(path, encoding="utf-8") as f:
+            payload = _json.load(f)
+        wikitext = (payload.get("parse", {})
+                    .get("wikitext", {}).get("*", ""))
+        lines = _wikitext_poem(wikitext)
+        if lines:
+            yield segments(lines, convert=True)
+        else:
+            print("skip yuefu (no poem text)", title)
+
+
+def poems_mengxue_rhymed():
+    for rel in ("蒙学/shenglvqimeng.json",
+                "蒙学/qianziwen.json",
+                "蒙学/sanzijing-new.json"):
+        try:
+            data = load(rel)
+        except Exception:
+            continue
+        paras = data.get("paragraphs") or data.get("content") or []
+        yield segments(_paragraph_strings(paras), convert=True)
+
+
 SOURCES = [
     ("tang300", lambda: poems_mengxue("蒙学/tangshisanbaishou.json")),
     ("qianjiashi", lambda: poems_mengxue("蒙学/qianjiashi.json")),
     ("ci-top%d" % CI_TOP, poems_ci_top),
     ("shijing", poems_shijing),
     ("nalan", poems_nalan),
+    ("yuefu-wikisource", poems_yuefu),
+    ("chuci", lambda: poems_generic("楚辞/chuci.json", "content")),
+    ("caocao", lambda: poems_generic("曹操诗集/caocao.json")),
+    ("huajianji", lambda: (
+        seg for juan in "123456789x"
+        for seg in poems_generic(
+            "五代诗词/huajianji/huajianji-%s-juan.json" % juan))),
+    ("nantang", lambda: poems_generic(
+        "五代诗词/nantang/poetrys.json")),
+    ("yuanqu", lambda: poems_generic("元曲/yuanqu.json")),
+    ("mengxue-rhymed", poems_mengxue_rhymed),
+    ("ci-rest", poems_ci_rest),
+    ("poet-tang", lambda: poems_poet("tang")),
+    ("poet-song", lambda: poems_poet("song")),
 ]
 
 
 def main():
     # anchor -> {next_text: (whole_rank, src, seq, next+punct)}
     candidates = {}
+    # Full-collection anchors: anchor -> next+punct, first wins.
+    full_candidates = {}
     seq = 0
     stats = []
     # 2-char prefix candidates: anchor -> set of remainders,
@@ -194,7 +352,10 @@ def main():
         for segs in gen():
             n_poems += 1
             for seg_index, (seg, _punct) in enumerate(segs):
-                if 4 <= len(seg) <= 7:
+                # 2-char prefix admission unchanged: uniqueness
+                # judged within the famous sources only, or the
+                # full collection would revoke 春眠/床前.
+                if src_index <= 1 and 4 <= len(seg) <= 7:
                     anchor = seg[:2]
                     pref_remainders.setdefault(anchor, set()).add(seg[2:])
                     if anchor not in pref_first_src:
@@ -211,13 +372,35 @@ def main():
                 seq += 1
                 is_last = i + 2 == len(segs)
                 nxt_punctuated = nxt + ("。" if is_last else "，")
+                if src_index >= 6:
+                    # Full collection: whole segment only.
+                    if len(cur) >= 4 and cur not in candidates \
+                            and cur not in full_candidates:
+                        full_candidates[cur] = nxt_punctuated
+                    continue
                 for k in range(MIN_ANCHOR, len(cur) + 1):
                     anchor = cur[-k:]
                     whole_rank = 0 if k == len(cur) else 1
                     bucket = candidates.setdefault(anchor, {})
                     key = (whole_rank, src_index, seq)
-                    if nxt not in bucket or key < bucket[nxt][:3]:
-                        bucket[nxt] = key + (nxt_punctuated,)
+                    if nxt in bucket:
+                        if key < bucket[nxt][:3]:
+                            bucket[nxt] = key + (nxt_punctuated,)
+                        continue
+                    # Cap-aware: sources run in priority order,
+                    # so once a bucket holds cap entries a later
+                    # entry can only enter by beating the worst
+                    # kept key (whole-segment over suffix).
+                    # Keeps full-collection memory bounded.
+                    cap = (MAX_NEXT_PER_3CHAR_ANCHOR
+                           if len(anchor) == 3
+                           else MAX_NEXT_PER_ANCHOR)
+                    if len(bucket) >= cap:
+                        worst = max(bucket, key=lambda n: bucket[n][:3])
+                        if key >= bucket[worst][:3]:
+                            continue
+                        del bucket[worst]
+                    bucket[nxt] = key + (nxt_punctuated,)
         stats.append("%s: %d poems, %d segment pairs"
                      % (name, n_poems, n_pairs))
     pairs = {}
@@ -232,17 +415,25 @@ def main():
                 and anchor not in EVERYDAY_2CHAR_EXCLUDE):
             pairs[anchor] = [pref_value[anchor]]
             n2 += 1
-    lines = ["%s\t%s" % (anchor, nxt)
-             for anchor in sorted(pairs, key=lambda s: s.encode("utf-8"))
-             for nxt in pairs[anchor]]
-    with open(OUT, "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(lines) + "\n")
+    pack_pairs = dict(pairs)
+    for anchor, value in full_candidates.items():
+        if anchor not in pack_pairs:
+            pack_pairs[anchor] = [value]
     for line in stats:
         print(line)
-    n3 = sum(1 for a in pairs if len(a) == 3)
-    print("%d anchors (%d 2-char prefix, %d 3-char), %d lines, "
-          "%d bytes -> %s"
-          % (len(pairs), n2, n3, len(lines), os.path.getsize(OUT), OUT))
+    for label, table, out in (("famous", pairs, OUT),
+                              ("pack", pack_pairs, PACK_OUT)):
+        lines = ["%s\t%s" % (anchor, nxt)
+                 for anchor in sorted(
+                     table, key=lambda s: s.encode("utf-8"))
+                 for nxt in table[anchor]]
+        with open(out, "w", encoding="utf-8", newline="\n") as f:
+            f.write("\n".join(lines) + "\n")
+        n3 = sum(1 for a in table if len(a) == 3)
+        print("%s: %d anchors (%d 2-char prefix, %d 3-char), "
+              "%d lines, %d bytes -> %s"
+              % (label, len(table), n2, n3, len(lines),
+                 os.path.getsize(out), out))
 
 
 if __name__ == "__main__":

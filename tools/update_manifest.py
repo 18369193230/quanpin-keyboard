@@ -14,7 +14,8 @@ trusted from the command line (--entries, if given, must match
 the computed count):
 
 - the full package kind matches the entry kind (base = .db,
-  addon = .json), its schema/rows are sane, and an addon JSON's
+  addon = .json, poetry = .txt anchor<TAB>next lines with
+  anchors sorted), its schema/rows are sane, and an addon JSON's
   version fields must name NEW_VERSION;
 - file names and URLs carry the version (patch names carry both
   from and to), so a released file is never replaced in place;
@@ -181,17 +182,36 @@ def main():
              f"{args.dict_id!r} -- fix the manifest first")
     entry = matches[0]
     is_addon = entry.get("kind") == "addon"
+    is_poetry = entry.get("kind") == "poetry"
     current_version = entry.get("version")
 
     # --- validate the full package against kind and version ---
-    expected_suffix = ".json" if is_addon else ".db"
+    expected_suffix = ".json" if is_addon else ".txt" if is_poetry else ".db"
     if not args.file.endswith(expected_suffix):
         fail(f"entry {args.dict_id!r} is "
-             f"{'an addon' if is_addon else 'a base dictionary'}, "
+             f"{'an addon' if is_addon else 'a poetry pack' if is_poetry else 'a base dictionary'}, "
              f"full package must end in {expected_suffix}: {args.file}")
     check_versioned_name(args.file, args.url, [args.version],
                          "full package")
-    if is_addon:
+    if is_poetry:
+        if args.patch_from:
+            fail("poetry packs have no patches; ship the full .txt")
+        new_rows = {}
+        previous = None
+        with open(args.file, "rb") as f:
+            for raw in f:
+                line = raw.rstrip(b"\n")
+                if not line:
+                    continue
+                anchor, tab, nxt = line.partition(b"\t")
+                if not tab or not anchor or not nxt:
+                    fail(f"full package {args.file}: bad line {line!r}")
+                if previous is not None and anchor < previous:
+                    fail(f"full package {args.file}: anchors not "
+                         f"sorted at {anchor!r}")
+                previous = anchor
+                new_rows[(anchor, nxt)] = 0
+    elif is_addon:
         payload = load_json_file(args.file, "full package")
         if isinstance(payload, dict):
             for field in ("to", "version"):

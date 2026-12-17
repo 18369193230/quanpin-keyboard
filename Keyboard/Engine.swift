@@ -59,9 +59,12 @@ struct CloudDictionary: Codable {
     let entries: Int
     let description: String?
     /// nil/"base" = standalone dictionary DB; "addon" = small patch
-    /// package merged into the active base dictionary (hot update).
+    /// package merged into the active base dictionary (hot update);
+    /// "poetry" = poetry_lines.txt next-line pack, stored as-is in
+    /// the shared dicts/ and mmap-read by PoetryLines.
     let kind: String?
     var isAddon: Bool { kind == "addon" }
+    var isPoetry: Bool { kind == "poetry" }
     /// Incremental updates: small JSON patches chained from an older
     /// version to this one, so updating never re-downloads the full DB.
     let patches: [DictionaryPatch]?
@@ -655,6 +658,14 @@ final class Engine {
     /// showing 已最新 forever. Older installs have no marker and will
     /// re-merge once (upserts/deletes are idempotent), then record it.
     func importedVersion(_ dictionary: CloudDictionary) -> String? {
+        if dictionary.isPoetry {
+            let versions = Settings.defaults
+                .dictionary(forKey: "dict_versions") as? [String: String]
+            guard FileManager.default.fileExists(
+                    atPath: PoetryLines.sharedURL.path)
+            else { return nil }
+            return versions?[dictionary.id]
+        }
         if dictionary.isAddon {
             let versions = Settings.defaults
                 .dictionary(forKey: "dict_versions") as? [String: String]
@@ -1473,6 +1484,11 @@ final class Engine {
             }
             completion(result)
         }
+        if dictionary.isPoetry {
+            importPoetry(dictionary, progress: progress,
+                         completion: completion)
+            return
+        }
         if dictionary.isAddon {
             importAddon(dictionary, progress: progress,
                         completion: completion)
@@ -1515,6 +1531,114 @@ final class Engine {
         }
         downloadFullDictionary(dictionary, progress: progress,
                                completion: completion)
+    }
+
+    /// Poetry pack: same channel as base/addon (catalog entry,
+    /// progress download, SHA-256, dict_versions record), but
+    /// the payload is poetry_lines.txt stored verbatim in the
+    /// shared dicts/ -- no DB merge. Validation is format-only
+    /// (anchor<TAB>next lines, anchors sorted, the invariant
+    /// PoetryLines binary search relies on); a bad pack never
+    /// replaces the working file. No base dictionary required:
+    /// poetry association works before/without a base install;
+    /// with no pack at all PoetryLines offers nothing (no
+    /// bundled poetry data in either target).
+    private func importPoetry(_ dictionary: CloudDictionary,
+                              progress: DictionaryProgress? = nil,
+                              completion: @escaping (Result<Void, Error>) -> Void) {
+        let finish: (Result<Void, Error>) -> Void = { result in
+            DispatchQueue.main.async { completion(result) }
+        }
+        if importedVersion(dictionary) == dictionary.version {
+            finish(.success(()))
+            return
+        }
+        guard let url = URL(string: dictionary.url) else {
+            finish(.failure(EngineError.badCatalog))
+            return
+        }
+        var request = URLRequest(url: url)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 60
+        downloadWithProgress(
+            request: request,
+            expectedBytes: Int64(dictionary.bytes),
+            progress: progress
+        ) { [weak self] result in
+            guard let self else { return }
+            let tempURL: URL
+            switch result {
+            case .failure(let error):
+                finish(.failure(error))
+                return
+            case .success(let url):
+                tempURL = url
+            }
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            guard Self.sha256(of: tempURL)
+                    == dictionary.sha256.lowercased(),
+                  Self.isValidPoetryPack(at: tempURL)
+            else {
+                finish(.failure(EngineError.badDictionary))
+                return
+            }
+            do {
+                try FileManager.default.createDirectory(
+                    at: self.dictsURL,
+                    withIntermediateDirectories: true)
+                let staging = self.dictsURL.appendingPathComponent(
+                    "poetry_lines.staging.txt")
+                try? FileManager.default.removeItem(at: staging)
+                try FileManager.default.copyItem(
+                    at: tempURL, to: staging)
+                // Atomic replace: the keyboard mmap either sees
+                // the whole old pack or the whole new one.
+                if FileManager.default.fileExists(
+                        atPath: PoetryLines.sharedURL.path) {
+                    _ = try FileManager.default.replaceItemAt(
+                        PoetryLines.sharedURL, withItemAt: staging)
+                } else {
+                    try FileManager.default.moveItem(
+                        at: staging, to: PoetryLines.sharedURL)
+                }
+            } catch {
+                finish(.failure(error))
+                return
+            }
+            var versions = Settings.defaults
+                .dictionary(forKey: "dict_versions")
+                as? [String: String] ?? [:]
+            versions[dictionary.id] = dictionary.version
+            Settings.defaults.set(versions, forKey: "dict_versions")
+            PoetryLines.reloadIfChanged()
+            finish(.success(()))
+        }
+    }
+
+    /// anchor<TAB>next per line, anchors non-decreasing in
+    /// UTF-8 byte order, at least one line. Anything else is
+    /// not a poetry pack (wrong file, truncated download).
+    static func isValidPoetryPack(at url: URL) -> Bool {
+        guard let data = try? Data(contentsOf: url,
+                                       options: .mappedIfSafe),
+              !data.isEmpty else { return false }
+        var previous: ArraySlice<UInt8>?
+        var lines = 0
+        for line in data.split(separator: 10,
+                               omittingEmptySubsequences: true) {
+            guard let tab = line.firstIndex(of: 9),
+                  tab > line.startIndex,
+                  tab + 1 < line.endIndex else { return false }
+            let anchor = line[..<tab]
+            if let previous,
+               previous.lexicographicallyPrecedes(anchor) == false,
+               previous != anchor {
+                return false
+            }
+            previous = anchor
+            lines += 1
+        }
+        return lines > 0
     }
 
     /// Full base package: first install, corrupt local file, or no

@@ -370,6 +370,10 @@ extension KeyboardViewController {
         // shared container; pick up changes made there.
         // Both checks are cheap suite reads when nothing
         // changed and never run on the per-key path.
+        // Poetry pack installed by the app since last appear:
+        // drop the mapped copy so the next association reads
+        // the new file (two stats when unchanged).
+        PoetryLines.reloadIfChanged()
         if Engine.shared.reloadIfDictionaryChanged(),
            !buffer.isEmpty {
             scheduleCandidateRefresh()

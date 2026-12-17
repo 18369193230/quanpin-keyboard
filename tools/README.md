@@ -4,12 +4,18 @@
 也不再把之前的包重新合并一遍。
 
 云端目录：`https://jtcdm.xyz/shuangpin/manifest.json`，文件都放在
-`jtcdm.xyz/shuangpin/` 下。条目分两种：
+`jtcdm.xyz/shuangpin/` 下。条目分三种：
 
 - 基础库（无 `kind` 或 `kind=base`）：整包是 `.db` 文件。
 - 增量包（`kind=addon`，如成人词库）：整包是 JSON
   （`{from:"", to:版本, upserts:[[code,word,score]...], deletes:[...]}`），
   合并进基础库。
+- 诗词包（`kind=poetry`，id `natural-poetry`）：整包是
+  `poetry_lines.txt`（锚点<TAB>下一句，锚点排序），不合并进
+  基础库，原样存共享容器 `dicts/poetry_lines.txt`，键盘 mmap
+  读取；无补丁链，每次整包。安装包不带诗词数据（主 App 与
+  键盘扩展都没有），没下载过诗词联想不出；诗词包单独更新、
+  不用发新版 App。全量包含著名源后缀锚点+2 字锚点。
 
 两种条目都支持 `patches`：从旧版本到新版本的增量补丁链。
 键盘端行为：
@@ -71,6 +77,24 @@
 3. 上传新整包 JSON 和补丁 JSON。
 4. 更新 manifest（`--file/--url` 指向带版本号的新整包 JSON，
    其余同上，id 用 `natural-adult`）。
+
+## 发新版诗词包
+
+1. `python3 tools/build_poetry_lines.py` 重建全量包
+   `dict-src/poetry_pack.txt`（全量收集+著名源锚点，源与
+   优先级见脚本头；`dict-src/poetry_famous.txt` 是著名源
+   子集，仅供核对，不进安装包）。
+2. 把 `dict-src/poetry_pack.txt` 复制为带版本号文件
+   （如 `natural-poetry-2026.12.20.1.txt`）
+   上传到 `jtcdm.xyz/shuangpin/`。manifest 里先要有
+   `{"id":"natural-poetry","kind":"poetry",...}` 条目
+   （首次手动加，字段同其他条目）。
+3. `python3 tools/update_manifest.py manifest.json natural-poetry
+   --version 新版本 --file natural-poetry-新版本.txt
+   --url https://jtcdm.xyz/shuangpin/natural-poetry-新版本.txt`
+   （校验锚点排序与格式，sha256/bytes/entries 自动算）。
+4. 最后上传 manifest。用户在 App 点「更新词库」即下载，
+   下次打开键盘生效。
 
 ## 铁律
 

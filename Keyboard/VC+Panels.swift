@@ -1469,17 +1469,17 @@ extension KeyboardViewController {
             let needsBase = !Engine.shared.hasDictionary
             var pending: [CloudDictionary] = []
             if needsBase, let base = dictionaries.first(
-                where: { !$0.isAddon }) {
+                where: { !$0.isAddon && !$0.isPoetry }) {
                 pending.append(base)
             } else {
                 pending += dictionaries.filter {
-                    !$0.isAddon
+                    !$0.isAddon && !$0.isPoetry
                         && Engine.shared.importedVersion($0) != nil
                         && Engine.shared.importedVersion($0) != $0.version
                 }
             }
             pending += dictionaries.filter {
-                $0.isAddon
+                ($0.isAddon || $0.isPoetry)
                     && Engine.shared.importedVersion($0) != $0.version
             }
             func step(_ index: Int) {
