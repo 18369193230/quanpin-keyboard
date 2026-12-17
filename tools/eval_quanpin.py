@@ -1864,7 +1864,7 @@ class QuanpinEngine:
                     ch in "得地" for ch in text[1:-1])
             ) else 0
             clean_comp = BEAM_CLEAN_COMP if (
-                not state[7] and words >= 2
+                not state[7] and words == 2
                 and 3 <= syl <= 5 and len(text) == syl
             ) else 0
             return int((total - BEAM_WORD_PENALTY * (words - 1))

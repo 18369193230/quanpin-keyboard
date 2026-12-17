@@ -516,7 +516,7 @@ final class QuanpinEngine {
     private static func cleanCompBonus(
         words: Int, syllables: Int, textCount: Int
     ) -> Int {
-        words >= 2 && (3...5).contains(syllables)
+        words == 2 && (3...5).contains(syllables)
             && textCount == syllables
             ? beamCleanCompBonus : 0
     }
