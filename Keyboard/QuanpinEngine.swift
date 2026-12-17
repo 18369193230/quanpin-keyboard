@@ -303,6 +303,28 @@ final class QuanpinEngine {
     /// initials 30% -- sweep in tools/FITTING.md).
     private static let charBlendMixed = 80
     private static let charBlendInitials = 30
+    /// Productive function-char composition in beam
+    /// exact edges (2026-12-17 device: shi wei qiang
+    /// jie wanted 是为抢劫， got 是位/视为/示威抢劫 --
+    /// the 是为 row scores 3724, a written-corpus
+    /// rarity, while its chars 是7497/为6863 are
+    /// ultra-common; the spoken productive reading
+    /// lost to lexicalised homophone words, and the
+    /// 是+为+抢劫 char path pays an extra 4800
+    /// boundary penalty). Same composition evidence
+    /// as the guessed lanes, gated hard: ungated
+    /// char-average blend boosted garbage homophones
+    /// （的点/他说/要是） and offline sentences fell
+    /// 28 -> 23-26. Only when every constituent char
+    /// scores >= 6800 AND the word row sits >= 3000
+    /// below the char average -- the row is then not
+    /// measuring the spoken phrase -- 60% of the gap
+    /// is added back (sweep: 50% rank 2, 60/80% rank
+    /// 0, sentences 28/31 intact, function-combo
+    /// sweep top1 27 -> 28/39; tools/FITTING.md).
+    private static let exactCompPercent = 60
+    private static let exactCompMinChar = 6800
+    private static let exactCompGapMin = 3000
     /// Beam word-edge soft cap divisor: the hard cap
     /// flattened every edge above 5200 to one score
     /// (kjkj/guandog whole rows tied, order by text).
@@ -1393,6 +1415,27 @@ final class QuanpinEngine {
         return percent * (avg - dailyScore) / 100
     }
 
+    /// Gated composition bonus for beam exact edges
+    /// (see exactCompPercent): every constituent char
+    /// ultra-common and the word row far below the
+    /// char average, else no bonus.
+    private func exactCompBonus(word: String,
+                                dailyScore: Int) -> Int {
+        guard word.count >= 2 else { return 0 }
+        var total = 0
+        for ch in word {
+            guard let score = charScore(ch),
+                  score >= Self.exactCompMinChar
+            else { return 0 }
+            total += score
+        }
+        let avg = total / word.count
+        guard avg - dailyScore >= Self.exactCompGapMin
+        else { return 0 }
+        return Self.exactCompPercent
+            * (avg - dailyScore) / 100
+    }
+
     /// Boolean segmentation DP with no syllable cap
     /// (segmentations() caps at 8, so a 9-syllable
     /// sentence looks non-segmentable to it).
@@ -2319,6 +2362,11 @@ final class QuanpinEngine {
             if !cacheBypass { edgeCache[cacheKey] = [] }
             return []
         }
+        // Collect exact rows first so exactCompBonus
+        // char scores batch-prefetch (see
+        // prefetchCharScores); offer order and scores
+        // otherwise unchanged.
+        var exactRows: [(Row, Int, Int)] = []
         for seg in spanSegs {
             // Fuzzy variants share the exact lane with a
             // per-substitution penalty; total variant
@@ -2332,15 +2380,26 @@ final class QuanpinEngine {
                 for row in byPinyin(
                     variant.joined(separator: " "),
                     limit: limit) {
-                    let bonus = (seg.count >= 2 && !forBeam)
-                        ? Self.exactMultiBonus : 0
-                    offer(row.word,
-                          row.freq + bonus
-                              + Self.offFuzzy * subs,
-                          seg.count, span.count,
-                          row.freqIsNeutral)
+                    exactRows.append((row, seg.count, subs))
                 }
             }
+        }
+        if forBeam {
+            prefetchCharScores(
+                forWords: exactRows.map { $0.0.word })
+        }
+        for (row, segCount, subs) in exactRows {
+            var bonus = (segCount >= 2 && !forBeam)
+                ? Self.exactMultiBonus : 0
+            if forBeam, segCount >= 2, subs == 0 {
+                bonus += exactCompBonus(
+                    word: row.word, dailyScore: row.freq)
+            }
+            offer(row.word,
+                  row.freq + bonus
+                      + Self.offFuzzy * subs,
+                  segCount, span.count,
+                  row.freqIsNeutral)
         }
         let initialsMaxSpan = forBeam
             ? Self.beamInitialsMaxSpan : 10

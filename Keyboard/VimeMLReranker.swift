@@ -432,10 +432,16 @@ final class VimeMLReranker {
                 beforeMB: footprintBefore,
                 counted: PerfLog.rerankTotal
                     > rerankTotalBefore)
-            if PerfLog.rerankTotal > 0,
-               PerfLog.rerankTotal % 16 == 0 {
-                ArenaRelief.boundary()
-            }
+            // Was every-16th-rerank relief: typing load
+            // raised allocated 68.1 -> 92.1 between
+            // sweeps and reliefs landing did not lower
+            // the plateau (1.0.26 log). Relief at this
+            // boundary whenever fragmentation is over
+            // threshold (transients just drained, on
+            // the worker queue, off the key path), and
+            // stamp any allocated step to rerank.
+            ArenaRelief.boundaryIfFragmented()
+            PerfLog.recordAllocStep("rerank")
             DispatchQueue.main.async { completion(scores, metaText) }
         }
     }
@@ -464,6 +470,7 @@ final class VimeMLReranker {
             // KV boxes) are dead here; hand arena pages
             // back instead of sitting on the peak.
             ArenaRelief.boundary()
+            PerfLog.recordAllocStep("phrase")
             let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000
             PerfLog.phraseLine = String(
                 format: "phrase: n=%d %.0fms mem=%.1fMB %@",

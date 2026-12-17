@@ -246,6 +246,7 @@ extension KeyboardViewController {
                 }
                 trimExpandPoolsToQuota()
                 ArenaRelief.boundary()
+                PerfLog.recordAllocStep("expandClose")
             }
             expandSignature = ""
             return

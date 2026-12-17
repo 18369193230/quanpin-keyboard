@@ -39,6 +39,37 @@ enum ArenaRelief {
         if counted { PerfLog.arenaReliefCount += 1 }
         malloc_zone_pressure_relief(nil, 0)
     }
+
+    /// Arena fragmentation (allocated - inUse, MB):
+    /// the typing-load plateau signal. No-typing
+    /// rounds sit near 50MB frag at allocated 68.1;
+    /// after typing load frag was 63.8 at allocated
+    /// 92.1 with reliefs landing (1.0.26 log), i.e.
+    /// pages pinned by live residents interleaved
+    /// with transients, not a missing sweep.
+    static func fragmentationMB() -> Double {
+        var stats = malloc_statistics_t()
+        malloc_zone_statistics(nil, &stats)
+        return Double(stats.size_allocated
+            - stats.size_in_use) / 1_048_576
+    }
+
+    /// Pressure-triggered relief for typing
+    /// subsystem boundaries: below the threshold
+    /// this is one statistics read, no zone scan in
+    /// the typing path; above it, relief at the
+    /// boundary where transients just died instead
+    /// of waiting for hide/idle. Threshold sits
+    /// between the no-typing frag (~50) and the
+    /// typing plateau (~64).
+    static let fragmentedThresholdMB = 56.0
+    @discardableResult
+    static func boundaryIfFragmented() -> Bool {
+        guard fragmentationMB()
+            >= fragmentedThresholdMB else { return false }
+        boundary()
+        return true
+    }
 }
 
 /// QWERTY adjacency, one table for both typo lanes

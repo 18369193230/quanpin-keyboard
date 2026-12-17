@@ -73,6 +73,25 @@ OFF_INITIALS = _param("QP_OFF_INITIALS", -450)
 OFF_MIXED = _param("QP_OFF_MIXED", -250)
 CHAR_BLEND = _param("QP_CHAR_BLEND", 80)  # percent, mixed lane
 CHAR_BLEND_INIT = _param("QP_CHAR_BLEND_INIT", 30)
+# Productive function-char composition in beam exact
+# edges (2026-12-17 device: shi wei qiang jie wanted
+# 是为抢劫, got 是位/视为/示威抢劫 -- the 是为 row
+# scores 3724, a written-corpus rarity, while its
+# chars 是7497/为6863 are ultra-common; the spoken
+# productive reading 是+为+抢劫 lost to lexicalised
+# homophone words). Same composition evidence as the
+# guessed lanes, but gated hard: ungated char-average
+# blend boosted garbage homophones （的点/他说/要是）
+# and sentences fell 28 -> 23-26. Only when every
+# constituent char is ultra-common (>=6800) AND the
+# word row sits >=2000 below the char average -- the
+# row is then not measuring the spoken phrase -- a
+# fitted 60% of the gap is added back. Sweep:
+# pct50 rank2, 60/80 rank0, sentences 28/31 intact,
+# function-combo sweep top1 27 -> 28/39.
+EXACT_COMP = _param("QP_EXACT_COMP", 60)
+EXACT_COMP_MINCHAR = _param("QP_EXACT_COMP_MINCHAR", 6800)
+EXACT_COMP_GAPMIN = _param("QP_EXACT_COMP_GAPMIN", 3000)
 OFF_TAIL = _param("QP_OFF_TAIL", -800)
 OFF_TAIL_JIANPIN = _param("QP_OFF_TAIL_JIANPIN", -2600)
 OFF_SINGLE_INITIAL = _param("QP_OFF_SINGLE_INITIAL", -2200)
@@ -1304,6 +1323,19 @@ class QuanpinEngine:
                         " ".join(variant), limit):
                     bonus = EXACT_MULTI_BONUS if (len(seg) >= 2
                                                   and not for_beam) else 0
+                    if for_beam and EXACT_COMP \
+                            and len(seg) >= 2 and subs == 0:
+                        avg = self.char_avg(word)
+                        d = daily(score, word)
+                        minchar = min(
+                            (self._char_scores.get(ch, 0)
+                             for ch in word), default=0) \
+                            if avg is not None else 0
+                        if avg is not None \
+                                and minchar >= EXACT_COMP_MINCHAR \
+                                and avg - d >= EXACT_COMP_GAPMIN:
+                            bonus += int(EXACT_COMP
+                                         * (avg - d) / 100)
                     offer(word, daily(score, word) + bonus
                           + OFF_FUZZY * subs, len(seg),
                           len(span),

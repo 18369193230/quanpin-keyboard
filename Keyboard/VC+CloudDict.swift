@@ -351,6 +351,7 @@ extension KeyboardViewController {
         let merged = mergeCloudDictCandidates(into: &candidates)
         guard merged > 0 else { return }
         PerfLog.recordCounter("cloudMerged", by: merged)
+        PerfLog.recordAllocStep("cloudMerge")
         // refresh:false callers rebuild or schedule themselves
         // (local landing, flush, the timer); scheduling here too
         // left a stray timer that rebuilt the strip after commit.

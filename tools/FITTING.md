@@ -1142,3 +1142,31 @@ Cloud LLM sentence admission now also checks
 reading alignment (sentenceAligns) at every
 insertion site; the device sentence aligned, so
 that guard is for non-aligning returns only.
+
+## 2026-12-17 shiweiqiangjie device case (productive function-char composition)
+
+Device: context 杀人， ui wz qd kx = shi wei qiang jie,
+wanted 是为抢劫； expand grid 是位/视为/示威/市委/实为/
+侍卫/十位/屎味/式微抢劫， 是为抢劫 rank 10 offline
+(3934 vs 是位 4338, exact reproduction). Mechanism:
+the 是为 row scores 3724 (written-corpus rarity) vs
+是位 5615/视为 5606, while its chars 是 7497/为 6863
+are ultra-common; the spoken productive path
+是+为+抢劫 pays an extra 4800 boundary penalty and
+single-char eff is compressed /4, so it loses too.
+Gram fragments 是为抢/为抢劫/是位抢/位抢劫 all
+unattested (-400 each, no discrimination); previous
+杀人->是 +189 only reaches the char path. Cloud LLM
+green 是位抢劫 mirrored the engine top, not a
+separate压位. Fix: gated composition bonus on beam
+exact edges -- every constituent char >= 6800 AND
+word row >= 3000 below char average (2000/2500 swept: audit tail-complete/composition small regressions, 3000 near-identical), add 60% of the
+gap. Ungated blend (mixed-lane 80%) regressed
+sentences 28 -> 23 (garbage homophones 的点/他说/要是）;
+min-char/gap gates separate them （他说 gap 1463,
+要是 1533, 的点 min-char 6599). Sweep pct 50 rank 2,
+60/80 rank 0; sentences 28/33 top1, 31/33 top3 intact;
+function-combo sweep (39 cases: 是要去/是能去/是因为/
+就是因为/为了什么...) top1 27 -> 28, top3 34 -> 35.
+shiwei alone unchanged （是位 first; standalone 是为 is
+not the productive reading). No case rules.

@@ -355,6 +355,39 @@ enum PerfLog {
                 lifecycleSnapshots.count - 12)
         }
     }
+    // Allocated-step attribution (2026-12-17 1.0.26
+    // log): no-typing show/hide rounds held allocated
+    // at 68.1, but after typing load the platform sat
+    // at 88.1-92.1 (inUse 28.3, frag 63.8, reliefs 10,
+    // caches near zero) -- reliefs land, pages stay
+    // pinned, and no snapshot priced which typing
+    // subsystem raised the platform. Subsystem
+    // boundaries (rerank/phrase done, cloud merge,
+    // expand close, arena sweep) call this; only a
+    // >=2MB allocated move since the last stamp is
+    // recorded, so the bounded ring holds step
+    // events, not per-key noise. First call seeds.
+    static var allocStepStamps: [String] = []
+    private static var lastAllocStampMB: Double = -1
+    static func recordAllocStep(_ subsystem: String) {
+        let allocated = mallocAllocatedMB()
+        lock.lock(); defer { lock.unlock() }
+        guard lastAllocStampMB >= 0 else {
+            lastAllocStampMB = allocated
+            return
+        }
+        guard abs(allocated - lastAllocStampMB) >= 2
+        else { return }
+        allocStepStamps.append(String(
+            format: "%@ %.1f->%.1f inUse=%.1f",
+            subsystem, lastAllocStampMB, allocated,
+            mallocInUseMB()))
+        lastAllocStampMB = allocated
+        if allocStepStamps.count > 16 {
+            allocStepStamps.removeFirst(
+                allocStepStamps.count - 16)
+        }
+    }
     // Last panel close (settings/clipboard -> letters):
     // footprint before the switch vs next runloop after,
     // answering whether opening a panel to copy the log
@@ -683,6 +716,10 @@ enum PerfLog {
                         .joined(separator: " | ")),
                 panelCloseLine.isEmpty
                     ? "panelClose: none" : panelCloseLine,
+                "allocsteps: " + (allocStepStamps.isEmpty
+                    ? "none"
+                    : allocStepStamps
+                        .joined(separator: " | ")),
                 "loadMs: " + (loadHistory.isEmpty
                     ? "none"
                     : loadHistory.joined(separator: " | ")),
