@@ -138,19 +138,25 @@ final class ShuangpinTests: XCTestCase {
             XCTAssertEqual(out.count, list.count)
             XCTAssertEqual(
                 Set(out.map(\.text)), Set(list.map(\.text)))
+            // Head tier: full coverage, plus gated
+            // cloud-dict words holding their merge
+            // slot (2026-12-18 yellow visibility).
+            func headTier(_ c: Candidate) -> Bool {
+                c.consumed == n || c.source == .cloudDict
+            }
             let firstPartial = out.firstIndex {
-                $0.consumed != n
+                !headTier($0)
             } ?? out.count
             XCTAssertTrue(out[firstPartial...].allSatisfy {
-                $0.consumed != n
+                !headTier($0)
             })
             XCTAssertEqual(
-                out.filter { $0.consumed == n }.map(\.text),
-                list.filter { $0.consumed == n }
+                out.filter { headTier($0) }.map(\.text),
+                list.filter { headTier($0) }
                     .map(\.text))
             XCTAssertEqual(
-                out.filter { $0.consumed != n }.map(\.text),
-                list.filter { $0.consumed != n }
+                out.filter { !headTier($0) }.map(\.text),
+                list.filter { !headTier($0) }
                     .map(\.text))
         }
     }
