@@ -313,9 +313,20 @@ enum PoetryLines {
         }
 
         while true {
-            let chunk = handle.readData(ofLength: 1 << 18)
-            if chunk.isEmpty { break }
+            // readData chunks are autoreleased: without a
+            // per-chunk pool they pile up in the caller's
+            // pool for the whole pass -- device log
+            // 2026-12-18, background index heal held the
+            // full 106MB pack in heap (allocated 68->168,
+            // inUse 121) until the block ended. Drain per
+            // chunk so peak stays one chunk.
+            var chunkCount = 0
             var valid = true
+            autoreleasepool {
+            let chunk = handle.readData(ofLength: 1 << 18)
+            chunkCount = chunk.count
+            if chunk.isEmpty { return }
+            valid = true
             chunk.withUnsafeBytes {
                 (raw: UnsafeRawBufferPointer) in
                 for i in 0..<raw.count {
@@ -362,8 +373,10 @@ enum PoetryLines {
                     }
                 }
             }
+            }
+            if chunkCount == 0 { break }
             guard valid else { return false }
-            offset += Int64(chunk.count)
+            offset += Int64(chunkCount)
         }
         // Final line without a trailing newline.
         if inNext || !anchor.isEmpty {

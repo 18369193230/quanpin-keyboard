@@ -2426,9 +2426,17 @@ final class Engine {
         defer { try? handle.close() }
         var hasher = SHA256()
         while true {
-            let chunk = handle.readData(ofLength: 1 << 20)
-            if chunk.isEmpty { break }
-            hasher.update(data: chunk)
+            // Per-chunk pool: readData chunks are
+            // autoreleased and otherwise pile up for the
+            // whole file (106MB poetry pack sha held the
+            // pack in heap; same shape as PoetryLines).
+            var done = false
+            autoreleasepool {
+                let chunk = handle.readData(ofLength: 1 << 20)
+                if chunk.isEmpty { done = true; return }
+                hasher.update(data: chunk)
+            }
+            if done { break }
         }
         return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
