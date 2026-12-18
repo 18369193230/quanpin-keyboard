@@ -1,4 +1,3 @@
-import CryptoKit
 import Darwin
 import Foundation
 
@@ -47,23 +46,15 @@ enum GramInstaller {
                 atPath: fileURL.path)
     }
 
-    enum Progress {
-        case downloading(Double)
-        case installing
-        case done
-        case failed(String)
-    }
+    typealias Progress = InstallProgress
 
     private static let packageURL = URL(
         string: "https://model.jtcdm.xyz/wanxiang-gram-v1.bin")!
     private static let packageSHA256 =
         "448278b82e1ec01c72c957188c3911a2bf65e1999ec8ef87f772d04b9fe16c01"
 
-    private static let queue = DispatchQueue(
-        label: "shuangpin.gram-installer", qos: .userInitiated,
-        autoreleaseFrequency: .workItem)
-    private static var installing = false
-    private static let installingLock = NSLock()
+    private static let gate = InstallGate(
+        label: "shuangpin.gram-installer")
 
     /// Download + install into the shared container.
     /// Progress fires on the main queue. One install at a
@@ -71,31 +62,8 @@ enum GramInstaller {
     static func install(
         progress: @escaping (Progress) -> Void
     ) {
-        installingLock.lock()
-        let busy = installing
-        if !busy { installing = true }
-        installingLock.unlock()
-        guard !busy else {
-            DispatchQueue.main.async {
-                progress(.failed("正在下载中，请稍候"))
-            }
-            return
-        }
-        let report: (Progress) -> Void = { value in
-            DispatchQueue.main.async { progress(value) }
-        }
-        queue.async {
-            defer {
-                installingLock.lock()
-                installing = false
-                installingLock.unlock()
-            }
-            do {
-                try downloadAndInstall(report: report)
-                report(.done)
-            } catch {
-                report(.failed(String(describing: error)))
-            }
+        gate.run(progress: progress) { report in
+            try downloadAndInstall(report: report)
         }
     }
 
@@ -106,12 +74,16 @@ enum GramInstaller {
         try FileManager.default.createDirectory(
             at: dir, withIntermediateDirectories: true)
         report(.downloading(0))
-        let downloaded = try download(report: report)
+        let downloaded = try PackageInstall.download(
+            packageURL,
+            to: SharedContainer.modelDirectory(),
+            filename: "gram-package.bin",
+            resourceTimeout: 300, report: report)
         defer {
             try? FileManager.default.removeItem(at: downloaded)
         }
         report(.installing)
-        guard try sha256Hex(ofFileAt: downloaded)
+        guard try PackageInstall.sha256Hex(ofFileAt: downloaded)
                 == packageSHA256 else {
             throw CocoaError(.fileReadCorruptFile)
         }
@@ -124,132 +96,12 @@ enum GramInstaller {
         try? FileManager.default.removeItem(at: staging)
         try FileManager.default.copyItem(
             at: downloaded, to: staging)
-        try? FileManager.default.removeItem(at: fileURL)
-        try FileManager.default.moveItem(
-            at: staging, to: fileURL)
+        try PackageInstall.atomicReplace(
+            staging: staging, destination: fileURL)
         Settings.defaults.set(
             gramVersion, forKey: "gram_model_version")
     }
 
-    /// Blocking download on the installer queue, bridging
-    /// URLSession delegate callbacks (progress + the
-    /// move-out-of-temp-location requirement). Same shape
-    /// as ModelInstaller's, with a longer resource timeout
-    /// for the 55MB file.
-    private static func download(
-        report: @escaping (Progress) -> Void
-    ) throws -> URL {
-        let semaphore = DispatchSemaphore(value: 0)
-        var result: Result<URL, Error>?
-        let delegate = DownloadDelegate(
-            directory: SharedContainer.modelDirectory(),
-            report: report
-        ) { outcome in
-            result = outcome
-            semaphore.signal()
-        }
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 15
-        config.timeoutIntervalForResource = 300
-        let session = URLSession(
-            configuration: config, delegate: delegate,
-            delegateQueue: nil)
-        let task = session.downloadTask(with: packageURL)
-        task.resume()
-        if semaphore.wait(timeout: .now() + 310) == .timedOut {
-            task.cancel()
-            session.invalidateAndCancel()
-            throw CocoaError(.fileReadUnknown)
-        }
-        session.invalidateAndCancel()
-        return try result!.get()
-    }
-
-    private final class DownloadDelegate: NSObject,
-        URLSessionDownloadDelegate {
-        private let directory: URL
-        private let report: (Progress) -> Void
-        private let finish: (Result<URL, Error>) -> Void
-        private var finished = false
-        private let lock = NSLock()
-
-        init(directory: URL,
-             report: @escaping (Progress) -> Void,
-             finish: @escaping (Result<URL, Error>) -> Void) {
-            self.directory = directory
-            self.report = report
-            self.finish = finish
-        }
-
-        private func complete(_ result: Result<URL, Error>) {
-            lock.lock()
-            let already = finished
-            finished = true
-            lock.unlock()
-            if !already { finish(result) }
-        }
-
-        func urlSession(
-            _ session: URLSession,
-            downloadTask: URLSessionDownloadTask,
-            didWriteData bytesWritten: Int64,
-            totalBytesWritten: Int64,
-            totalBytesExpectedToWrite: Int64
-        ) {
-            guard totalBytesExpectedToWrite > 0 else { return }
-            report(.downloading(
-                Double(totalBytesWritten)
-                    / Double(totalBytesExpectedToWrite)))
-        }
-
-        func urlSession(
-            _ session: URLSession,
-            downloadTask: URLSessionDownloadTask,
-            didFinishDownloadingTo location: URL
-        ) {
-            do {
-                try FileManager.default.createDirectory(
-                    at: directory,
-                    withIntermediateDirectories: true)
-                let target = directory.appendingPathComponent(
-                    "gram-package.bin")
-                try? FileManager.default.removeItem(at: target)
-                try FileManager.default.moveItem(
-                    at: location, to: target)
-                complete(.success(target))
-            } catch {
-                complete(.failure(error))
-            }
-        }
-
-        func urlSession(
-            _ session: URLSession, task: URLSessionTask,
-            didCompleteWithError error: Error?
-        ) {
-            if let error { complete(.failure(error)) }
-        }
-    }
-
-    /// SHA-256 of a file in 1MB chunks, never whole-file.
-    private static func sha256Hex(ofFileAt url: URL) throws -> String {
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        while true {
-            // Per-chunk pool: readData chunks are
-            // autoreleased and otherwise pile up for the
-            // whole file in the caller's pool.
-            var done = false
-            autoreleasepool {
-                let chunk = handle.readData(ofLength: 1 << 20)
-                if chunk.isEmpty { done = true; return }
-                hasher.update(data: chunk)
-            }
-            if done { break }
-        }
-        return hasher.finalize()
-            .map { String(format: "%02x", $0) }.joined()
-    }
 }
 
 /// Read-only mmap access to the distilled gram table.

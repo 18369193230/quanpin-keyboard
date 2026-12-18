@@ -86,13 +86,7 @@ enum PoetryLines {
     private static var indexBuildingStamp: String?
 
     private static func stamp(of url: URL) -> String? {
-        guard let attrs = try? FileManager.default
-                .attributesOfItem(atPath: url.path),
-              let size = attrs[.size] as? NSNumber,
-              let mtime = attrs[.modificationDate] as? Date
-        else { return nil }
-        return url.path + "|" + size.stringValue + "|"
-            + String(mtime.timeIntervalSince1970)
+        PackageInstall.fileStamp(of: url)
     }
 
     private static func combinedStamp(pack: URL) -> String? {
@@ -217,14 +211,8 @@ enum PoetryLines {
             let ok = buildIndex(from: url, to: staging)
             if ok {
                 let destination = indexURL(for: url)
-                if FileManager.default.fileExists(
-                        atPath: destination.path) {
-                    _ = try? FileManager.default.replaceItemAt(
-                        destination, withItemAt: staging)
-                } else {
-                    try? FileManager.default.moveItem(
-                        at: staging, to: destination)
-                }
+                try? PackageInstall.atomicReplace(
+                    staging: staging, destination: destination)
                 reloadIfChanged()
             } else {
                 try? FileManager.default.removeItem(at: staging)

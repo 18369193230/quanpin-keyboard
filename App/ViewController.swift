@@ -68,6 +68,14 @@ private struct HomeView: View {
     @State private var dictionaryProgress: Double?
     @State private var dictionaryProgressText = ""
     @State private var dictionaryPaused = false
+    @State private var dictionaryCatalogLoading = false
+    /// Pack currently downloading/importing, for the
+    /// per-row status and the pause button label.
+    @State private var activeDictionaryID: String?
+    /// Persisted unfinished downloads by pack id,
+    /// refreshed on appear and on progress.
+    @State private var dictionaryPending:
+        [String: (paused: Bool, fraction: Double)] = [:]
     @State private var modelBusy = false
     @State private var modelMessage = ""
     @State private var gramBusy = false
@@ -703,11 +711,17 @@ private struct HomeView: View {
             }
             Section {
                 if SharedContainer.isAvailable {
-                    Button(dictionaryBusy
-                        ? "词库更新中…" : "更新词库") {
+                    Button(dictionaryUpdateButtonTitle) {
                         checkDictionaryUpdates()
                     }
                     .disabled(dictionaryBusy)
+                    if dictionaries.isEmpty {
+                        Text(dictionaryCatalogLoading
+                            ? "正在获取词库目录…"
+                            : "词库目录还没拉到，点上面更新词库重试")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                     ForEach(dictionaries, id: \.id) { dictionary in
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
@@ -717,8 +731,13 @@ private struct HomeView: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Text(dictionaryStatus[dictionary.id]
-                                ?? dictionaryRowState(dictionary))
+                            if dictionaryRowState(dictionary)
+                                == "已是最新" {
+                                Image(systemName:
+                                    "checkmark.circle.fill")
+                                    .foregroundStyle(.green)
+                            }
+                            Text(dictionaryRowState(dictionary))
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
@@ -728,8 +747,7 @@ private struct HomeView: View {
                         Text(dictionaryProgressText)
                             .font(.footnote)
                             .foregroundStyle(.secondary)
-                        Button(dictionaryPaused
-                            ? "继续下载" : "暂停下载") {
+                        Button(dictionaryPauseButtonTitle) {
                             if dictionaryPaused {
                                 Engine.shared
                                     .resumeDictionaryDownload()
@@ -738,6 +756,7 @@ private struct HomeView: View {
                                     .pauseDictionaryDownload()
                             }
                             dictionaryPaused.toggle()
+                            refreshDictionaryPending()
                         }
                         Text("下载在后台进行，退出 App 或断网都会断点续传。")
                             .font(.footnote)
@@ -794,7 +813,72 @@ private struct HomeView: View {
             inputMode = Settings.inputMode
             cloudCandidates = Settings.cloudCandidates
             restoreDictionaryDownloadState()
+            loadDictionaryCatalogIfNeeded()
         }
+    }
+
+    private var dictionaryUpdateButtonTitle: String {
+        if dictionaryBusy { return "词库更新中…" }
+        guard !dictionaries.isEmpty else { return "更新词库" }
+        let pending = pendingDictionaries(dictionaries).count
+        return pending > 0
+            ? "更新词库（\(pending) 个待更新）"
+            : "词库已是最新，重新检查"
+    }
+
+    private var dictionaryPauseButtonTitle: String {
+        let action = dictionaryPaused ? "继续下载" : "暂停下载"
+        guard let id = activeDictionaryID,
+              let pack = dictionaries.first(
+                where: { $0.id == id })
+        else { return action }
+        return "\(action)（\(pack.name)）"
+    }
+
+    /// List every manifest pack as soon as the page
+    /// opens -- rows used to appear only after tapping
+    /// 更新词库, so a restored download showed one
+    /// global progress line and no per-pack state.
+    /// Listing only; importing still starts from the
+    /// update button (or the resumed chain).
+    private func loadDictionaryCatalogIfNeeded() {
+        refreshDictionaryPending()
+        guard dictionaries.isEmpty,
+              !dictionaryCatalogLoading,
+              SharedContainer.isAvailable
+        else { return }
+        dictionaryCatalogLoading = true
+        Engine.shared.fetchCatalog { result in
+            dictionaryCatalogLoading = false
+            switch result {
+            case .success(let catalog):
+                dictionaries = catalog
+                refreshDictionaryPending()
+            case .failure(let error):
+                if dictionaries.isEmpty {
+                    dictionaryMessage =
+                        "获取词库目录失败：\(error.localizedDescription)，点更新词库重试"
+                }
+            }
+        }
+    }
+
+    private func refreshDictionaryPending() {
+        var pending: [String: (paused: Bool,
+                                fraction: Double)] = [:]
+        for info in Engine.shared.pendingDownloadInfos() {
+            guard let pack = dictionaries.first(
+                where: { $0.url == info.url })
+            else { continue }
+            let fraction = info.total > 0
+                ? Double(info.received) / Double(info.total)
+                : 0
+            pending[pack.id] = (info.paused, fraction)
+            if activeDictionaryID == nil {
+                activeDictionaryID = pack.id
+            }
+        }
+        dictionaryPending = pending
     }
 
     /// After a kill/relaunch the download chain resumes
@@ -815,8 +899,12 @@ private struct HomeView: View {
                 Double(total) / 1_048_576)
             dictionaryPaused =
                 Engine.shared.dictionaryDownloadPaused
+            refreshDictionaryPending()
             if fraction >= 1 {
                 dictionaryMessage = "下载完成，正在导入…"
+                if let id = activeDictionaryID {
+                    dictionaryStatus[id] = "导入中…"
+                }
             }
         }
         guard !dictionaryBusy,
@@ -1213,21 +1301,28 @@ private struct HomeView: View {
         _ dictionary: CloudDictionary
     ) -> String {
         let size = Double(dictionary.bytes) / 1_048_576
+        let installed = Engine.shared
+            .importedVersion(dictionary)
+        let version = installed != nil
+                && installed != dictionary.version
+            ? "本地 \(installed!) → 最新 \(dictionary.version)"
+            : "版本 \(dictionary.version)"
         return String(
             format: "%@ · %.1f MB · %d 条",
-            dictionary.version, size, dictionary.entries)
+            version, size, dictionary.entries)
     }
 
     private func dictionaryRowState(
         _ dictionary: CloudDictionary
     ) -> String {
-        if let installed = Engine.shared
-            .importedVersion(dictionary) {
-            return installed == dictionary.version
-                ? "已最新" : "可更新"
-        }
-        return dictionary.isAddon && !Engine.shared.hasDictionary
-            ? "待基础库" : "未安装"
+        DictionaryPackStatus.resolve(
+            installedVersion: Engine.shared
+                .importedVersion(dictionary),
+            latestVersion: dictionary.version,
+            isAddon: dictionary.isAddon,
+            hasBaseDictionary: Engine.shared.hasDictionary,
+            pending: dictionaryPending[dictionary.id],
+            override: dictionaryStatus[dictionary.id])
     }
 
     private var modelButtonTitle: String {
@@ -1354,6 +1449,8 @@ private struct HomeView: View {
             .filter { !failed.contains($0.id) }
         guard !pending.isEmpty, round < 3 else {
             dictionaryBusy = false
+            activeDictionaryID = nil
+            refreshDictionaryPending()
             dictionaryProgress = nil
             dictionaryProgressText = ""
             dictionaryMessage = failed.isEmpty
@@ -1375,7 +1472,8 @@ private struct HomeView: View {
                 step(index + 1, failed)
                 return
             }
-            dictionaryStatus[dictionary.id] = "下载中…"
+            activeDictionaryID = dictionary.id
+            dictionaryStatus[dictionary.id] = "下载中 0%"
             dictionaryMessage = "正在下载\(dictionary.name)…"
             dictionaryProgress = 0
             dictionaryProgressText = String(
@@ -1390,13 +1488,16 @@ private struct HomeView: View {
                         dictionary.name, fraction * 100,
                         Double(received) / 1_048_576,
                         Double(total) / 1_048_576)
-                    dictionaryStatus[dictionary.id] = String(
-                        format: "下载中 %.0f%%", fraction * 100)
+                    dictionaryStatus[dictionary.id] =
+                        fraction >= 1 ? "导入中…" : String(
+                            format: "下载中 %.0f%%",
+                            fraction * 100)
                 }
             ) { result in
                 switch result {
                 case .success:
-                    dictionaryStatus[dictionary.id] = "已最新"
+                    dictionaryStatus[dictionary.id] = nil
+                    refreshDictionaryPending()
                     dictionaryProgress = nil
                     dictionaryProgressText = ""
                     step(index + 1, failed)

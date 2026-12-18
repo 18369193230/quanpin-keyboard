@@ -42,15 +42,8 @@ final class DictionaryDB {
         return openStamp
     }
     static func fileStamp(path: String) -> String? {
-        let attrs = try? FileManager.default
-            .attributesOfItem(atPath: path)
-        guard let attrs,
-              let size = attrs[.size] as? NSNumber,
-              let modified = attrs[.modificationDate]
-                as? Date else { return nil }
-        return "\((path as NSString).lastPathComponent)"
-            + "-\(size.intValue)"
-            + "-\(modified.timeIntervalSince1970)"
+        PackageInstall.fileStamp(
+            of: URL(fileURLWithPath: path))
     }
 
     /// Statement-cache bound: template-built SQL

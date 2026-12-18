@@ -68,13 +68,7 @@ final class EnglishWordList {
     }
 
     private static func stamp(of url: URL) -> String? {
-        guard let attrs = try? FileManager.default
-                .attributesOfItem(atPath: url.path),
-              let size = attrs[.size] as? NSNumber,
-              let mtime = attrs[.modificationDate] as? Date
-        else { return nil }
-        return url.path + "|" + size.stringValue + "|"
-            + String(mtime.timeIntervalSince1970)
+        PackageInstall.fileStamp(of: url)
     }
 
     /// Drop the mapped copy when the downloaded pack changed

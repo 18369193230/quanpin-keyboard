@@ -251,13 +251,8 @@ enum ClipboardHistory {
             return false
         }
         do {
-            if FileManager.default.fileExists(atPath: url.path) {
-                _ = try FileManager.default.replaceItemAt(
-                    url, withItemAt: temp)
-            } else {
-                try FileManager.default.moveItem(
-                    at: temp, to: url)
-            }
+            try PackageInstall.atomicReplace(
+                    staging: temp, destination: url)
             return true
         } catch {
             try? FileManager.default.removeItem(at: temp)

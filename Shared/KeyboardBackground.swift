@@ -57,14 +57,8 @@ enum KeyboardBackground {
             return false
         }
         do {
-            if FileManager.default.fileExists(
-                atPath: fileURL.path) {
-                _ = try FileManager.default.replaceItemAt(
-                    fileURL, withItemAt: staging)
-            } else {
-                try FileManager.default.moveItem(
-                    at: staging, to: fileURL)
-            }
+            try PackageInstall.atomicReplace(
+                    staging: staging, destination: fileURL)
             return true
         } catch {
             try? FileManager.default.removeItem(at: staging)

@@ -1,4 +1,3 @@
-import CryptoKit
 import Darwin
 import Foundation
 import SQLite3
@@ -477,9 +476,7 @@ final class Engine {
     private var loadedDictionaryState: String
 
     private static func dictionaryStateSnapshot() -> String {
-        let versions = Settings.defaults
-            .dictionary(forKey: "dict_versions")
-            as? [String: String] ?? [:]
+        let versions = Self.recordedDictVersions()
         let active = Settings.defaults
             .string(forKey: "active_dict_id") ?? ""
         return active + "|" + versions.keys.sorted()
@@ -647,12 +644,28 @@ final class Engine {
         dictsURL.appendingPathComponent("\(id).db")
     }
 
+    /// Recorded pack versions (id -> version, plus
+    /// "<addon>@base" markers) in the shared suite.
+    /// One reader/writer pair for the whole engine:
+    /// this used to be a dozen inline
+    /// dictionary(forKey:) reads that could drift.
+    static func recordedDictVersions() -> [String: String] {
+        Settings.defaults
+            .dictionary(forKey: "dict_versions")
+            as? [String: String] ?? [:]
+    }
+
+    func recordDictVersions(_ updates: [String: String]) {
+        var versions = Self.recordedDictVersions()
+        for (key, value) in updates { versions[key] = value }
+        Settings.defaults.set(versions, forKey: "dict_versions")
+    }
+
     func importedVersion(id: String) -> String? {
-        let versions = Settings.defaults
-            .dictionary(forKey: "dict_versions") as? [String: String]
+        let versions = Self.recordedDictVersions()
         guard FileManager.default.fileExists(atPath: dictionaryURL(id: id).path)
         else { return nil }
-        return versions?[id]
+        return versions[id]
     }
 
     /// Addon packs merge into the base DB, so they have no own .db file.
@@ -663,23 +676,21 @@ final class Engine {
     /// re-merge once (upserts/deletes are idempotent), then record it.
     func importedVersion(_ dictionary: CloudDictionary) -> String? {
         if dictionary.isPoetry || dictionary.isEnWords {
-            let versions = Settings.defaults
-                .dictionary(forKey: "dict_versions") as? [String: String]
+            let versions = Self.recordedDictVersions()
             let packURL = dictionary.isPoetry
                 ? PoetryLines.sharedURL
                 : EnglishWordList.sharedURL
             guard FileManager.default.fileExists(
                     atPath: packURL.path)
             else { return nil }
-            return versions?[dictionary.id]
+            return versions[dictionary.id]
         }
         if dictionary.isAddon {
-            let versions = Settings.defaults
-                .dictionary(forKey: "dict_versions") as? [String: String]
-            guard let version = versions?[dictionary.id],
+            let versions = Self.recordedDictVersions()
+            guard let version = versions[dictionary.id],
                   let baseID = activeDictionaryID,
-                  let baseVersion = versions?[baseID],
-                  versions?[dictionary.id + "@base"]
+                  let baseVersion = versions[baseID],
+                  versions[dictionary.id + "@base"]
                     == baseID + "|" + baseVersion
             else { return nil }
             // Dual-key repair: an old build that downloaded
@@ -1047,8 +1058,7 @@ final class Engine {
     /// active base, recorded versions, and each addon state file's
     /// name/size/mtime. Stat only -- never decodes state JSON.
     private func overlayFingerprint() -> UInt64 {
-        let versions = Settings.defaults
-            .dictionary(forKey: "dict_versions") as? [String: String] ?? [:]
+        let versions = Self.recordedDictVersions()
         var parts = ["active=" + (activeDictionaryID ?? "")]
         for key in versions.keys.sorted() {
             parts.append(key + "=" + (versions[key] ?? ""))
@@ -1156,8 +1166,7 @@ final class Engine {
             publishOverlay(mapped)
             return
         }
-        let versions = Settings.defaults
-            .dictionary(forKey: "dict_versions") as? [String: String] ?? [:]
+        let versions = Self.recordedDictVersions()
         let active = activeDictionaryID
         var hashes = Set<Int>()
         var frequency: [Int: Int] = [:]
@@ -1415,6 +1424,12 @@ final class Engine {
         DictionaryDownloader.shared.pendingInfo()
     }
 
+    func pendingDownloadInfos()
+        -> [(url: String, received: Int64, total: Int64,
+             paused: Bool)] {
+        DictionaryDownloader.shared.pendingInfos()
+    }
+
     /// UI observer for download progress, including
     /// chains this process did not start (reattached
     /// after a kill). Main queue.
@@ -1592,19 +1607,41 @@ final class Engine {
                                completion: completion)
     }
 
-    /// Poetry pack: same channel as base/addon (catalog entry,
-    /// progress download, SHA-256, dict_versions record), but
-    /// the payload is poetry_lines.txt stored verbatim in the
-    /// shared dicts/ -- no DB merge. Validation is format-only
-    /// (anchor<TAB>next lines, anchors sorted, the invariant
-    /// PoetryLines binary search relies on); a bad pack never
-    /// replaces the working file. No base dictionary required:
-    /// poetry association works before/without a base install;
-    /// with no pack at all PoetryLines offers nothing (no
-    /// bundled poetry data in either target).
-    private func importPoetry(_ dictionary: CloudDictionary,
-                              progress: DictionaryProgress? = nil,
-                              completion: @escaping (Result<Void, Error>) -> Void) {
+    /// Text packs (poetry, English word list): one
+    /// channel for both -- catalog entry, progress
+    /// download, SHA-256, format validation, atomic
+    /// swap of the verbatim payload in shared dicts/,
+    /// dict_versions record. No DB merge, no base
+    /// dictionary required; a bad pack never replaces
+    /// the working file. The packs differ only in
+    /// destination, validator and reload, passed in by
+    /// the two thin wrappers below (these used to be
+    /// two copy-pasted ~90-line importers).
+    ///
+    /// Poetry additionally builds its sparse index in
+    /// the same streaming pass that validates
+    /// (PoetryLines.buildIndex: the old Data.split
+    /// validation built 2.66M slices and pinned arena
+    /// segments) and swaps pack then index -- a stale
+    /// index is rejected by PoetryLines' header/mtime
+    /// check and healed. That is the `sidecar`.
+    private struct TextPackSidecar {
+        let stagingName: String
+        let destination: URL
+        /// Validate payload at $0, writing sidecar to $1.
+        let build: (URL, URL) -> Bool
+    }
+
+    private func importTextPack(
+        _ dictionary: CloudDictionary,
+        destination: URL, stagingName: String,
+        allocStep: String,
+        validate: @escaping (URL) -> Bool,
+        sidecar: TextPackSidecar? = nil,
+        reload: @escaping () -> Void,
+        progress: DictionaryProgress?,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
         let finish: (Result<Void, Error>) -> Void = { result in
             DispatchQueue.main.async { completion(result) }
         }
@@ -1634,156 +1671,89 @@ final class Engine {
                 tempURL = url
             }
             defer { try? FileManager.default.removeItem(at: tempURL) }
-            // One streaming pass validates the pack and
-            // builds its sparse index (PoetryLines.scanPack):
-            // the old Data.split validation built 2.66M
-            // slices in this process -- app, or keyboard via
-            // pending requests -- and pinned arena segments.
-            let indexStaging = self.dictsURL
-                .appendingPathComponent(
-                    "poetry_lines.txt.idx.staging")
             try? FileManager.default.createDirectory(
                 at: self.dictsURL,
                 withIntermediateDirectories: true)
-            guard Self.sha256(of: tempURL)
-                    == dictionary.sha256.lowercased(),
-                  PoetryLines.buildIndex(
-                    from: tempURL, to: indexStaging)
-            else {
-                try? FileManager.default.removeItem(
-                    at: indexStaging)
+            let sidecarStaging = sidecar.map {
+                self.dictsURL.appendingPathComponent(
+                    $0.stagingName)
+            }
+            let valid = Self.sha256(of: tempURL)
+                    == dictionary.sha256.lowercased()
+                && (sidecar.map {
+                        $0.build(tempURL, sidecarStaging!)
+                    } ?? validate(tempURL))
+            guard valid else {
+                if let sidecarStaging {
+                    try? FileManager.default.removeItem(
+                        at: sidecarStaging)
+                }
                 finish(.failure(EngineError.badDictionary))
                 return
             }
             do {
-                let staging = self.dictsURL.appendingPathComponent(
-                    "poetry_lines.staging.txt")
+                let staging = self.dictsURL
+                    .appendingPathComponent(stagingName)
                 try? FileManager.default.removeItem(at: staging)
                 try FileManager.default.copyItem(
                     at: tempURL, to: staging)
-                // Atomic replace, pack then index: the
-                // keyboard mmap either sees the whole old
-                // pack or the whole new one, and a stale
-                // index is rejected by PoetryLines'
-                // header/mtime check and healed.
-                if FileManager.default.fileExists(
-                        atPath: PoetryLines.sharedURL.path) {
-                    _ = try FileManager.default.replaceItemAt(
-                        PoetryLines.sharedURL, withItemAt: staging)
-                } else {
-                    try FileManager.default.moveItem(
-                        at: staging, to: PoetryLines.sharedURL)
-                }
-                let indexURL = PoetryLines.indexURL(
-                    for: PoetryLines.sharedURL)
-                if FileManager.default.fileExists(
-                        atPath: indexURL.path) {
-                    _ = try FileManager.default.replaceItemAt(
-                        indexURL, withItemAt: indexStaging)
-                } else {
-                    try FileManager.default.moveItem(
-                        at: indexStaging, to: indexURL)
+                // Atomic replace: the keyboard mmap either
+                // sees the whole old pack or the whole new
+                // one.
+                try PackageInstall.atomicReplace(
+                    staging: staging, destination: destination)
+                if let sidecar, let sidecarStaging {
+                    try PackageInstall.atomicReplace(
+                        staging: sidecarStaging,
+                        destination: sidecar.destination)
                 }
             } catch {
                 finish(.failure(error))
                 return
             }
-            var versions = Settings.defaults
-                .dictionary(forKey: "dict_versions")
-                as? [String: String] ?? [:]
-            versions[dictionary.id] = dictionary.version
-            Settings.defaults.set(versions, forKey: "dict_versions")
-            PoetryLines.reloadIfChanged()
-            PerfLog.recordAllocStep("poetryImport")
+            self.recordDictVersions(
+                [dictionary.id: dictionary.version])
+            reload()
+            PerfLog.recordAllocStep(allocStep)
             ArenaRelief.boundary()
             finish(.success(()))
         }
     }
 
-    /// English word-list pack: same channel as poetry
-    /// (catalog entry, progress download, SHA-256,
-    /// dict_versions record), payload stored verbatim in
-    /// the shared dicts/en_words.txt -- no DB merge, no
-    /// base dictionary required. Validation is the format
-    /// EnglishWordList binary search relies on (ASCII-letter
-    /// lines strictly increasing by lowercase); a bad pack
-    /// never replaces the working file, and lookup falls
-    /// back to the bundled list if the file is ever invalid.
-    private func importEnWords(_ dictionary: CloudDictionary,
-                               progress: DictionaryProgress? = nil,
-                               completion: @escaping (Result<Void, Error>) -> Void) {
-        let finish: (Result<Void, Error>) -> Void = { result in
-            DispatchQueue.main.async { completion(result) }
-        }
-        if importedVersion(dictionary) == dictionary.version {
-            finish(.success(()))
-            return
-        }
-        guard let url = URL(string: dictionary.url) else {
-            finish(.failure(EngineError.badCatalog))
-            return
-        }
-        var request = URLRequest(url: url)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.timeoutInterval = 60
-        downloadWithProgress(
-            request: request,
-            expectedBytes: Int64(dictionary.bytes),
-            progress: progress
-        ) { [weak self] result in
-            guard let self else { return }
-            let tempURL: URL
-            switch result {
-            case .failure(let error):
-                finish(.failure(error))
-                return
-            case .success(let url):
-                tempURL = url
-            }
-            defer { try? FileManager.default.removeItem(at: tempURL) }
-            guard Self.sha256(of: tempURL)
-                    == dictionary.sha256.lowercased(),
-                  Self.isValidEnWordsPack(at: tempURL)
-            else {
-                finish(.failure(EngineError.badDictionary))
-                return
-            }
-            do {
-                try FileManager.default.createDirectory(
-                    at: self.dictsURL,
-                    withIntermediateDirectories: true)
-                let staging = self.dictsURL.appendingPathComponent(
-                    "en_words.staging.txt")
-                try? FileManager.default.removeItem(at: staging)
-                try FileManager.default.copyItem(
-                    at: tempURL, to: staging)
-                // Atomic replace: the keyboard mmap either
-                // sees the whole old list or the whole new
-                // one.
-                if FileManager.default.fileExists(
-                        atPath: EnglishWordList.sharedURL.path) {
-                    _ = try FileManager.default.replaceItemAt(
-                        EnglishWordList.sharedURL,
-                        withItemAt: staging)
-                } else {
-                    try FileManager.default.moveItem(
-                        at: staging,
-                        to: EnglishWordList.sharedURL)
-                }
-            } catch {
-                finish(.failure(error))
-                return
-            }
-            var versions = Settings.defaults
-                .dictionary(forKey: "dict_versions")
-                as? [String: String] ?? [:]
-            versions[dictionary.id] = dictionary.version
-            Settings.defaults.set(versions, forKey: "dict_versions")
-            EnglishWordList.reloadIfChanged()
-            PerfLog.recordAllocStep("enwordsImport")
-            ArenaRelief.boundary()
-            finish(.success(()))
-        }
+    private func importPoetry(
+        _ dictionary: CloudDictionary,
+        progress: DictionaryProgress? = nil,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
+        importTextPack(
+            dictionary,
+            destination: PoetryLines.sharedURL,
+            stagingName: "poetry_lines.staging.txt",
+            allocStep: "poetryImport",
+            validate: { _ in true },
+            sidecar: TextPackSidecar(
+                stagingName: "poetry_lines.txt.idx.staging",
+                destination: PoetryLines.indexURL(
+                    for: PoetryLines.sharedURL),
+                build: { PoetryLines.buildIndex(
+                    from: $0, to: $1) }),
+            reload: { PoetryLines.reloadIfChanged() },
+            progress: progress, completion: completion)
+    }
+
+    private func importEnWords(
+        _ dictionary: CloudDictionary,
+        progress: DictionaryProgress? = nil,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
+        importTextPack(
+            dictionary,
+            destination: EnglishWordList.sharedURL,
+            stagingName: "en_words.staging.txt",
+            allocStep: "enwordsImport",
+            validate: { Self.isValidEnWordsPack(at: $0) },
+            reload: { EnglishWordList.reloadIfChanged() },
+            progress: progress, completion: completion)
     }
 
     /// ASCII-letter lines strictly increasing by lowercase,
@@ -1872,8 +1842,7 @@ final class Engine {
             // later check-updates retry it on its own instead of
             // failing the whole base download forever on the same
             // state.
-            let versions = Settings.defaults
-                .dictionary(forKey: "dict_versions") as? [String: String] ?? [:]
+            let versions = Self.recordedDictVersions()
             var recordVersions = [dictionary.id: dictionary.version]
             var newStates: [AddonState] = []
             for state in self.allAddonStates() {
@@ -1953,8 +1922,7 @@ final class Engine {
             finish(.failure(EngineError.noBaseDictionary))
             return
         }
-        let versions = Settings.defaults
-            .dictionary(forKey: "dict_versions") as? [String: String] ?? [:]
+        let versions = Self.recordedDictVersions()
         let baseVersion = versions[baseID] ?? ""
         let recorded = versions[dictionary.id]
         // Local paths require a state that agrees with
@@ -2267,8 +2235,7 @@ final class Engine {
             // so a later addon delete restores that score instead
             // of the base row. One-time approximation; the word
             // stays findable either way.
-            let versions = Settings.defaults
-                .dictionary(forKey: "dict_versions") as? [String: String] ?? [:]
+            let versions = Self.recordedDictVersions()
             let previous = self.loadAddonState(id: dictionary.id)
             var overlayPresent = false
             var baseState = AddonState(
@@ -2351,8 +2318,7 @@ final class Engine {
             finish(.failure(error))
             return
         }
-        let versions = Settings.defaults
-            .dictionary(forKey: "dict_versions") as? [String: String] ?? [:]
+        let versions = Self.recordedDictVersions()
         let overlays = allAddonStates().filter {
             $0.baseID == dictionary.id
                 && $0.baseVersion == localVersion
@@ -2548,27 +2514,11 @@ final class Engine {
     }
 
     private static func sha256(of data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        PackageInstall.sha256Hex(of: data)
     }
 
     private static func sha256(of fileURL: URL) -> String? {
-        guard let handle = try? FileHandle(forReadingFrom: fileURL) else { return nil }
-        defer { try? handle.close() }
-        var hasher = SHA256()
-        while true {
-            // Per-chunk pool: readData chunks are
-            // autoreleased and otherwise pile up for the
-            // whole file (106MB poetry pack sha held the
-            // pack in heap; same shape as PoetryLines).
-            var done = false
-            autoreleasepool {
-                let chunk = handle.readData(ofLength: 1 << 20)
-                if chunk.isEmpty { done = true; return }
-                hasher.update(data: chunk)
-            }
-            if done { break }
-        }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+        try? PackageInstall.sha256Hex(ofFileAt: fileURL)
     }
 
     private static func isValidDictionary(at fileURL: URL) -> Bool {
@@ -2652,10 +2602,7 @@ final class Engine {
                     return
                 }
                 try? FileManager.default.removeItem(at: backupURL)
-                var versions = Settings.defaults
-                    .dictionary(forKey: "dict_versions") as? [String: String] ?? [:]
-                for (key, value) in recordVersions { versions[key] = value }
-                Settings.defaults.set(versions, forKey: "dict_versions")
+                recordDictVersions(recordVersions)
                 loadedDictionaryState =
                     Self.dictionaryStateSnapshot()
                 onSuccess?()
@@ -3236,13 +3183,9 @@ final class Engine {
             try? out.close()
             if !failed {
                 do {
-                    if fm.fileExists(atPath: outURL.path) {
-                        _ = try fm.replaceItemAt(
-                            outURL, withItemAt: stagingURL)
-                    } else {
-                        try fm.moveItem(at: stagingURL,
-                                        to: outURL)
-                    }
+                    try PackageInstall.atomicReplace(
+                        staging: stagingURL,
+                        destination: outURL)
                 } catch { failed = true }
             }
             if failed {

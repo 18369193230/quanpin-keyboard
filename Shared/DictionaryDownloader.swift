@@ -436,16 +436,26 @@ final class DictionaryDownloader: NSObject,
     /// write never happened.
     func pendingInfo() -> (received: Int64, total: Int64,
                            paused: Bool)? {
-        for meta in allMetas() {
+        pendingInfos().first.map {
+            ($0.received, $0.total, $0.paused)
+        }
+    }
+
+    /// Every persisted unfinished download with its URL,
+    /// so the settings page can attach progress to the
+    /// right pack row instead of one global line.
+    func pendingInfos()
+        -> [(url: String, received: Int64, total: Int64,
+             paused: Bool)] {
+        allMetas().map { meta in
             let key = Self.key(
                 for: URL(string: meta.url)
                     ?? URL(fileURLWithPath: "/"))
-            let received = partSize(key)
             let total = meta.totalBytes > 0
                 ? meta.totalBytes : meta.expectedBytes
-            return (received, total, meta.paused)
+            return (meta.url, partSize(key), total,
+                    meta.paused)
         }
-        return nil
     }
 
     // MARK: - State files
