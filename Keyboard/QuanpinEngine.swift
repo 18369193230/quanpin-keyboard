@@ -4571,9 +4571,26 @@ final class QuanpinEngine {
                     allowInitials: segs.isEmpty,
                     corrected: false,
                     boundaries: boundaries)
+                // Skip only when the clean reading is
+                // both strong and coherent (two-word
+                // composition at the top): that is
+                // correct typing, correction extras
+                // were tail noise. Weak or incoherent
+                // clean (single-char stitching, the
+                // typo shape) always runs correction --
+                // gating on strength alone removed
+                // correction candidates entirely
+                // (1.0.44 device: 纠错一点儿也没有了).
+                let cleanTopNorm =
+                    beamResult.0.map(\.1).max() ?? Int.min
+                let cleanCoherent = beamResult.3.map {
+                    $0 >= cleanTopNorm
+                        - Self.corrSegCoherentWindow
+                } ?? false
                 if corrIntent,
-                   (beamResult.0.map(\.1).max() ?? Int.min)
-                       <= Self.corrSegCleanMax {
+                   !(cleanCoherent
+                     && cleanTopNorm
+                         > Self.corrSegCleanMax) {
                     beamResult = beam(
                         buf, previous: previousWord,
                         allowInitials: segs.isEmpty,
