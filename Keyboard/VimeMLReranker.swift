@@ -376,8 +376,37 @@ final class VimeMLReranker {
     /// (nil entries: not scored, caller keeps their slots), or
     /// nil overall when the model is unavailable. Never blocks
     /// the caller: download/compile/inference all run on `queue`.
+    /// One queued scoring request (latest-only gate).
+    private struct ScoreRequest {
+        let context: String
+        let candidates: [String]
+        let completion: ([Double?]?, String) -> Void
+    }
+    private let scoreGate = LatestOnlyGate<ScoreRequest>()
+
     func score(context: String, candidates: [String],
                completion: @escaping ([Double?]?, String) -> Void) {
+        // Latest-only: a request still waiting when a
+        // newer buffer arrives is dropped (completed
+        // nil so the gram join never hangs; the
+        // caller's generation guard discards it) instead
+        // of running stale inference ahead of the
+        // visible buffer on the serial queue.
+        let request = ScoreRequest(
+            context: context, candidates: candidates,
+            completion: completion)
+        let (startNow, superseded) =
+            scoreGate.submit(request)
+        if let superseded {
+            PerfLog.recordCounter("rerankSuperseded")
+            DispatchQueue.main.async {
+                superseded.completion(nil, "superseded")
+            }
+        }
+        if startNow { enqueueScore(request) }
+    }
+
+    private func enqueueScore(_ request: ScoreRequest) {
         queue.async { [weak self] in
             guard let self else { return }
             // Inference builds many autoreleased ObjC
@@ -394,8 +423,9 @@ final class VimeMLReranker {
             let footprintBefore = PerfLog.footprintMB()
             let rerankTotalBefore = PerfLog.rerankTotal
             autoreleasepool {
-                scores = self.scoreLocked(context: context,
-                                          candidates: candidates)
+                scores = self.scoreLocked(
+                    context: request.context,
+                    candidates: request.candidates)
                 metaText = self.lastScoreMeta
             }
             PerfLog.recordRerankFootprint(
@@ -412,7 +442,12 @@ final class VimeMLReranker {
             // stamp any allocated step to rerank.
             ArenaRelief.boundaryIfFragmented()
             PerfLog.recordAllocStep("rerank")
-            DispatchQueue.main.async { completion(scores, metaText) }
+            DispatchQueue.main.async {
+                request.completion(scores, metaText)
+            }
+            if let next = self.scoreGate.finish() {
+                self.enqueueScore(next)
+            }
         }
     }
 
@@ -571,6 +606,7 @@ final class VimeMLReranker {
         // Joint encoding, as the official scorer: encode
         // context+candidate, take the token prefix common to all
         // candidates as shared, score only the suffix tokens.
+        let tokT0 = CFAbsoluteTimeGetCurrent()
         let contextTokens = tokenizer.encode(context)
         metaCtxTok = contextTokens.count
         var suffixes: [[Int32]] = []
@@ -592,6 +628,7 @@ final class VimeMLReranker {
             sharedCount = min(sharedCount, common)
             suffixes.append(joint.map(Int32.init))
         }
+        PerfLog.recordStage("rerank-tok", tokT0)
         guard sharedCount != Int.max else { return nil }
         // Shared prefix = BOS + common tokens, capped from the
         // left so the whole sequence stays inside 128 tokens.
@@ -711,6 +748,10 @@ final class VimeMLReranker {
                 }
             }
             if !wide.isEmpty {
+                let wideT0 = CFAbsoluteTimeGetCurrent()
+                defer {
+                    PerfLog.recordStage("rerank-wide", wideT0)
+                }
                 // Extend the shared prefix over the wide
                 // rows' common head: those tokens carry
                 // the same log-probability in every row,
@@ -750,7 +791,8 @@ final class VimeMLReranker {
                 if !rows2.isEmpty {
                     let part = try scoreBatch(
                         prefix: prefix2, rows: rows2,
-                        candidatesCount: candidates.count)
+                        candidatesCount: candidates.count,
+                        cachePrefill: false)
                     for (index, value) in part.enumerated()
                     where value != nil {
                         scores[index] = value
@@ -771,8 +813,10 @@ final class VimeMLReranker {
     private func scoreBatch(
         prefix: [Int32],
         rows: [(index: Int, suffix: [Int32])],
-        candidatesCount: Int
+        candidatesCount: Int,
+        cachePrefill: Bool = true
     ) throws -> [Double?] {
+        let prefillT0 = CFAbsoluteTimeGetCurrent()
         let prefixCount = prefix.count
         let maxSuffix0 = rows.map(\.suffix.count).max() ?? 0
         // Prefill the shared prefix without its last token;
@@ -785,28 +829,39 @@ final class VimeMLReranker {
                hit.tokens == prefillTokens {
                 cache = (hit.key, hit.value)
             } else if aneMode {
-                // Drop the stale KV before allocating
-                // the new one: holding both through the
-                // prefill doubled the transient peak
-                // (~2.6MB at the large tier) on every
-                // context change, and the arena keeps
-                // the peak.
-                cachedPrefill = nil
+                if cachePrefill {
+                    // Drop the stale KV before allocating
+                    // the new one: holding both through the
+                    // prefill doubled the transient peak
+                    // (~2.6MB at the large tier) on every
+                    // context change, and the arena keeps
+                    // the peak.
+                    cachedPrefill = nil
+                }
+                // Wide-row batches pass cachePrefill=false:
+                // their extended prefix is a one-off, and
+                // writing it evicted the narrow batch's
+                // context KV, so the next rerank paid a
+                // full re-prefill. The wide KV is used
+                // once and freed with the batch.
                 cache = try prefillANE(tokens: prefillTokens)
-                if let cache {
+                if cachePrefill, let cache {
                     cachedPrefill = (prefillTokens, cache.key,
                                      cache.value)
                 }
             } else if let prefixModel {
-                cachedPrefill = nil
+                if cachePrefill { cachedPrefill = nil }
                 cache = try prefill(model: prefixModel,
                                     tokens: prefillTokens)
-                if let cache {
+                if cachePrefill, let cache {
                     cachedPrefill = (prefillTokens, cache.key,
                                      cache.value)
                 }
             }
         }
+        PerfLog.recordStage("rerank-prefill", prefillT0)
+        let scoreT0 = CFAbsoluteTimeGetCurrent()
+        defer { PerfLog.recordStage("rerank-score", scoreT0) }
         // ANE package: fixed shapes. Batch always 16
         // (extra rows repeat row 0, scores discarded),
         // width 8 when suffix+prefix fit the small

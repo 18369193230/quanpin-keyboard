@@ -23,27 +23,29 @@ extension KeyboardViewController {
     /// exactly where the model earns its latency, and most
     /// typing is short words that never reached six letters.
     func requestRerank() {
-        // Debounce: model inference is ~20ms of CPU competing
-        // with candidate computation on every keystroke, and
-        // its result is discarded when the next key lands
-        // first. Only score once typing pauses briefly.
+        // Landing latency is the point: the old 120ms
+        // debounce + 800ms minimum interval meant the
+        // reorder visibly landed ~140ms+ after typing
+        // stopped, a process the user watches. Tier 0
+        // (nominal thermal) now debounces 20ms -- only
+        // coalescing sub-20ms key bursts -- with no
+        // minimum interval; the latest-only gate in
+        // VimeMLReranker drops stale queued inference,
+        // so per-keystroke triggering cannot pile up
+        // behind itself. Heat tiers keep the old
+        // backoff (fair 120ms/800ms, serious
+        // 250ms/2s plus the thermal skip in runRerank):
+        // sustained inference heating the phone into
+        // throttling was measured, and a hot phone
+        // reranks slower than a cool one.
         rerankWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             self?.runRerank()
         }
         rerankWork = work
-        // 120ms debounce kept (responsiveness), plus an 800ms
-        // minimum interval between inferences: sustained
-        // typing otherwise ran the model dozens of times a
-        // minute, heating the phone into thermal throttling
-        // -- the lag users felt while per-key timings looked
-        // fine. Within the interval only the latest buffer's
-        // work item survives (cancel above).
         let sinceLast = Date().timeIntervalSince(lastRerankAt)
-        // Heat: fair stretches the minimum interval to 2s
-        // (serious already skips inference in runRerank).
-        let minInterval = [0.8, 2.0, 2.0][heatTier]
-        let debounce = [0.12, 0.25, 0.25][heatTier]
+        let minInterval = [0.0, 0.8, 2.0][heatTier]
+        let debounce = [0.02, 0.12, 0.25][heatTier]
         let delay = max(debounce, minInterval - sinceLast)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay,
                                       execute: work)
@@ -544,7 +546,15 @@ extension KeyboardViewController {
                     applied: false)
                 return
             }
-            if self.shouldDeferStripRefresh {
+            // Land immediately: the 60ms strip-defer
+            // window turned a fast rerank into a visible
+            // two-step (engine order, pause, reorder).
+            // Only a finger currently down on the strip
+            // defers, so the target does not move under
+            // the touch; the deferred timer then applies
+            // the pending order.
+            if self.pendingTouchDownCount > 0,
+               !self.candidateExpanded {
                 self.pendingRerank = (snapshot, order)
                 self.scheduleDeferredStripRefresh()
             } else {
