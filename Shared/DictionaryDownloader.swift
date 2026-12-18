@@ -839,10 +839,12 @@ enum GzipFile {
         // ISIZE (decompressed size mod 2^32) is trailer
         // bytes 4-7; CRC32 in 0-3 is not re-verified --
         // the caller sha256-checks the whole payload.
-        let expectedSize = trailer.withUnsafeBytes {
-            UInt32($0[4]) | UInt32($0[5]) << 8
-                | UInt32($0[6]) << 16
-                | UInt32($0[7]) << 24
+        let expectedSize: UInt32 = trailer.withUnsafeBytes { buf in
+            let b0 = UInt32(buf[4])
+            let b1 = UInt32(buf[5]) << 8
+            let b2 = UInt32(buf[6]) << 16
+            let b3 = UInt32(buf[7]) << 24
+            return b0 | b1 | b2 | b3
         }
         try input.seek(toOffset: UInt64(bodyOffset))
         FileManager.default.createFile(
