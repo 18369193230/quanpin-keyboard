@@ -2525,15 +2525,19 @@ final class QuanpinEngine {
                 forWords: exactRows.map { $0.0.word })
         }
         for (row, segCount, subs) in exactRows {
+            // freq is an overlay binary search per
+            // access; compute once per row (was 3x
+            // plus the neutral probe).
+            let freq = row.freq
             var bonus = (segCount >= 2 && !forBeam)
                 ? Self.exactMultiBonus : 0
             if forBeam, segCount >= 2, subs == 0 {
                 bonus += exactCompBonus(
-                    word: row.word, dailyScore: row.freq,
+                    word: row.word, dailyScore: freq,
                     comp2: comp2)
             }
             offer(row.word,
-                  row.freq + bonus
+                  freq + bonus
                       + Self.offFuzzy * subs,
                   segCount, span.count,
                   row.freqIsNeutral)
@@ -2578,14 +2582,15 @@ final class QuanpinEngine {
             prefetchCharScores(
                 forWords: initialsRows.map(\.word))
             for row in initialsRows {
+                let freq = row.freq
                 if forBeam, span.count >= 5,
-                   row.freq < Self.beamInitialsFloor {
+                   freq < Self.beamInitialsFloor {
                     continue
                 }
-                offer(row.word, row.freq
+                offer(row.word, freq
                       + compositionBonus(
                           word: row.word,
-                          dailyScore: row.freq,
+                          dailyScore: freq,
                           percent: Self.charBlendInitials)
                       + Self.offInitials + ambiguity,
                       span.count)
@@ -3610,9 +3615,15 @@ final class QuanpinEngine {
                         variantSeg: variantSeg,
                         fuzzyKey: currentFuzzyKey)
                 }
+                // Syllable jobs only keep the top 3
+                // single chars; offline on the merged
+                // pack the 3rd char ranks <= 4th in its
+                // pinyin group, so 16 is headroom, not
+                // the old 60-row materialisation per
+                // variant.
                 var needs: [(String, Int)] = sylJobs
                     .filter { corrSylCache[$0.1] == nil }
-                    .map { ($0.1, 60) }
+                    .map { ($0.1, 16) }
                 for (_, variant, variantSeg, segs)
                     in wordJobs
                 where corrWordCache[corrWordKey(

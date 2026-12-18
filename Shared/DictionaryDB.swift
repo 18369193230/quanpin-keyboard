@@ -3,7 +3,7 @@ import SQLite3
 
 /// The one SQLite connection to the active unified
 /// dictionary, shared by both engines (2026-12-16
-/// reuse rule): one handle, one mmap, one 512KiB
+/// reuse rule): one handle, one mmap, one 4MiB
 /// page cache, one statement cache, one query path.
 /// Reopening is visible to both modes at once; the
 /// engines only drop derived caches. Transient
@@ -68,7 +68,16 @@ final class DictionaryDB {
 
     /// Open read-only, closing whatever was open.
     /// Mapped file (purgeable pages, not heap) +
-    /// 512KiB page cache: one copy for both modes.
+    /// 4MiB page cache: one copy for both modes.
+    /// The merged pack is 431MB on disk with
+    /// non-covering indexes, so every query row is a
+    /// random table-page touch; at the old 512KiB
+    /// cache / 64MB mmap the working set thrashed
+    /// cold pages (2026-12-18 log compute-sp p95
+    /// 20.09, qp-span p95 9.17, external 112.9MB).
+    /// Covering indexes were measured and rejected:
+    /// each duplicates the 150MB table. Page cache
+    /// is bounded malloc, mmap pages purgeable.
     @discardableResult
     func open(path: String) -> Bool {
         lock.lock()
@@ -85,10 +94,10 @@ final class DictionaryDB {
             return false
         }
         sqlite3_exec(newHandle,
-                     "PRAGMA mmap_size = 67108864",
+                     "PRAGMA mmap_size = 134217728",
                      nil, nil, nil)
         sqlite3_exec(newHandle,
-                     "PRAGMA cache_size = -512",
+                     "PRAGMA cache_size = -4096",
                      nil, nil, nil)
         handle = newHandle
         openPath = path

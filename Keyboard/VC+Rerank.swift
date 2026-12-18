@@ -377,8 +377,32 @@ extension KeyboardViewController {
                         tailMembers.append(weakest)
                     }
                 }
-                let rankedTop = topMembers.sorted {
+                var rankedTop = topMembers.sorted {
                     blend($0) > blend($1)
+                }
+                // Incumbent protection at empty/short
+                // context (see CandidatePipeline):
+                // the group's engine leader in the
+                // visible head keeps first place unless
+                // the challenger wins clearly on both
+                // model lead and blend margin.
+                if let incumbent = slots.filter({ $0 < 3 })
+                    .min(),
+                   let challenger = rankedTop.first,
+                   challenger != incumbent {
+                    let lead: Double? =
+                        if let c = effectiveScores[challenger],
+                           let i = effectiveScores[incumbent] {
+                            c - i
+                        } else { nil }
+                    rankedTop = CandidatePipeline
+                        .protectedGroupOrder(
+                            ranked: rankedTop,
+                            incumbent: incumbent,
+                            contextCount: context.count,
+                            modelLead: lead,
+                            blendMargin: blend(challenger)
+                                - blend(incumbent))
                 }
                 for (slot, source) in zip(
                     slots.filter { $0 < 10 }, rankedTop) {

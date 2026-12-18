@@ -24,6 +24,59 @@ final class PipelineTests: XCTestCase {
             out, bufferCount: 4))
     }
 
+    func testRerankIncumbent_emptyContextNearTie_keepsTop() {
+        // Engine leader slot 0 displaced by slot 2 on a
+        // 1.5-nat prior verdict: protection restores it,
+        // rest of order stands.
+        let out = CandidatePipeline.protectedGroupOrder(
+            ranked: [2, 0, 1], incumbent: 0,
+            contextCount: 0, modelLead: 1.5,
+            blendMargin: 120)
+        XCTAssertEqual(out, [0, 2, 1])
+    }
+
+    func testRerankIncumbent_clearVerdict_displaces() {
+        let out = CandidatePipeline.protectedGroupOrder(
+            ranked: [2, 0, 1], incumbent: 0,
+            contextCount: 0, modelLead: 4.5,
+            blendMargin: 400)
+        XCTAssertEqual(out, [2, 0, 1])
+    }
+
+    func testRerankIncumbent_clauseContext_noProtection() {
+        let out = CandidatePipeline.protectedGroupOrder(
+            ranked: [2, 0, 1], incumbent: 0,
+            contextCount: 6, modelLead: 0.5,
+            blendMargin: 10)
+        XCTAssertEqual(out, [2, 0, 1])
+    }
+
+    func testCloudGate_floorBesideLocalFull_blocked() {
+        // Long-tail floor homophone beside a strong
+        // local full-coverage word: no slot.
+        XCTAssertFalse(CandidatePipeline
+            .cloudWordPassesGate(
+                score: 3200, textCount: 2, consumed: 4,
+                localExactConsumed: [4],
+                localFullConsumed: [4]))
+    }
+
+    func testCloudGate_floorInCoverageGap_passes() {
+        XCTAssertTrue(CandidatePipeline
+            .cloudWordPassesGate(
+                score: 3200, textCount: 2, consumed: 4,
+                localExactConsumed: [],
+                localFullConsumed: []))
+    }
+
+    func testCloudGate_strongWord_passes() {
+        XCTAssertTrue(CandidatePipeline
+            .cloudWordPassesGate(
+                score: 4600, textCount: 2, consumed: 4,
+                localExactConsumed: [4],
+                localFullConsumed: [4]))
+    }
+
     func testPipeline_alreadyOrdered_unchanged() {
         let list = [cand("什么", 4), cand("甚么", 4),
                     cand("神", 2)]

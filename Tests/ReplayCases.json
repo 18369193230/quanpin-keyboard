@@ -1,306 +1,322 @@
 {
-  "comment": "真机日志回放集 (框架补强 2). Device-observed cases, acceptance samples only: never fitted, never special-cased in engine code. expectTop: exact first candidate. expectInTop: [[text, N]] within first N of the full (expand) set. expectBefore: [[earlier, later]] engine order. forbidInTop: [[text, N]] must stay out of first N (corrected-lane overtake guard). association: after/context -> expectFirst / expectContains / forbid on the association bar. expectedFail: known gap, asserted as-is so a fix flips it loudly. N values set from the offline mirror rank on the fixture dictionary (2026-12-17, gram off, same caliber as CI) with headroom, never tighter than the engine actually ranks.",
-  "shuangpin": [
-    {
-      "code": "klmf",
-      "expectTop": "开门",
-      "note": "2026-12-17 screenshot: singles row after 开门"
-    },
-    {
-      "code": "veuiua",
-      "expectInTop": [
-        [
-          "这是啥",
-          5
-        ]
-      ],
-      "note": "2026-12-16 screenshot: 这/着 singles over whole phrase"
-    },
-    {
-      "code": "ufme",
-      "expectTop": "什么",
-      "note": "2026-12-16 screenshot: 神/深/身 singles after 什么"
-    },
-    {
-      "code": "jxjtfhanne",
-      "expectInTop": [
-        [
-          "解决方案呢",
-          5
-        ]
-      ],
-      "note": "2026-12-17 screenshot: 解决方案能/内 over 呢"
-    },
-    {
-      "code": "gjdrpcld",
-      "expectTop": "干点漂亮",
-      "note": "2026-12-17 screenshot: gan-duan-piao-liang expand all incoherent stitchings, corrected composition never admitted; strengthened top5 -> top1, offline fixture rank 0"
-    },
-    {
-      "code": "gjdepcld",
-      "expectTop": "干得漂亮",
-      "note": "2026-12-17 screenshot: gan-de-piao-liang strip 橄的漂亮/赶得漂亮/感的漂亮 over 干得漂亮; medial particle class"
-    },
-    {
-      "code": "yebjiuqn",
-      "expectTop": "夜班出勤",
-      "note": "2026-12-17 screenshot: ye'ban'chu'qin strip 一般出勤/一半出勤/也难出勤 over 夜班出勤; clean composition vs one-edit guesses"
-    },
-    {
-      "code": "womldmnk",
-      "expectTop": "我买电脑",
-      "note": "2026-12-17: wo'mai'dian'nao clean code (k=ao)"
-    },
-    {
-      "code": "womldmnl",
-      "expectInTop": [
-        [
-          "我买点奶",
-          4
-        ]
-      ],
-      "expectBefore": [
-        [
-          "我买点奶",
-          "我买电脑"
-        ]
-      ],
-      "forbidInTop": [
-        [
-          "我买电脑",
-          10
-        ]
-      ],
-      "note": "2026-12-17 screenshot: wo'mai'dian'nai exact intent, corrected 我买电脑 took top; corr margin ceiling, fixture no-gram clean head 我卖点奶 (offline rank 3, 我买电脑 rank 60). Overtake guard: corrected guess must not cross the exact intent"
-    },
-    {
-      "code": "lw",
-      "expectTop": "俩",
-      "note": "2026-12-17: lw decoded lua, lia/俩 unreachable; W ia branch"
-    },
-    {
-      "code": "wzba",
-      "expectTop": "尾巴",
-      "note": "2026-12-17 yiba/尾巴: wei ba code wzba clean; yi ba row absent in dict, yiba exact 一把"
-    },
-    {
-      "code": "uiwzqdkx",
-      "expectTop": "是为抢劫",
-      "note": "2026-12-17 screenshot: ui wz qd kx wanted 是为抢劫, strip 是位/视为/示威抢劫 stitchings ahead, intent not in head. Decodes shi wei qiang kie (kx, not jx): corrected-lane case, offline fixture rank 0"
-    },
-    {
-      "code": "uiwzqdjx",
-      "expectTop": "是为抢劫",
-      "note": "clean-code twin of uiwzqdkx: shi wei qiang jie exact, 是为 row 3724 vs chars 是7497/为6863, productive-composition bonus case; offline fixture rank 0"
-    },
-    {
-      "code": "bluiwjzi",
-      "expectInTop": [
-        [
-          "百十万字",
-          5
-        ]
-      ],
-      "note": "2026-12-17: bai shi wan zi, corrected-lane flood buried the exact composition; offline fixture rank 3 behind 百十丸子/百世丸子/百事丸子"
-    },
-    {
-      "code": "vgjuiu",
-      "expectInTop": [
-        [
-          "整句出",
-          30
-        ]
-      ],
-      "note": "2026-12-17: zheng ju chu wanted, 证据出/政局出 lexicalised homophones ahead (整句 row 3634); expand-reachable only, offline fixture rank 22 -- do not assert head rank the engine does not reach"
-    },
-    {
-      "code": "gbxsblbhzi",
-      "expectInTop": [
-        [
-          "狗熊掰棒子",
-          35
-        ]
-      ],
-      "note": "2026-12-17: gou xiong bai bang zi, homophone stitchings （狗熊白帮子 etc) ahead; expand-reachable only, offline fixture rank 26"
-    },
-    {
-      "code": "dazi",
-      "expectInTop": [
-        [
-          "沓子",
-          5
-        ]
-      ],
-      "expectBefore": [
-        [
-          "打字",
-          "沓子"
-        ],
-        [
-          "大字",
-          "沓子"
-        ]
-      ],
-      "note": "2026-12-17: da zi engine order 打字/大字 ahead of 沓子 (3903); device model rerank flipped 沓子 to head with no context -- engine-order guard, fixture must carry the 沓子 row. Offline fixture ranks 0/1/2"
-    },
-    {
-      "code": "ueuidu",
-      "expectTop": "摄氏度",
-      "expectInTop": [
-        [
-          "℃",
-          5
-        ]
-      ],
-      "note": "2026-12-18 symbol pack: she shi du offers ℃ behind the word"
-    },
-    {
-      "code": "pyfhmi",
-      "expectTop": "平方米",
-      "expectInTop": [
-        [
-          "㎡",
-          5
-        ]
-      ],
-      "note": "2026-12-18 symbol pack: ping fang mi offers ㎡"
-    },
-    {
-      "code": "dayudgyu",
-      "expectInTop": [
-        [
-          "≥",
-          5
-        ]
-      ],
-      "note": "2026-12-18 symbol pack: da yu deng yu offers ≥"
-    },
-    {
-      "code": "jmtb",
-      "expectInTop": [
-        [
-          "→",
-          12
-        ]
-      ],
-      "note": "2026-12-18 symbol pack: jian tou offers arrows, → in head"
-    }
-  ],
-  "quanpin": [
-    {
-      "buffer": "zhengjuchu",
-      "expectInTop": [
-        [
-          "整句出",
-          30
-        ]
-      ],
-      "note": "quanpin twin of vgjuiu; offline fixture rank 22"
-    },
-    {
-      "buffer": "baishiwanzi",
-      "expectInTop": [
-        [
-          "百十万字",
-          5
-        ]
-      ],
-      "note": "quanpin twin of bluiwjzi; offline fixture rank 3"
-    },
-    {
-      "buffer": "gouxiongbaibangzi",
-      "expectInTop": [
-        [
-          "狗熊掰棒子",
-          35
-        ]
-      ],
-      "note": "quanpin twin of gbxsblbhzi; offline fixture rank 24"
-    },
-    {
-      "buffer": "sheshidu",
-      "expectTop": "摄氏度",
-      "expectInTop": [
-        [
-          "℃",
-          5
-        ]
-      ],
-      "note": "quanpin twin of ueuidu symbol case"
-    },
-    {
-      "buffer": "pingfangmi",
-      "expectTop": "平方米",
-      "expectInTop": [
-        [
-          "㎡",
-          5
-        ]
-      ],
-      "note": "quanpin twin of pyfhmi symbol case"
-    },
-    {
-      "buffer": "dayudengyu",
-      "expectInTop": [
-        [
-          "≥",
-          5
-        ]
-      ],
-      "note": "quanpin twin of dayudgyu symbol case"
-    },
-    {
-      "buffer": "chenghao",
-      "expectInTop": [
-        [
-          "×",
-          6
-        ]
-      ],
-      "note": "2026-12-18 symbol pack: cheng hao offers ×"
-    },
-    {
-      "buffer": "jiantou",
-      "expectInTop": [
-        [
-          "→",
-          12
-        ]
-      ],
-      "note": "quanpin twin of jmtb symbol case"
-    }
-  ],
-  "english": [
-    {
-      "buffer": "ios",
-      "expectAdmission": "iOS",
-      "note": "2026-12-16 screenshot: no iOS candidate"
-    },
-    {
-      "buffer": "carplay",
-      "expectedFailAdmission": true,
-      "note": "not in en_words.txt; wordlist source update pending, do not hand-add"
-    }
-  ],
-  "association": [
-    {
-      "after": "看啥",
-      "context": "看啥",
-      "expectContains": [
-        "意思"
-      ],
-      "forbid": [
-        "都不用",
-        "都没有",
-        "都不行"
-      ],
-      "note": "2026-12-17 screenshot: after 看啥 the bar offered 都不用/都没有/都不行 (local-model association, unrelated); dictionary collocation bar is 时候/意思/玩意 on the fixture. Forbiddens are dictionary rows in the fixture, so the gate data exists"
-    },
-    {
-      "after": "白日依山尽",
-      "context": "白日依山尽",
-      "expectFirst": "黄河入海流，",
-      "note": "poetry next-line association heads the bar (trailing ， is part of the offered line)"
-    }
-  ]
+ "comment": "真机日志回放集 (框架补强 2). Device-observed cases, acceptance samples only: never fitted, never special-cased in engine code. expectTop: exact first candidate. expectInTop: [[text, N]] within first N of the full (expand) set. expectBefore: [[earlier, later]] engine order. forbidInTop: [[text, N]] must stay out of first N (corrected-lane overtake guard). association: after/context -> expectFirst / expectContains / forbid on the association bar. expectedFail: known gap, asserted as-is so a fix flips it loudly. N values set from the offline mirror rank on the fixture dictionary (2026-12-17, gram off, same caliber as CI) with headroom, never tighter than the engine actually ranks.",
+ "shuangpin": [
+  {
+   "code": "klmf",
+   "expectTop": "开门",
+   "note": "2026-12-17 screenshot: singles row after 开门"
+  },
+  {
+   "code": "veuiua",
+   "expectInTop": [
+    [
+     "这是啥",
+     5
+    ]
+   ],
+   "note": "2026-12-16 screenshot: 这/着 singles over whole phrase"
+  },
+  {
+   "code": "ufme",
+   "expectTop": "什么",
+   "note": "2026-12-16 screenshot: 神/深/身 singles after 什么"
+  },
+  {
+   "code": "jxjtfhanne",
+   "expectInTop": [
+    [
+     "解决方案呢",
+     5
+    ]
+   ],
+   "note": "2026-12-17 screenshot: 解决方案能/内 over 呢"
+  },
+  {
+   "code": "gjdrpcld",
+   "expectTop": "干点漂亮",
+   "note": "2026-12-17 screenshot: gan-duan-piao-liang expand all incoherent stitchings, corrected composition never admitted; strengthened top5 -> top1, offline fixture rank 0"
+  },
+  {
+   "code": "gjdepcld",
+   "expectTop": "干得漂亮",
+   "note": "2026-12-17 screenshot: gan-de-piao-liang strip 橄的漂亮/赶得漂亮/感的漂亮 over 干得漂亮; medial particle class"
+  },
+  {
+   "code": "yebjiuqn",
+   "expectTop": "夜班出勤",
+   "note": "2026-12-17 screenshot: ye'ban'chu'qin strip 一般出勤/一半出勤/也难出勤 over 夜班出勤; clean composition vs one-edit guesses"
+  },
+  {
+   "code": "womldmnk",
+   "expectTop": "我买电脑",
+   "note": "2026-12-17: wo'mai'dian'nao clean code (k=ao)"
+  },
+  {
+   "code": "womldmnl",
+   "expectInTop": [
+    [
+     "我买点奶",
+     4
+    ]
+   ],
+   "expectBefore": [
+    [
+     "我买点奶",
+     "我买电脑"
+    ]
+   ],
+   "forbidInTop": [
+    [
+     "我买电脑",
+     10
+    ]
+   ],
+   "note": "2026-12-17 screenshot: wo'mai'dian'nai exact intent, corrected 我买电脑 took top; corr margin ceiling, fixture no-gram clean head 我卖点奶 (offline rank 3, 我买电脑 rank 60). Overtake guard: corrected guess must not cross the exact intent"
+  },
+  {
+   "code": "lw",
+   "expectTop": "俩",
+   "note": "2026-12-17: lw decoded lua, lia/俩 unreachable; W ia branch"
+  },
+  {
+   "code": "wzba",
+   "expectTop": "尾巴",
+   "note": "2026-12-17 yiba/尾巴: wei ba code wzba clean; yi ba row absent in dict, yiba exact 一把"
+  },
+  {
+   "code": "uiwzqdkx",
+   "expectTop": "是为抢劫",
+   "note": "2026-12-17 screenshot: ui wz qd kx wanted 是为抢劫, strip 是位/视为/示威抢劫 stitchings ahead, intent not in head. Decodes shi wei qiang kie (kx, not jx): corrected-lane case, offline fixture rank 0"
+  },
+  {
+   "code": "uiwzqdjx",
+   "expectTop": "是为抢劫",
+   "note": "clean-code twin of uiwzqdkx: shi wei qiang jie exact, 是为 row 3724 vs chars 是7497/为6863, productive-composition bonus case; offline fixture rank 0"
+  },
+  {
+   "code": "bluiwjzi",
+   "expectInTop": [
+    [
+     "百十万字",
+     5
+    ]
+   ],
+   "note": "2026-12-17: bai shi wan zi, corrected-lane flood buried the exact composition; offline fixture rank 3 behind 百十丸子/百世丸子/百事丸子"
+  },
+  {
+   "code": "vgjuiu",
+   "expectInTop": [
+    [
+     "整句出",
+     30
+    ]
+   ],
+   "note": "2026-12-17: zheng ju chu wanted, 证据出/政局出 lexicalised homophones ahead (整句 row 3634); expand-reachable only, offline fixture rank 22 -- do not assert head rank the engine does not reach"
+  },
+  {
+   "code": "gbxsblbhzi",
+   "expectInTop": [
+    [
+     "狗熊掰棒子",
+     35
+    ]
+   ],
+   "note": "2026-12-17: gou xiong bai bang zi, homophone stitchings （狗熊白帮子 etc) ahead; expand-reachable only, offline fixture rank 26"
+  },
+  {
+   "code": "dazi",
+   "expectInTop": [
+    [
+     "沓子",
+     5
+    ]
+   ],
+   "expectBefore": [
+    [
+     "打字",
+     "沓子"
+    ],
+    [
+     "大字",
+     "沓子"
+    ]
+   ],
+   "note": "2026-12-17: da zi engine order 打字/大字 ahead of 沓子 (3903); device model rerank flipped 沓子 to head with no context -- engine-order guard, fixture must carry the 沓子 row. Offline fixture ranks 0/1/2"
+  },
+  {
+   "code": "ueuidu",
+   "expectTop": "摄氏度",
+   "expectInTop": [
+    [
+     "℃",
+     5
+    ]
+   ],
+   "note": "2026-12-18 symbol pack: she shi du offers ℃ behind the word"
+  },
+  {
+   "code": "pyfhmi",
+   "expectTop": "平方米",
+   "expectInTop": [
+    [
+     "㎡",
+     5
+    ]
+   ],
+   "note": "2026-12-18 symbol pack: ping fang mi offers ㎡"
+  },
+  {
+   "code": "dayudgyu",
+   "expectInTop": [
+    [
+     "≥",
+     5
+    ]
+   ],
+   "note": "2026-12-18 symbol pack: da yu deng yu offers ≥"
+  },
+  {
+   "code": "jmtb",
+   "expectInTop": [
+    [
+     "→",
+     12
+    ]
+   ],
+   "note": "2026-12-18 symbol pack: jian tou offers arrows, → in head"
+  },
+  {
+   "code": "xtxivi",
+   "expectInTop": [
+    [
+     "学习只",
+     3
+    ]
+   ],
+   "forbidInTop": [
+    [
+     "穴细致",
+     1
+    ]
+   ],
+   "note": "2026-12-18 log: rerank flipped 学习只 to 穴细致 at empty context; engine order + incumbent gate guard"
+  }
+ ],
+ "quanpin": [
+  {
+   "buffer": "zhengjuchu",
+   "expectInTop": [
+    [
+     "整句出",
+     30
+    ]
+   ],
+   "note": "quanpin twin of vgjuiu; offline fixture rank 22"
+  },
+  {
+   "buffer": "baishiwanzi",
+   "expectInTop": [
+    [
+     "百十万字",
+     5
+    ]
+   ],
+   "note": "quanpin twin of bluiwjzi; offline fixture rank 3"
+  },
+  {
+   "buffer": "gouxiongbaibangzi",
+   "expectInTop": [
+    [
+     "狗熊掰棒子",
+     35
+    ]
+   ],
+   "note": "quanpin twin of gbxsblbhzi; offline fixture rank 24"
+  },
+  {
+   "buffer": "sheshidu",
+   "expectTop": "摄氏度",
+   "expectInTop": [
+    [
+     "℃",
+     5
+    ]
+   ],
+   "note": "quanpin twin of ueuidu symbol case"
+  },
+  {
+   "buffer": "pingfangmi",
+   "expectTop": "平方米",
+   "expectInTop": [
+    [
+     "㎡",
+     5
+    ]
+   ],
+   "note": "quanpin twin of pyfhmi symbol case"
+  },
+  {
+   "buffer": "dayudengyu",
+   "expectInTop": [
+    [
+     "≥",
+     5
+    ]
+   ],
+   "note": "quanpin twin of dayudgyu symbol case"
+  },
+  {
+   "buffer": "chenghao",
+   "expectInTop": [
+    [
+     "×",
+     6
+    ]
+   ],
+   "note": "2026-12-18 symbol pack: cheng hao offers ×"
+  },
+  {
+   "buffer": "jiantou",
+   "expectInTop": [
+    [
+     "→",
+     12
+    ]
+   ],
+   "note": "quanpin twin of jmtb symbol case"
+  }
+ ],
+ "english": [
+  {
+   "buffer": "ios",
+   "expectAdmission": "iOS",
+   "note": "2026-12-16 screenshot: no iOS candidate"
+  },
+  {
+   "buffer": "carplay",
+   "expectedFailAdmission": true,
+   "note": "not in en_words.txt; wordlist source update pending, do not hand-add"
+  }
+ ],
+ "association": [
+  {
+   "after": "看啥",
+   "context": "看啥",
+   "expectContains": [
+    "意思"
+   ],
+   "forbid": [
+    "都不用",
+    "都没有",
+    "都不行"
+   ],
+   "note": "2026-12-17 screenshot: after 看啥 the bar offered 都不用/都没有/都不行 (local-model association, unrelated); dictionary collocation bar is 时候/意思/玩意 on the fixture. Forbiddens are dictionary rows in the fixture, so the gate data exists"
+  },
+  {
+   "after": "白日依山尽",
+   "context": "白日依山尽",
+   "expectFirst": "黄河入海流，",
+   "note": "poetry next-line association heads the bar (trailing ， is part of the offered line)"
+  }
+ ]
 }
