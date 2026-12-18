@@ -549,6 +549,7 @@ extension KeyboardViewController {
         if full {
             Engine.shared.clearCaches()
             QuanpinEngine.shared.clearCaches()
+            DictionaryDB.shared.releasePageCache()
             // Pressure release: no immediate reload (its
             // load peak would land while memory is short).
             VimeMLReranker.shared.release(cooldown: 60)
@@ -584,10 +585,28 @@ extension KeyboardViewController {
                 }
             }
         } else {
-            Engine.shared.trimCaches()
-            QuanpinEngine.shared.trimCaches()
-            VimeMLReranker.shared.trimPrefill()
-            trimExpandPoolsToQuota()
+            // Hide trim is conditional: unconditional
+            // half-trim on every hide geometrically
+            // decayed engine caches to zero over ~50
+            // appear/disappear rounds (1.0.44 log:
+            // qp caches all 0, reappear cold queries
+            // feeding compute p95). Short app switches
+            // keep the warm caches (byte quotas still
+            // cap residency); trim at most once a
+            // minute, or immediately when headroom is
+            // actually tight.
+            let now = Date()
+            let availMB = Double(
+                os_proc_available_memory()) / 1_048_576
+            if now.timeIntervalSince(
+                    Self.lastHideTrimAt) > 60
+                || availMB <= 64 {
+                Self.lastHideTrimAt = now
+                Engine.shared.trimCaches()
+                QuanpinEngine.shared.trimCaches()
+                VimeMLReranker.shared.trimPrefill()
+                trimExpandPoolsToQuota()
+            }
         }
         if !full || panel != .clipboard {
             ClipboardStore.shared.unload()

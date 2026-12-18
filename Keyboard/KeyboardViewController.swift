@@ -570,6 +570,9 @@ var rerankWork: DispatchWorkItem?
         weak var vc: KeyboardViewController?
     }
     static var controllerRegistry: [WeakController] = []
+    /// Last hide-trim instant, shared across
+    /// controllers (trimMemory hide branch).
+    static var lastHideTrimAt = Date.distantPast
     /// The one process-wide memory-pressure source
     /// (see startMemoryPressureMonitor); never
     /// cancelled -- it must outlive any single

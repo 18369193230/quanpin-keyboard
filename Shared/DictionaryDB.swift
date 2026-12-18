@@ -54,6 +54,17 @@ final class DictionaryDB {
 
     private init() {}
 
+    /// Return the 4MiB page cache to the OS without
+    /// closing the connection or dropping the
+    /// statement cache (full trim / long hide only;
+    /// next queries re-warm pages they touch).
+    func releasePageCache() {
+        lock.lock(); defer { lock.unlock() }
+        if let handle {
+            sqlite3_db_release_memory(handle)
+        }
+    }
+
     var isOpen: Bool {
         lock.lock()
         defer { lock.unlock() }

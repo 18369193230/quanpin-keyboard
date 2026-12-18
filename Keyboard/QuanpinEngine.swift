@@ -1085,6 +1085,24 @@ final class QuanpinEngine {
             queryCache.touch(cacheKey)
             return cached
         }
+        // Limit normalisation: same (kind, arg,
+        // syllables) fetched at a larger limit is a
+        // superset (ORDER BY score DESC), so slice it
+        // instead of re-querying -- exactExists
+        // limit 1 was re-fetching the pinyin spanWords
+        // had just fetched at limit 60, every key.
+        for bigger in [4, 8, 12, 20, 32, 48, 60, 120,
+                       200, 300, 400, 2000]
+        where bigger > limit {
+            let key = QueryKey(
+                kind: cacheKey.kind, arg: cacheKey.arg,
+                limit: bigger,
+                syllables: cacheKey.syllables)
+            if let cached = queryCache[key] {
+                queryCache.touch(key)
+                return Array(cached.prefix(limit))
+            }
+        }
         if !dbChecked { openDictionaryIfNeededLocked() }
         let rows: [Row] = DictionaryDB.shared.query(
             sql: DictionaryDB.entriesSQL(
@@ -4148,22 +4166,42 @@ final class QuanpinEngine {
 
     // MARK: - Tail completion (niha -> ni hao)
 
-    private func tailWords(_ buf: String)
-        -> [(String, Int, Bool)] {
+    private func tailWords(
+        _ buf: String, knownSeg: [String]? = nil
+    ) -> [(String, Int, Bool)] {
         var out: [(String, Int, Bool)] = []
         let chars = Array(buf)
         let maxTail = min(5, chars.count)
         guard maxTail >= 1 else { return out }
         var fuzzyQueries = 0
-        for tailLength in 1...maxTail {
-            let head = String(chars.dropLast(tailLength))
-            let tail = String(chars.suffix(tailLength))
-            guard Self.syllablePrefixes.contains(tail)
-                    || Self.syllables.contains(tail)
-            else { continue }
-            let headSegs = head.isEmpty
-                ? [[]] : segmentations(head)
-            for seg in headSegs.prefix(8) {
+        // Known boundaries (decoded shuangpin): the
+        // head segmentation and tail are facts, not
+        // guesses -- one path instead of tailLength
+        // 1...5 x headSegs prefix-8 expansion (up to
+        // 80 banded queries on dangling keys,
+        // qp-tail p95 8.98 / max 48 in the 1.0.44
+        // log). Same discipline spanWords already
+        // applies; tail was the missed same class.
+        let paths: [([String], String)]
+        if let knownSeg, let tail = knownSeg.last {
+            paths = [(Array(knownSeg.dropLast()), tail)]
+        } else {
+            paths = (1...maxTail).flatMap { tailLength in
+                let head = String(
+                    chars.dropLast(tailLength))
+                let tail = String(
+                    chars.suffix(tailLength))
+                guard Self.syllablePrefixes.contains(tail)
+                        || Self.syllables.contains(tail)
+                else { return [([String], String)]() }
+                let headSegs = head.isEmpty
+                    ? [[]] : segmentations(head)
+                return headSegs.prefix(8).map {
+                    ($0, tail)
+                }
+            }
+        }
+        for (seg, tail) in paths {
                 // Original prefix plus fuzzy head/tail
                 // variants, budgeted per call (13PM).
                 var prefixes: [(String, Int)] = [
@@ -4210,7 +4248,6 @@ final class QuanpinEngine {
                                     row.freqIsNeutral))
                     }
                 }
-            }
         }
         return out
     }
@@ -4489,7 +4526,7 @@ final class QuanpinEngine {
                 knownSeg == nil
                     || !Self.syllables.contains(
                         knownSeg!.last ?? "")
-                    ? tailWords(buf) : []) {
+                    ? tailWords(buf, knownSeg: knownSeg) : []) {
                 offer(word, score
                       + (jianpin ? Self.offTailJianpin : 0)
                       - (exactExists ? Self.tailExactExtra : 0),
