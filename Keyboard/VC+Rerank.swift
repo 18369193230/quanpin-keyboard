@@ -27,13 +27,16 @@ extension KeyboardViewController {
         // debounce + 800ms minimum interval meant the
         // reorder visibly landed ~140ms+ after typing
         // stopped, a process the user watches. Tier 0
-        // (nominal thermal) now debounces 20ms -- only
-        // coalescing sub-20ms key bursts -- with no
-        // minimum interval; the latest-only gate in
-        // VimeMLReranker drops stale queued inference,
-        // so per-keystroke triggering cannot pile up
-        // behind itself. Heat tiers keep the old
-        // backoff (fair 120ms/800ms, serious
+        // (nominal thermal) now triggers on the next
+        // runloop turn with no debounce and no minimum
+        // interval -- even the 20ms coalescing debounce
+        // was a visible step on top of ~10ms inference;
+        // the latest-only gate in VimeMLReranker drops
+        // stale queued inference, so per-keystroke
+        // triggering cannot pile up behind itself, and
+        // the signature guard in runRerank makes
+        // same-buffer retriggers free. Heat tiers keep
+        // the old backoff (fair 120ms/800ms, serious
         // 250ms/2s plus the thermal skip in runRerank):
         // sustained inference heating the phone into
         // throttling was measured, and a hot phone
@@ -45,7 +48,7 @@ extension KeyboardViewController {
         rerankWork = work
         let sinceLast = Date().timeIntervalSince(lastRerankAt)
         let minInterval = [0.0, 0.8, 2.0][heatTier]
-        let debounce = [0.02, 0.12, 0.25][heatTier]
+        let debounce = [0.0, 0.12, 0.25][heatTier]
         let delay = max(debounce, minInterval - sinceLast)
         DispatchQueue.main.asyncAfter(deadline: .now() + delay,
                                       execute: work)
@@ -534,12 +537,23 @@ extension KeyboardViewController {
                 order, bufferCount: snapshot.count) {
                 byText[$0]
             }
-            PerfLog.recordRerankDetail(Self.rerankDetailText(
-                buffer: snapshot, context: context, meta: meta,
-                head: head, scores: effectiveScores,
-                gramScores: gram, boosts: boosts,
-                pinned: pinned, order: order,
-                changed: order != head.map(\.text)))
+            // Diagnostics formatting (16 lines, per-line
+            // filter/reduce) used to run on the main
+            // thread before the reorder landed -- pure
+            // landing latency for a log nobody watches
+            // live. Build it off-main after landing.
+            let detailOrder = order
+            DispatchQueue.global(qos: .utility).async {
+                PerfLog.recordRerankDetail(
+                    Self.rerankDetailText(
+                        buffer: snapshot, context: context,
+                        meta: meta, head: head,
+                        scores: effectiveScores,
+                        gramScores: gram, boosts: boosts,
+                        pinned: pinned, order: detailOrder,
+                        changed: detailOrder
+                            != head.map(\.text)))
+            }
             guard order != head.map(\.text) else {
                 PerfLog.recordSegRerank(
                     buffer: snapshot, top: order,

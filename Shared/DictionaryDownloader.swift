@@ -1,28 +1,49 @@
+import Compression
 import CryptoKit
 import Foundation
 
-/// Resumable dictionary-pack downloader.
+/// Resumable dictionary-pack downloader, chunked.
 ///
-/// Host app: background URLSession (fixed identifier), so
-/// downloads keep running after the app is backgrounded or
-/// killed; the system relaunches the app on completion
-/// (AppDelegate handleEvents -> Engine). Pause produces
-/// resumeData persisted in the shared container, so a
-/// paused/interrupted download continues where it stopped
-/// instead of restarting -- the merged base pack is a
-/// 66MB compressed / 150MB payload download, restarting
-/// from zero on every network hiccup was the complaint.
+/// Why chunked Range requests instead of one background
+/// download task + resumeData (the 1.0.37 design, which
+/// lost progress on device): resumeData only exists after
+/// a pause or an error -- a download killed mid-flight
+/// (force-quit, system reclaim) produced none, and the
+/// partial bytes lived in the system's private store,
+/// unreachable. Worse, the packs are served through
+/// nginx gzip_static (Content-Encoding: gzip), and
+/// resume/Range against a gzip-encoded representation
+/// is unreliable: validators and ranges describe the
+/// compressed bytes while the delivered file is the
+/// decompressed stream.
 ///
-/// Keyboard extension: app extensions cannot use
-/// background sessions, so the pending-request channel
-/// keeps a foreground default session; resumeData still
-/// persists, so a later run (keyboard or app) continues
-/// the same transfer via Range/resume data.
+/// This design keeps every completed byte in our own
+/// shared container:
+/// - The transfer file is the plain `.gz` sibling of the
+///   manifest URL (served as an ordinary file, no
+///   Content-Encoding), fetched in 4MB Range chunks,
+///   each chunk one background-session download task.
+///   Falls back to the manifest URL itself (identity
+///   encoding) when no `.gz` sibling exists.
+/// - Completed chunks append to dicts/downloads/<key>.part
+///   immediately. Kill the app at any moment and at most
+///   the in-flight chunk is lost; the part file's size IS
+///   the progress, persisted by construction.
+/// - Chunk completion while the app is gone relaunches
+///   it (background session), the delegate appends the
+///   chunk and starts the next one, so the chain keeps
+///   running in the background. On a normal launch,
+///   reattach() re-adopts system tasks and restarts
+///   chains that died with the app -- no user tap needed.
+/// - Assembly gunzips the part file (streaming, bounded
+///   memory) into <key>.payload; the caller verifies
+///   sha256 of the decompressed payload exactly as
+///   before. Manifest semantics unchanged.
 ///
-/// Completed payloads land in dicts/downloads/<key>.payload
-/// and are handed to the caller as a file it owns (moved
-/// out); metadata + resume data live beside it. Network
-/// errors with resume data auto-retry with backoff.
+/// Keyboard extension: extensions cannot use background
+/// sessions, so the pending channel keeps a foreground
+/// default session; the same part-file state means a
+/// later run (keyboard or app) continues the transfer.
 final class DictionaryDownloader: NSObject,
     URLSessionDownloadDelegate {
     static let shared = DictionaryDownloader()
@@ -31,11 +52,57 @@ final class DictionaryDownloader: NSObject,
                           _ received: Int64,
                           _ total: Int64) -> Void
 
+    /// 4MB: small enough that a kill loses little, large
+    /// enough that a 66MB pack is ~17 tasks, not hundreds.
+    static let chunkBytes: Int64 = 4 * 1_048_576
+
     struct JobMeta: Codable {
         var url: String
+        /// Manifest-declared (decompressed) size.
         var expectedBytes: Int64
+        /// Transfer bytes safely in the part file.
         var receivedBytes: Int64
         var paused: Bool
+        /// Transfer-file size once a Content-Range or
+        /// Content-Length told us; 0 = unknown yet.
+        var totalBytes: Int64 = 0
+        /// Fetching the `.gz` sibling (vs the raw URL).
+        var compressed: Bool = true
+        /// `.gz` sibling probed and missing: raw URL only.
+        var compressedUnavailable: Bool = false
+
+        init(url: String, expectedBytes: Int64,
+             receivedBytes: Int64, paused: Bool) {
+            self.url = url
+            self.expectedBytes = expectedBytes
+            self.receivedBytes = receivedBytes
+            self.paused = paused
+        }
+
+        // Tolerant decode: metas written by 1.0.37 lack
+        // the chunked fields and must still load (their
+        // receivedBytes described a system-held partial
+        // we cannot recover, so the part file -- absent
+        // -- resets progress to 0, but the job itself
+        // and its paused state survive).
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(
+                keyedBy: CodingKeys.self)
+            url = try c.decode(String.self, forKey: .url)
+            expectedBytes = try c.decodeIfPresent(
+                Int64.self, forKey: .expectedBytes) ?? 0
+            receivedBytes = try c.decodeIfPresent(
+                Int64.self, forKey: .receivedBytes) ?? 0
+            paused = try c.decodeIfPresent(
+                Bool.self, forKey: .paused) ?? false
+            totalBytes = try c.decodeIfPresent(
+                Int64.self, forKey: .totalBytes) ?? 0
+            compressed = try c.decodeIfPresent(
+                Bool.self, forKey: .compressed) ?? true
+            compressedUnavailable = try c.decodeIfPresent(
+                Bool.self,
+                forKey: .compressedUnavailable) ?? false
+        }
     }
 
     /// Fired when a download finishes with no in-memory
@@ -43,6 +110,10 @@ final class DictionaryDownloader: NSObject,
     /// after being killed). Engine re-runs the persisted
     /// pending import, which then hits the payload cache.
     var onOrphanedFinish: (() -> Void)?
+    /// Progress observer for downloads this process did
+    /// not start (reattached chains), so the UI can show
+    /// live progress after a relaunch. Main queue.
+    var onProgress: Progress?
     /// Stored by AppDelegate handleEvents; called from
     /// urlSessionDidFinishEvents on the main queue.
     var backgroundCompletionHandler: (() -> Void)?
@@ -56,6 +127,8 @@ final class DictionaryDownloader: NSObject,
         let key: String
         var meta: JobMeta
         var task: URLSessionDownloadTask?
+        /// Offset the in-flight chunk started at.
+        var chunkOffset: Int64 = 0
         var progress: Progress?
         var completion: ((Result<URL, Error>) -> Void)?
         var lastPercent = -1
@@ -63,6 +136,7 @@ final class DictionaryDownloader: NSObject,
         init(key: String, meta: JobMeta) {
             self.key = key
             self.meta = meta
+            self.userPaused = meta.paused
         }
     }
 
@@ -80,11 +154,20 @@ final class DictionaryDownloader: NSObject,
     private func metaURL(_ key: String) -> URL {
         downloadsURL.appendingPathComponent("\(key).json")
     }
-    private func resumeURL(_ key: String) -> URL {
-        downloadsURL.appendingPathComponent("\(key).resume")
+    private func partURL(_ key: String) -> URL {
+        downloadsURL.appendingPathComponent("\(key).part")
     }
     private func payloadURL(_ key: String) -> URL {
         downloadsURL.appendingPathComponent("\(key).payload")
+    }
+    private func legacyResumeURL(_ key: String) -> URL {
+        downloadsURL.appendingPathComponent("\(key).resume")
+    }
+
+    private func partSize(_ key: String) -> Int64 {
+        let attrs = try? FileManager.default
+            .attributesOfItem(atPath: partURL(key).path)
+        return (attrs?[.size] as? NSNumber)?.int64Value ?? 0
     }
 
     private func ensureSession() -> URLSession {
@@ -111,26 +194,56 @@ final class DictionaryDownloader: NSObject,
         return created
     }
 
-    /// Reattach to tasks the system kept running while the
-    /// app was gone. Call on launch (and from
-    /// handleEventsForBackgroundURLSession).
-    func reattach() {
+    /// Reattach on launch / background wake: adopt chunk
+    /// tasks the system kept, and restart chains whose
+    /// app died between chunks (part file + meta are on
+    /// disk, so this is just "start the next chunk").
+    /// Paused jobs stay paused. Completion fires after
+    /// adoption so Engine can then drive the pending
+    /// import, whose download() call dedupes onto the
+    /// adopted job instead of starting a second chain.
+    func reattach(completion: (() -> Void)? = nil) {
         let session = ensureSession()
         session.getAllTasks { [weak self] tasks in
-            guard let self else { return }
+            guard let self else { completion?(); return }
+            var liveKeys: Set<String> = []
             for case let task as URLSessionDownloadTask
                 in tasks {
                 guard let key = task.taskDescription,
                       let meta = self.loadMeta(key)
                 else { continue }
+                liveKeys.insert(key)
                 self.lock.lock()
                 if self.jobs[key] == nil {
                     let job = Job(key: key, meta: meta)
                     job.task = task
+                    job.chunkOffset =
+                        self.partSize(key)
                     self.jobs[key] = job
                 }
                 self.lock.unlock()
             }
+            // Chains with no live task: app was killed
+            // between chunks (or force-quit cancelled the
+            // task). Restart from the part file unless
+            // the user paused.
+            for meta in self.allMetas() {
+                let key = Self.key(
+                    for: URL(string: meta.url)
+                        ?? URL(fileURLWithPath: "/"))
+                guard !liveKeys.contains(key),
+                      !meta.paused else { continue }
+                self.lock.lock()
+                let known = self.jobs[key] != nil
+                self.lock.unlock()
+                guard !known else { continue }
+                let job = Job(key: key, meta: meta)
+                self.lock.lock()
+                self.jobs[key] = job
+                self.lock.unlock()
+                self.startChunk(job: job)
+            }
+            completion?()
         }
     }
 
@@ -167,11 +280,39 @@ final class DictionaryDownloader: NSObject,
                 try? FileManager.default.removeItem(at: payload)
             }
         }
-        let meta = JobMeta(url: url.absoluteString,
-                           expectedBytes: expectedBytes,
-                           receivedBytes: loadMeta(key)?
-                               .receivedBytes ?? 0,
-                           paused: false)
+        // A chain for this URL is already running (started
+        // before a kill, adopted by reattach): attach to
+        // it instead of starting a competing chain that
+        // would append the same chunk twice.
+        lock.lock()
+        if let existing = jobs[key],
+           existing.completion == nil {
+            existing.progress = progress
+            existing.completion = completion
+            existing.meta.expectedBytes = expectedBytes
+            let paused = existing.userPaused
+            lock.unlock()
+            saveMeta(key, existing.meta)
+            reportProgress(existing)
+            if paused {
+                // Explicit user-driven download call
+                // overrides a stale pause.
+                existing.userPaused = false
+                existing.meta.paused = false
+                saveMeta(key, existing.meta)
+                startChunk(job: existing)
+            }
+            return
+        }
+        lock.unlock()
+        var meta = loadMeta(key) ?? JobMeta(
+            url: url.absoluteString,
+            expectedBytes: expectedBytes,
+            receivedBytes: 0, paused: false)
+        meta.url = url.absoluteString
+        meta.expectedBytes = expectedBytes
+        meta.paused = false
+        meta.receivedBytes = partSize(key)
         saveMeta(key, meta)
         let job = Job(key: key, meta: meta)
         job.progress = progress
@@ -180,64 +321,98 @@ final class DictionaryDownloader: NSObject,
         jobs[key] = job
         retryCounts[key] = 0
         lock.unlock()
-        startTask(job: job, request: request)
+        reportProgress(job)
+        startChunk(job: job)
     }
 
-    private func startTask(job: Job, request: URLRequest) {
-        let session = ensureSession()
-        let task: URLSessionDownloadTask
-        if let resume = try? Data(
-            contentsOf: resumeURL(job.key)),
-           !resume.isEmpty {
-            task = session.downloadTask(
-                withResumeData: resume)
-        } else {
-            task = session.downloadTask(with: request)
+    private func transferURL(_ job: Job) -> URL? {
+        guard let base = URL(string: job.meta.url)
+        else { return nil }
+        if job.meta.compressed,
+           !job.meta.compressedUnavailable {
+            return URL(string: base.absoluteString + ".gz")
         }
+        return base
+    }
+
+    private func startChunk(job: Job) {
+        guard !job.userPaused else { return }
+        let offset = partSize(job.key)
+        job.meta.receivedBytes = offset
+        if job.meta.totalBytes > 0,
+           offset >= job.meta.totalBytes {
+            assemble(job: job)
+            return
+        }
+        guard let url = transferURL(job) else {
+            finish(job.key, .failure(URLError(.badURL)))
+            return
+        }
+        var request = URLRequest(url: url)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        // Identity: the .gz sibling is already the
+        // compressed bytes; a Content-Encoding layer on
+        // top would break Range accounting again.
+        request.setValue("identity",
+                         forHTTPHeaderField: "Accept-Encoding")
+        let end = offset + Self.chunkBytes - 1
+        request.setValue("bytes=\(offset)-\(end)",
+                         forHTTPHeaderField: "Range")
+        let task = ensureSession()
+            .downloadTask(with: request)
         task.taskDescription = job.key
         lock.lock()
         job.task = task
+        job.chunkOffset = offset
         lock.unlock()
+        saveMeta(job.key, job.meta)
         task.resume()
     }
 
     /// Pause the (single, serial-import) active download.
-    /// Resume data persists, so continue works after the
-    /// app is killed too.
+    /// The part file is the resume state; nothing else
+    /// needs saving, so pause survives a kill.
     func pauseActive() {
         lock.lock()
         let active = jobs.values.first {
             $0.task?.state == .running
-        }
+        } ?? jobs.values.first
         lock.unlock()
-        guard let active, let task = active.task else {
-            return
-        }
+        guard let active else { return }
         active.userPaused = true
-        task.cancel(byProducingResumeData: { [weak self] data in
-            guard let self else { return }
-            if let data {
-                try? data.write(to: self.resumeURL(active.key),
-                                options: .atomic)
-            }
-            active.meta.paused = true
-            self.saveMeta(active.key, active.meta)
-        })
+        active.meta.paused = true
+        active.meta.receivedBytes = partSize(active.key)
+        saveMeta(active.key, active.meta)
+        active.task?.cancel()
     }
 
     func resumeActive() {
         lock.lock()
         let paused = jobs.values.first { $0.userPaused }
         lock.unlock()
-        guard let paused,
-              let url = URL(string: paused.meta.url)
-        else { return }
-        paused.userPaused = false
-        paused.meta.paused = false
-        saveMeta(paused.key, paused.meta)
-        var request = URLRequest(url: url)
-        request.cachePolicy = .reloadIgnoringLocalCacheData
-        startTask(job: paused, request: request)
+        if let paused {
+            paused.userPaused = false
+            paused.meta.paused = false
+            saveMeta(paused.key, paused.meta)
+            startChunk(job: paused)
+            return
+        }
+        // No in-memory job (app was killed while paused):
+        // rebuild from disk and continue the chain.
+        for meta in allMetas() where meta.paused {
+            let key = Self.key(
+                for: URL(string: meta.url)
+                    ?? URL(fileURLWithPath: "/"))
+            var resumed = meta
+            resumed.paused = false
+            saveMeta(key, resumed)
+            let job = Job(key: key, meta: resumed)
+            lock.lock()
+            jobs[key] = job
+            lock.unlock()
+            startChunk(job: job)
+            return
+        }
     }
 
     func hasCachedPayload(for url: URL) -> Bool {
@@ -247,30 +422,46 @@ final class DictionaryDownloader: NSObject,
 
     var isPaused: Bool {
         lock.lock()
-        defer { lock.unlock() }
-        return jobs.values.contains { $0.userPaused }
+        let inMemory = jobs.values.contains {
+            $0.userPaused
+        }
+        lock.unlock()
+        if inMemory { return true }
+        return allMetas().contains { $0.paused }
     }
 
-    /// Persisted unfinished download, for UI after relaunch
-    /// (paused or interrupted while the app was gone).
+    /// Persisted unfinished download, for UI after
+    /// relaunch. Received is the part file's real size,
+    /// so progress is truthful even if the last meta
+    /// write never happened.
     func pendingInfo() -> (received: Int64, total: Int64,
                            paused: Bool)? {
-        let files = (try? FileManager.default
-            .contentsOfDirectory(at: downloadsURL,
-                                 includingPropertiesForKeys: nil))
-            ?? []
-        for file in files where file.pathExtension == "json" {
-            let key = file.deletingPathExtension()
-                .lastPathComponent
-            if let meta = loadMeta(key) {
-                return (meta.receivedBytes,
-                        meta.expectedBytes, meta.paused)
-            }
+        for meta in allMetas() {
+            let key = Self.key(
+                for: URL(string: meta.url)
+                    ?? URL(fileURLWithPath: "/"))
+            let received = partSize(key)
+            let total = meta.totalBytes > 0
+                ? meta.totalBytes : meta.expectedBytes
+            return (received, total, meta.paused)
         }
         return nil
     }
 
     // MARK: - State files
+
+    private func allMetas() -> [JobMeta] {
+        let files = (try? FileManager.default
+            .contentsOfDirectory(at: downloadsURL,
+                                 includingPropertiesForKeys: nil))
+            ?? []
+        return files
+            .filter { $0.pathExtension == "json" }
+            .compactMap {
+                loadMeta($0.deletingPathExtension()
+                    .lastPathComponent)
+            }
+    }
 
     private func loadMeta(_ key: String) -> JobMeta? {
         guard let data = try? Data(contentsOf: metaURL(key))
@@ -289,8 +480,85 @@ final class DictionaryDownloader: NSObject,
 
     private func clearState(_ key: String) {
         try? FileManager.default.removeItem(at: metaURL(key))
+        try? FileManager.default.removeItem(at: partURL(key))
         try? FileManager.default.removeItem(
-            at: resumeURL(key))
+            at: legacyResumeURL(key))
+    }
+
+    private func reportProgress(_ job: Job) {
+        let received = partSize(job.key)
+        let total = job.meta.totalBytes > 0
+            ? job.meta.totalBytes : job.meta.expectedBytes
+        guard total > 0 else { return }
+        let fraction = min(
+            0.999, Double(received) / Double(total))
+        let handler = job.progress ?? onProgress
+        DispatchQueue.main.async {
+            handler?(fraction, received, total)
+        }
+    }
+
+    // MARK: - Assembly
+
+    /// All transfer bytes are in the part file: produce
+    /// the payload (gunzip when needed) and settle.
+    private func assemble(job: Job) {
+        let payload = payloadURL(job.key)
+        try? FileManager.default.removeItem(at: payload)
+        do {
+            if job.meta.compressed,
+               !job.meta.compressedUnavailable {
+                try GzipFile.decompress(
+                    from: partURL(job.key), to: payload)
+            } else {
+                try FileManager.default.moveItem(
+                    at: partURL(job.key), to: payload)
+            }
+        } catch {
+            // Corrupt transfer (bad gzip): drop the part
+            // file so the next attempt starts clean
+            // instead of resuming into the same failure.
+            clearState(job.key)
+            finish(job.key, .failure(error))
+            return
+        }
+        lock.lock()
+        let hasCompletion = job.completion != nil
+        lock.unlock()
+        if hasCompletion {
+            let target = FileManager.default
+                .temporaryDirectory
+                .appendingPathComponent(
+                    "dict-download-\(UUID().uuidString)")
+            do {
+                try FileManager.default.moveItem(
+                    at: payload, to: target)
+                clearState(job.key)
+                reportDone(job)
+                finish(job.key, .success(target))
+            } catch {
+                finish(job.key, .failure(error))
+            }
+        } else {
+            // Relaunched by the system: payload stays
+            // cached, Engine re-runs the pending import
+            // which consumes it via download() cache hit.
+            clearState(job.key)
+            lock.lock()
+            jobs[job.key] = nil
+            lock.unlock()
+            reportDone(job)
+            onOrphanedFinish?()
+        }
+    }
+
+    private func reportDone(_ job: Job) {
+        let total = job.meta.totalBytes > 0
+            ? job.meta.totalBytes : job.meta.expectedBytes
+        let handler = job.progress ?? onProgress
+        DispatchQueue.main.async {
+            handler?(1, total, total)
+        }
     }
 
     // MARK: - Delegate
@@ -308,20 +576,21 @@ final class DictionaryDownloader: NSObject,
         let job = jobs[key]
         lock.unlock()
         guard let job else { return }
-        let total = totalBytesExpectedToWrite > 0
-            ? totalBytesExpectedToWrite
-            : job.meta.expectedBytes
-        job.meta.receivedBytes = totalBytesWritten
-        guard total > 0, let progress = job.progress
-        else { return }
+        // Live progress = persisted part + in-flight
+        // chunk bytes. Meta is only rewritten at chunk
+        // boundaries; the part file is the truth.
+        let received = job.chunkOffset + totalBytesWritten
+        let total = job.meta.totalBytes > 0
+            ? job.meta.totalBytes : job.meta.expectedBytes
+        guard total > 0 else { return }
         let fraction = min(
-            1, Double(totalBytesWritten) / Double(total))
+            0.999, Double(received) / Double(total))
         let percent = Int(fraction * 100)
         guard percent != job.lastPercent else { return }
         job.lastPercent = percent
-        saveMeta(key, job.meta)
+        let handler = job.progress ?? onProgress
         DispatchQueue.main.async {
-            progress(fraction, totalBytesWritten, total)
+            handler?(fraction, received, total)
         }
     }
 
@@ -332,45 +601,145 @@ final class DictionaryDownloader: NSObject,
     ) {
         guard let key = downloadTask.taskDescription
         else { return }
-        try? FileManager.default.createDirectory(
-            at: downloadsURL, withIntermediateDirectories: true)
-        let payload = payloadURL(key)
-        try? FileManager.default.removeItem(at: payload)
+        lock.lock()
+        var job = jobs[key]
+        lock.unlock()
+        if job == nil {
+            // Task adopted implicitly (delegate fired
+            // before reattach rebuilt the job).
+            guard let meta = loadMeta(key) else { return }
+            let rebuilt = Job(key: key, meta: meta)
+            rebuilt.chunkOffset = partSize(key)
+            lock.lock()
+            jobs[key] = rebuilt
+            lock.unlock()
+            job = rebuilt
+        }
+        guard let job else { return }
+        let http = downloadTask.response
+            as? HTTPURLResponse
+        let status = http?.statusCode ?? 200
+        // No .gz sibling on the server: fall back to the
+        // raw URL (identity encoding, still chunked).
+        if status == 404, job.meta.compressed,
+           !job.meta.compressedUnavailable,
+           partSize(key) == 0 {
+            job.meta.compressedUnavailable = true
+            job.meta.totalBytes = 0
+            saveMeta(key, job.meta)
+            startChunk(job: job)
+            return
+        }
+        if status == 416 {
+            // Range past end: part already complete, or
+            // stale part from a different file version.
+            if job.meta.totalBytes > 0,
+               partSize(key) >= job.meta.totalBytes {
+                assemble(job: job)
+            } else {
+                try? FileManager.default.removeItem(
+                    at: partURL(key))
+                job.meta.totalBytes = 0
+                saveMeta(key, job.meta)
+                startChunk(job: job)
+            }
+            return
+        }
+        guard status == 200 || status == 206 else {
+            finish(key, .failure(URLError(
+                .badServerResponse)))
+            return
+        }
+        if let range = http?.value(
+            forHTTPHeaderField: "Content-Range"),
+           let total = Self.contentRangeTotal(range) {
+            job.meta.totalBytes = total
+        } else if status == 200,
+                  let length = http?.value(
+                      forHTTPHeaderField: "Content-Length"),
+                  let total = Int64(length) {
+            job.meta.totalBytes = total
+        }
+        // Part file must end exactly where this chunk
+        // began; anything else (part deleted/replaced
+        // mid-flight) would splice bytes at the wrong
+        // offset. Restart the chain clean instead.
+        if status == 206, partSize(key) != job.chunkOffset {
+            try? FileManager.default.removeItem(
+                at: partURL(key))
+            job.meta.totalBytes = 0
+            saveMeta(key, job.meta)
+            startChunk(job: job)
+            return
+        }
         do {
-            try FileManager.default.moveItem(at: location,
-                                             to: payload)
+            if status == 200, job.chunkOffset > 0 {
+                // Server ignored Range and sent the whole
+                // file: it replaces the part wholesale.
+                try? FileManager.default.removeItem(
+                    at: partURL(key))
+                try FileManager.default.moveItem(
+                    at: location, to: partURL(key))
+            } else {
+                try Self.appendFile(location,
+                                    to: partURL(key))
+            }
         } catch {
             finish(key, .failure(error))
             return
         }
+        job.meta.receivedBytes = partSize(key)
+        saveMeta(key, job.meta)
         lock.lock()
-        let job = jobs[key]
+        retryCounts[key] = 0
         lock.unlock()
-        if let job, job.completion != nil {
-            // Hand the payload over as a caller-owned temp
-            // file, same contract as before.
-            let target = FileManager.default
-                .temporaryDirectory
-                .appendingPathComponent(
-                    "dict-download-\(UUID().uuidString)")
-            do {
-                try FileManager.default.moveItem(
-                    at: payload, to: target)
-                clearState(key)
-                finish(key, .success(target))
-            } catch {
-                finish(key, .failure(error))
-            }
+        reportProgress(job)
+        if job.userPaused { return }
+        if job.meta.totalBytes > 0,
+           job.meta.receivedBytes >= job.meta.totalBytes {
+            assemble(job: job)
+        } else if status == 200 {
+            // Whole file in one response.
+            assemble(job: job)
         } else {
-            // Relaunched by the system: payload stays
-            // cached, Engine re-runs the pending import
-            // which consumes it via download() cache hit.
-            clearState(key)
-            lock.lock()
-            jobs[key] = nil
-            lock.unlock()
-            onOrphanedFinish?()
+            startChunk(job: job)
         }
+    }
+
+    /// "bytes 0-4194303/66393230" -> 66393230.
+    static func contentRangeTotal(
+        _ value: String
+    ) -> Int64? {
+        guard let slash = value.lastIndex(of: "/")
+        else { return nil }
+        let tail = value[value.index(after: slash)...]
+            .trimmingCharacters(in: .whitespaces)
+        return Int64(tail)
+    }
+
+    private static func appendFile(
+        _ source: URL, to destination: URL
+    ) throws {
+        if !FileManager.default.fileExists(
+            atPath: destination.path) {
+            try FileManager.default.moveItem(
+                at: source, to: destination)
+            return
+        }
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        let output = try FileHandle(
+            forWritingTo: destination)
+        defer { try? output.close() }
+        try output.seekToEnd()
+        while true {
+            let chunk = try autoreleasepool {
+                try input.read(upToCount: 262_144)
+            }
+            guard let chunk, !chunk.isEmpty else { break }
+            try output.write(contentsOf: chunk)
+        }
+        try output.synchronize()
     }
 
     func urlSession(
@@ -382,16 +751,10 @@ final class DictionaryDownloader: NSObject,
         lock.lock()
         let job = jobs[key]
         lock.unlock()
-        guard let job else { return }
-        if job.userPaused { return } // resume data saved
-        let nsError = error as NSError
-        if let resume = nsError.userInfo[
-            NSURLSessionDownloadTaskResumeData] as? Data {
-            try? resume.write(to: resumeURL(key),
-                              options: .atomic)
-        }
-        // Auto-retry transient network failures with
-        // backoff, continuing from resume data.
+        guard let job, !job.userPaused else { return }
+        // Chunk failed: completed chunks are safe in the
+        // part file, so retry is just the next chunk
+        // request from the same offset.
         lock.lock()
         let retries = (retryCounts[key] ?? 0) + 1
         retryCounts[key] = retries
@@ -400,19 +763,16 @@ final class DictionaryDownloader: NSObject,
             .timedOut, .cannotConnectToHost,
             .networkConnectionLost, .notConnectedToInternet,
             .cannotFindHost, .dnsLookupFailed,
+            .cancelled,
         ]
         if retries <= 5,
            let urlError = error as? URLError,
-           transient.contains(urlError.code),
-           let url = URL(string: job.meta.url) {
+           transient.contains(urlError.code) {
             let delay = min(60.0, pow(2.0, Double(retries)))
             DispatchQueue.global().asyncAfter(
                 deadline: .now() + delay) { [weak self] in
                 guard let self, !job.userPaused else { return }
-                var request = URLRequest(url: url)
-                request.cachePolicy =
-                    .reloadIgnoringLocalCacheData
-                self.startTask(job: job, request: request)
+                self.startChunk(job: job)
             }
             return
         }
@@ -435,6 +795,179 @@ final class DictionaryDownloader: NSObject,
         jobs[key] = nil
         retryCounts[key] = nil
         lock.unlock()
-        job?.completion?(result)
+        if let completion = job?.completion {
+            completion(result)
+        } else if case .failure = result {
+            // Orphan chain failed for good: clear meta so
+            // UI does not show a zombie progress forever.
+            // Part file stays for a future manual retry.
+            if let job {
+                var meta = job.meta
+                meta.paused = true
+                meta.receivedBytes = partSize(key)
+                saveMeta(key, meta)
+            }
+        }
+    }
+}
+
+/// Streaming gzip decompression with bounded memory:
+/// parse the gzip header, raw-inflate the body through
+/// the Compression framework in 256KB slices, verify
+/// the ISIZE trailer. The 66MB pack expands to 150MB;
+/// neither side is ever held whole in memory (the
+/// whole-buffer autoreleasepool lesson applies here
+/// too: per-slice pools).
+enum GzipFile {
+    static func decompress(from source: URL,
+                           to destination: URL) throws {
+        let input = try FileHandle(forReadingFrom: source)
+        defer { try? input.close() }
+        let header = try input.read(upToCount: 65_536)
+            ?? Data()
+        let bodyOffset = try gzipHeaderLength(header)
+        // Trailer: CRC32 + ISIZE, last 8 bytes.
+        let fileSize = try input.seekToEnd()
+        guard fileSize > UInt64(bodyOffset + 8) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        try input.seek(toOffset: fileSize - 8)
+        let trailer = try input.read(upToCount: 8) ?? Data()
+        guard trailer.count == 8 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        // ISIZE (decompressed size mod 2^32) is trailer
+        // bytes 4-7; CRC32 in 0-3 is not re-verified --
+        // the caller sha256-checks the whole payload.
+        let expectedSize = trailer.withUnsafeBytes {
+            UInt32($0[4]) | UInt32($0[5]) << 8
+                | UInt32($0[6]) << 16
+                | UInt32($0[7]) << 24
+        }
+        try input.seek(toOffset: UInt64(bodyOffset))
+        FileManager.default.createFile(
+            atPath: destination.path, contents: nil)
+        let output = try FileHandle(
+            forWritingTo: destination)
+        defer { try? output.close() }
+
+        var stream = compression_stream(
+            dst_ptr: UnsafeMutablePointer<UInt8>(
+                bitPattern: 1)!,
+            dst_size: 0,
+            src_ptr: UnsafePointer<UInt8>(bitPattern: 1)!,
+            src_size: 0, state: nil)
+        guard compression_stream_init(
+            &stream, COMPRESSION_STREAM_DECODE,
+            COMPRESSION_ZLIB) == COMPRESSION_STATUS_OK
+        else { throw CocoaError(.fileReadCorruptFile) }
+        defer { compression_stream_destroy(&stream) }
+
+        let bodyBytes = fileSize - 8 - UInt64(bodyOffset)
+        var consumed: UInt64 = 0
+        var produced: UInt64 = 0
+        var outBuffer = [UInt8](
+            repeating: 0, count: 262_144)
+        var status = COMPRESSION_STATUS_OK
+        while status == COMPRESSION_STATUS_OK {
+            let want = min(
+                UInt64(262_144), bodyBytes - consumed)
+            let chunk: Data? = want > 0
+                ? try autoreleasepool {
+                    try input.read(upToCount: Int(want))
+                }
+                : nil
+            guard let chunk, !chunk.isEmpty else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            consumed += UInt64(chunk.count)
+            let isFinal = consumed >= bodyBytes
+            let flags = isFinal
+                ? Int32(COMPRESSION_STREAM_FINALIZE.rawValue)
+                : 0
+            var chunkBytes = [UInt8](chunk)
+            // Feed this slice, draining output until the
+            // decoder has consumed it all (dst may fill
+            // several times per input slice; src_ptr /
+            // src_size are advanced by the framework and
+            // must not be reset mid-slice).
+            try chunkBytes.withUnsafeMutableBufferPointer {
+                src in
+                stream.src_ptr = UnsafePointer(src.baseAddress!)
+                stream.src_size = src.count
+                while stream.src_size > 0
+                    || status == COMPRESSION_STATUS_OK
+                        && isFinal {
+                    status = outBuffer
+                        .withUnsafeMutableBufferPointer { dst in
+                            stream.dst_ptr = dst.baseAddress!
+                            stream.dst_size = dst.count
+                            return compression_stream_process(
+                                &stream, flags)
+                        }
+                    let written = outBuffer.count
+                        - stream.dst_size
+                    if written > 0 {
+                        try output.write(contentsOf: Data(
+                            outBuffer.prefix(written)))
+                        produced += UInt64(written)
+                    }
+                    if status != COMPRESSION_STATUS_OK {
+                        break
+                    }
+                    if !isFinal, stream.src_size == 0,
+                       stream.dst_size > 0 {
+                        break
+                    }
+                }
+            }
+            if isFinal { break }
+        }
+        guard status == COMPRESSION_STATUS_END,
+              produced % 4_294_967_296
+                  == UInt64(expectedSize)
+        else { throw CocoaError(.fileReadCorruptFile) }
+        try output.synchronize()
+    }
+
+    /// Length of the gzip header (RFC 1952): 10 fixed
+    /// bytes plus optional extra field / filename /
+    /// comment / header CRC per the FLG byte.
+    static func gzipHeaderLength(
+        _ data: Data
+    ) throws -> Int {
+        guard data.count >= 18,
+              data[0] == 0x1f, data[1] == 0x8b,
+              data[2] == 8
+        else { throw CocoaError(.fileReadCorruptFile) }
+        let flags = data[3]
+        var offset = 10
+        if flags & 0x04 != 0 {  // FEXTRA
+            guard data.count >= offset + 2 else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let xlen = Int(data[offset])
+                | Int(data[offset + 1]) << 8
+            offset += 2 + xlen
+        }
+        if flags & 0x08 != 0 {  // FNAME
+            while offset < data.count, data[offset] != 0 {
+                offset += 1
+            }
+            offset += 1
+        }
+        if flags & 0x10 != 0 {  // FCOMMENT
+            while offset < data.count, data[offset] != 0 {
+                offset += 1
+            }
+            offset += 1
+        }
+        if flags & 0x02 != 0 {  // FHCRC
+            offset += 2
+        }
+        guard offset < data.count else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return offset
     }
 }

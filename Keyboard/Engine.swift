@@ -1415,18 +1415,32 @@ final class Engine {
         DictionaryDownloader.shared.pendingInfo()
     }
 
+    /// UI observer for download progress, including
+    /// chains this process did not start (reattached
+    /// after a kill). Main queue.
+    var dictionaryProgressHandler: DictionaryProgress? {
+        didSet {
+            DictionaryDownloader.shared.onProgress =
+                dictionaryProgressHandler
+        }
+    }
+
     /// App launch / background-session wake: reattach to
-    /// system-kept download tasks, and if a payload
-    /// finished while the app was gone, re-run the
-    /// persisted pending import (it consumes the cached
-    /// payload, verifies sha, imports atomically).
+    /// system-kept chunk tasks, restart chains that died
+    /// with the app, then re-run the persisted pending
+    /// import -- whether its payload already finished
+    /// (cache hit) or is still downloading (download()
+    /// dedupes onto the reattached chain). The user
+    /// never has to tap 更新词库 again after a kill.
     func resumeBackgroundDownloads() {
         DictionaryDownloader.shared.onOrphanedFinish =
             { [weak self] in
                 self?.resumePendingImport()
             }
-        DictionaryDownloader.shared.reattach()
-        resumePendingImport()
+        DictionaryDownloader.shared.reattach {
+            [weak self] in
+            self?.resumePendingImport()
+        }
     }
 
     private var pendingImportURL: URL {
@@ -1442,9 +1456,25 @@ final class Engine {
                 CloudDictionary.self, from: data),
               let url = URL(string: dictionary.url),
               DictionaryDownloader.shared
-                .hasCachedPayload(for: url)
+                  .hasCachedPayload(for: url)
+                  || DictionaryDownloader.shared
+                      .pendingInfo() != nil
         else { return }
-        importDictionary(dictionary) { _ in }
+        // A user-paused download stays paused: the chain
+        // is not running and import would restart it
+        // against the user's explicit pause. The UI
+        // restores the paused progress and its 继续 button
+        // drives resumeDictionaryDownload, after which
+        // the orphan finish re-runs this import.
+        if DictionaryDownloader.shared.isPaused,
+           !DictionaryDownloader.shared
+               .hasCachedPayload(for: url) {
+            return
+        }
+        importDictionary(
+            dictionary,
+            progress: dictionaryProgressHandler
+        ) { _ in }
     }
 
     func fetchCatalog(completion: @escaping (Result<[CloudDictionary], Error>) -> Void) {

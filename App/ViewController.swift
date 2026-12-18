@@ -793,7 +793,51 @@ private struct HomeView: View {
             Settings.refresh()
             inputMode = Settings.inputMode
             cloudCandidates = Settings.cloudCandidates
+            restoreDictionaryDownloadState()
         }
+    }
+
+    /// After a kill/relaunch the download chain resumes
+    /// on its own (Engine.resumeBackgroundDownloads);
+    /// the page must show that instead of a blank state
+    /// that looks like the progress was lost. Progress
+    /// comes from the persisted part file, live updates
+    /// from the downloader observer.
+    private func restoreDictionaryDownloadState() {
+        Engine.shared.dictionaryProgressHandler = {
+            fraction, received, total in
+            dictionaryBusy = true
+            dictionaryProgress = fraction
+            dictionaryProgressText = String(
+                format: "%.0f%% · %.1f/%.1f MB",
+                fraction * 100,
+                Double(received) / 1_048_576,
+                Double(total) / 1_048_576)
+            dictionaryPaused =
+                Engine.shared.dictionaryDownloadPaused
+            if fraction >= 1 {
+                dictionaryMessage = "下载完成，正在导入…"
+            }
+        }
+        guard !dictionaryBusy,
+              let info = Engine.shared
+                  .pendingDownloadInfo()
+        else { return }
+        dictionaryBusy = true
+        dictionaryPaused = info.paused
+        let fraction = info.total > 0
+            ? min(0.999,
+                  Double(info.received) / Double(info.total))
+            : 0
+        dictionaryProgress = fraction
+        dictionaryProgressText = String(
+            format: "%.0f%% · %.1f/%.1f MB",
+            fraction * 100,
+            Double(info.received) / 1_048_576,
+            Double(info.total) / 1_048_576)
+        dictionaryMessage = info.paused
+            ? "下载已暂停，进度已保存"
+            : "正在后台下载，退出 App 也会继续"
     }
 
     /// 本地大模型：大模型设置里的入口——

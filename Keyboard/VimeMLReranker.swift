@@ -147,6 +147,7 @@ final class VimeMLReranker {
                 self.cachedPrefill = nil
                 self.aneLoadFailedUntil = .distantPast
                 self.tokenizer = nil
+                self.cachedContextTokens = nil
                 self.loadedVersion = nil
                 // A fresh install deserves a fresh try even
                 // if the old model was in failure backoff.
@@ -334,6 +335,13 @@ final class VimeMLReranker {
     /// every rerank. Cleared on model version change.
     private var aneLoadFailedUntil = Date.distantPast
     private var tokenizer: VimeMLTokenizer?
+    /// Last context encoding, queue only. While composing
+    /// one buffer the committed context is identical
+    /// across reranks; re-encoding it (and, below, the
+    /// full context+candidate joint for all 16 rows) was
+    /// repeated Viterbi work on every keystroke.
+    private var cachedContextTokens:
+        (context: String, tokens: [Int])?
     private var loading = false
     /// Pending-prewarm generation, guarded by
     /// stateLock (bumped from the main thread on
@@ -428,6 +436,16 @@ final class VimeMLReranker {
                     candidates: request.candidates)
                 metaText = self.lastScoreMeta
             }
+            // Land first, bookkeep after: footprint
+            // accounting, arena relief and the alloc
+            // stamp used to run on this queue BEFORE the
+            // completion was dispatched, adding their
+            // whole cost to the visible landing latency
+            // of every rerank. None of it feeds the
+            // reorder.
+            DispatchQueue.main.async {
+                request.completion(scores, metaText)
+            }
             PerfLog.recordRerankFootprint(
                 beforeMB: footprintBefore,
                 counted: PerfLog.rerankTotal
@@ -442,9 +460,6 @@ final class VimeMLReranker {
             // stamp any allocated step to rerank.
             ArenaRelief.boundaryIfFragmented()
             PerfLog.recordAllocStep("rerank")
-            DispatchQueue.main.async {
-                request.completion(scores, metaText)
-            }
             if let next = self.scoreGate.finish() {
                 self.enqueueScore(next)
             }
@@ -490,6 +505,7 @@ final class VimeMLReranker {
             self?.aneTierSmall = nil
             self?.cachedPrefill = nil
             self?.tokenizer = nil
+            self?.cachedContextTokens = nil
             self?.publishDebugState()
             ArenaRelief.boundary()
         }
@@ -606,13 +622,67 @@ final class VimeMLReranker {
         // Joint encoding, as the official scorer: encode
         // context+candidate, take the token prefix common to all
         // candidates as shared, score only the suffix tokens.
+        //
+        // Tail-window fast path: the old code ran 17 full
+        // Viterbi encodes (context + 16 joints) over up to
+        // 64 context chars on every rerank. Context encoding
+        // is cached across reranks (unchanged while composing),
+        // and each joint is encoded over only the last
+        // 24 context chars + candidate. That is exact when
+        // the tail encodes standalone to the same tokens it
+        // has inside the full context -- checked at runtime
+        // per rerank, full joint encode as fallback -- and
+        // any boundary merge lives inside the window (24
+        // chars is far beyond the longest vocab piece).
+        // The shared prefix is capped to the last 32 tokens
+        // below anyway, so nothing before the window can
+        // reach the model.
         let tokT0 = CFAbsoluteTimeGetCurrent()
-        let contextTokens = tokenizer.encode(context)
+        let contextTokens: [Int]
+        if let hit = cachedContextTokens,
+           hit.context == context {
+            contextTokens = hit.tokens
+        } else {
+            contextTokens = tokenizer.encode(context)
+            cachedContextTokens = (context, contextTokens)
+        }
         metaCtxTok = contextTokens.count
+        let tail = String(context.suffix(24))
+        let tailTokens = tail.count < context.count
+            ? tokenizer.encode(tail) : contextTokens
+        let tailExact = tailTokens.count
+            <= contextTokens.count
+            && Array(contextTokens.suffix(tailTokens.count))
+                == tailTokens
+        let tailBase = contextTokens.count - tailTokens.count
         var suffixes: [[Int32]] = []
         var sharedCount = Int.max
         for candidate in candidates {
-            let joint = tokenizer.encode(context + candidate)
+            let joint: [Int]
+            let jointBase: Int
+            if tailExact {
+                joint = tokenizer.encode(tail + candidate)
+                jointBase = tailBase
+                // Candidate merged entirely into the tail:
+                // nothing to score (same rule as full path).
+                guard joint.count > tailTokens.count else {
+                    suffixes.append([])
+                    continue
+                }
+                var common = 0
+                while common < min(joint.count,
+                                   tailTokens.count),
+                      joint[common] == tailTokens[common] {
+                    common += 1
+                }
+                sharedCount = min(sharedCount,
+                                  jointBase + common)
+                suffixes.append(
+                    (Array(contextTokens.prefix(jointBase))
+                        + joint).map(Int32.init))
+                continue
+            }
+            joint = tokenizer.encode(context + candidate)
             // The candidate must add at least one token; if the
             // joint encoding merges it entirely into the context
             // tail there is nothing to score.
@@ -1217,6 +1287,7 @@ final class VimeMLReranker {
                 PerfLog.recordRerankError(error)
                 aneMode = false
                 tokenizer = nil
+                cachedContextTokens = nil
                 // fall through to legacy
             }
         }
@@ -1236,6 +1307,7 @@ final class VimeMLReranker {
             aneTierSmall = nil
             cachedPrefill = nil
             tokenizer = nil
+            cachedContextTokens = nil
             loadFailedUntil = Date().addingTimeInterval(300)
             publishDebugState()
             setState(.failed(String(describing: error)))
