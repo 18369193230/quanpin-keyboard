@@ -142,6 +142,48 @@
         ]
       ],
       "note": "2026-12-17: da zi engine order 打字/大字 ahead of 沓子 (3903); device model rerank flipped 沓子 to head with no context -- engine-order guard, fixture must carry the 沓子 row. Offline fixture ranks 0/1/2"
+    },
+    {
+      "code": "ueuidu",
+      "expectTop": "摄氏度",
+      "expectInTop": [
+        [
+          "℃",
+          5
+        ]
+      ],
+      "note": "2026-12-18 symbol pack: she shi du offers ℃ behind the word"
+    },
+    {
+      "code": "pyfhmi",
+      "expectTop": "平方米",
+      "expectInTop": [
+        [
+          "㎡",
+          5
+        ]
+      ],
+      "note": "2026-12-18 symbol pack: ping fang mi offers ㎡"
+    },
+    {
+      "code": "dayudgyu",
+      "expectInTop": [
+        [
+          "≥",
+          5
+        ]
+      ],
+      "note": "2026-12-18 symbol pack: da yu deng yu offers ≥"
+    },
+    {
+      "code": "jmtb",
+      "expectInTop": [
+        [
+          "→",
+          12
+        ]
+      ],
+      "note": "2026-12-18 symbol pack: jian tou offers arrows, → in head"
     }
   ],
   "quanpin": [
@@ -174,6 +216,58 @@
         ]
       ],
       "note": "quanpin twin of gbxsblbhzi; offline fixture rank 24"
+    },
+    {
+      "buffer": "sheshidu",
+      "expectTop": "摄氏度",
+      "expectInTop": [
+        [
+          "℃",
+          5
+        ]
+      ],
+      "note": "quanpin twin of ueuidu symbol case"
+    },
+    {
+      "buffer": "pingfangmi",
+      "expectTop": "平方米",
+      "expectInTop": [
+        [
+          "㎡",
+          5
+        ]
+      ],
+      "note": "quanpin twin of pyfhmi symbol case"
+    },
+    {
+      "buffer": "dayudengyu",
+      "expectInTop": [
+        [
+          "≥",
+          5
+        ]
+      ],
+      "note": "quanpin twin of dayudgyu symbol case"
+    },
+    {
+      "buffer": "chenghao",
+      "expectInTop": [
+        [
+          "×",
+          6
+        ]
+      ],
+      "note": "2026-12-18 symbol pack: cheng hao offers ×"
+    },
+    {
+      "buffer": "jiantou",
+      "expectInTop": [
+        [
+          "→",
+          12
+        ]
+      ],
+      "note": "quanpin twin of jmtb symbol case"
     }
   ],
   "english": [

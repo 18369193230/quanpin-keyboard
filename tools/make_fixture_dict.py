@@ -54,6 +54,24 @@ keep=[r for v in byp.values() for r in sorted(v,key=lambda x:-x[2])[:40]]
 chars=set("".join(r[1] for r in keep))
 keep+=[r for r in rows if r[1] in ('这是啥',) and r not in keep]
 keep+=[r for r in rows if not r[3] and all(c in chars for c in r[1])]
+# Symbol-pack replay rows (2026-12-18): name words plus the
+# generated symbol rows for the sample pinyins, from
+# tools/build_symbol_addon.py output in dict-src/ (skipped
+# when the pack has not been built locally).
+import glob, json
+sample_pinyin={'she shi du','hua shi du','ping fang mi',
+ 'da yu deng yu','cheng hao','jian tou','xing hao'}
+keep+=[r for r in rows if r[3] in sample_pinyin
+       and r[1] in ('华氏度','平方米','大于等于','乘号')
+       and r not in keep]
+packs=sorted(glob.glob(os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    'dict-src','natural-symbols-addon-*.json')))
+if packs:
+    pack=json.load(open(packs[-1]))
+    scores={(r[0],r[1]):int(r[2]) for r in pack['upserts']}
+    keep+=[(d[0],d[1],scores[(d[0],d[1])],d[2],d[3])
+           for d in pack['dual'] if d[2] in sample_pinyin]
 out=sys.argv[2]
 if os.path.exists(out): os.remove(out)
 db=sqlite3.connect(out)

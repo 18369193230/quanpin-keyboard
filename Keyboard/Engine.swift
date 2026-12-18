@@ -1243,6 +1243,28 @@ final class Engine {
         return true
     }
 
+    /// Symbol-pack rows （摄氏度 -> ℃, tools/
+    /// build_symbol_addon.py): the word carries no Han
+    /// and its stored score is source priority within
+    /// the symbol set. Flattening every symbol to the
+    /// neutral floor ties them all and text sort decides
+    /// （箭头 would head with whatever scalar sorts
+    /// first); keep a small priority offset over the
+    /// floor instead, capped so a symbol still sits
+    /// behind the name word itself, never over daily
+    /// words. Han addon words are untouched.
+    private static func symbolFrequency(
+        _ word: String, _ stored: Int
+    ) -> Int? {
+        guard stored > EngineConstants.dailyScoreCeiling,
+              !word.unicodeScalars.contains(where: {
+                  (0x3400...0x9FFF).contains($0.value)
+              })
+        else { return nil }
+        return neutralFrequency
+            + min(120, max(0, (stored - 8500) / 2))
+    }
+
     func frequencyScore(_ code: String, _ word: String, _ stored: Int) -> Int {
         let hash = rowHash(code, word)
         let overlay = currentOverlay()
@@ -1258,7 +1280,8 @@ final class Engine {
             // 5-syllable proper names, and single characters
             // (code.count == 2, 的 7886) are exempt.
             if code.count > 2, stored > EngineConstants.dailyScoreCeiling {
-                return Self.neutralFrequency
+                return Self.symbolFrequency(word, stored)
+                    ?? Self.neutralFrequency
             }
             return stored
         }
@@ -1274,7 +1297,8 @@ final class Engine {
            code.count <= 2 || shadow <= EngineConstants.dailyScoreCeiling {
             return shadow
         }
-        return Self.neutralFrequency
+        return Self.symbolFrequency(word, stored)
+            ?? Self.neutralFrequency
     }
 
     /// Associations and sentence learning look entries up by word, but

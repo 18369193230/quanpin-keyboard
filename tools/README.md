@@ -96,6 +96,32 @@
 4. 最后上传 manifest。用户在 App 点「更新词库」即下载，
    下次打开键盘生效。
 
+## 发新版符号包（natural-symbols）
+
+打符号的中文名出符号候选（摄氏度→℃、平方米→㎡、
+大于等于→≥、箭头→→），走现有增量包通道
+（`kind=addon`，双键行），不内置、不新开 kind。
+数据源全部下载现成开源表，禁止自拟：雾凇拼音
+opencc/others.txt（数学/单位/笔画标点/音乐/键盘符号
+段）+ Unicode CLDR 中文注释（箭头/货币等）+ 雾凇
+symbols_v.yaml 类别表（星号→★ 等，及 °C→℃ 这类
+NFKC 等价合字）；拼音取统一词库读音。构建：
+
+```sh
+python3 tools/build_symbol_addon.py --version 新版本
+# -> dict-src/natural-symbols-addon-新版本.json
+```
+
+上传带版本号的 JSON，manifest 里先要有
+`{"id":"natural-symbols","kind":"addon",...}` 条目
+（首次手动加，字段同其他条目），再用
+`update_manifest.py manifest.json natural-symbols
+--version 新版本 --file ... --url ...` 更新，最后
+上传 manifest。用户点「更新词库」即下载合并，
+双拼/全拼/简拼同一包。符号行 stored score 是
+源内优先级，引擎 `frequencyScore` 对无汉字行给
+中性地板+小偏移，符号排在名称词本身之后。
+
 ## 铁律
 
 - **旧补丁条目和旧补丁文件不要删。** 还停在旧版本的用户靠

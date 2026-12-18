@@ -4951,7 +4951,12 @@ final class QuanpinEngine {
                 ?? segmentations(buf).first?.count
                 ?? 1
             for (word, count) in learned
-            where word.count >= syllableCount
+            where (word.count >= syllableCount
+                // Symbol picks （摄氏度 -> ℃) are one
+                // glyph under a multi-syllable name:
+                // full-coverage by construction, not a
+                // partial-coverage single char.
+                || Self.isSymbolText(word))
                 && best[BestKey(text: word, consumed: n)]
                     == nil {
                 offer(word, 3000 + min(900, count * 300), n)
@@ -5306,6 +5311,15 @@ final class QuanpinEngine {
     /// and full pinyin teach each other. The boost cap in
     /// candidatesLocked keeps this from polluting exact
     /// readings (nabian stays 那边）.
+    /// A symbol-pack candidate: no Han glyphs, so its
+    /// dictionary row's pinyin is the symbol's NAME
+    /// （摄氏度 for ℃), longer than the glyph count.
+    static func isSymbolText(_ word: String) -> Bool {
+        !word.isEmpty && !word.unicodeScalars.contains {
+            (0x3400...0x9FFF).contains($0.value)
+        }
+    }
+
     func learn(code: String, word: String) {
         guard !code.isEmpty, !word.isEmpty else { return }
         lock.lock()
@@ -5313,7 +5327,8 @@ final class QuanpinEngine {
         var keys: Set<String> = [code]
         for row in byWord(word) {
             let syllables = row.pinyin.split(separator: " ")
-            if syllables.count == word.count {
+            if syllables.count == word.count
+                || Self.isSymbolText(word) {
                 keys.insert(syllables.joined())
                 keys.insert(String(syllables.map { $0.first! }))
             }
