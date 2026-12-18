@@ -142,7 +142,12 @@ final class ShuangpinTests: XCTestCase {
             // cloud-dict words holding their merge
             // slot (2026-12-18 yellow visibility).
             func headTier(_ c: Candidate) -> Bool {
-                c.consumed == n || c.source == .cloudDict
+                c.consumed == n
+                    || (c.source == .cloudDict
+                        && CandidatePipeline
+                            .cloudHoldsHeadSlot(
+                                consumed: c.consumed,
+                                bufferCount: n))
             }
             let firstPartial = out.firstIndex {
                 !headTier($0)

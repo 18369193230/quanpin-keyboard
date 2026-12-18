@@ -177,21 +177,33 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(idx, [0])
     }
 
-    func testCloudWord_expiryPastTwoSyllables() {
-        // Segment word c4: relevant through buffer 8,
-        // expired at buffer 9+ (stale head squatting).
+    func testCloudWord_headSlotByCoverage() {
+        // Segment word c4 holds head through buffer 8
+        // (half coverage), returns to partial tier
+        // beyond it -- reachable, not deleted.
         XCTAssertTrue(CandidatePipeline
-            .cloudWordStillRelevant(
-                consumed: 4, bufferCount: 4))
+            .cloudHoldsHeadSlot(
+                consumed: 4, bufferCount: 6))
         XCTAssertTrue(CandidatePipeline
-            .cloudWordStillRelevant(
+            .cloudHoldsHeadSlot(
                 consumed: 4, bufferCount: 8))
         XCTAssertFalse(CandidatePipeline
-            .cloudWordStillRelevant(
-                consumed: 4, bufferCount: 9))
+            .cloudHoldsHeadSlot(
+                consumed: 4, bufferCount: 10))
         XCTAssertTrue(CandidatePipeline
-            .cloudWordStillRelevant(
+            .cloudHoldsHeadSlot(
                 consumed: 10, bufferCount: 10))
+        // Finalize sinks the typed-past segment word
+        // below full-coverage rows, keeps it in list.
+        var cloud = cand("式神", 4)
+        cloud.source = .cloudDict
+        let out = CandidatePipeline.finalize(
+            [cand("是什么样子", 10), cloud,
+             cand("是什么养子", 10)],
+            bufferCount: 10)
+        XCTAssertEqual(out.map(\.text),
+                       ["是什么样子", "是什么养子",
+                        "式神"])
     }
 
     func testPipeline_alreadyOrdered_unchanged() {

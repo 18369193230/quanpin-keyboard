@@ -617,6 +617,7 @@ final class VimeMLReranker {
         // below; ensureANETier is called there.
         let perfT0 = CFAbsoluteTimeGetCurrent()
         PerfLog.rerankTotal += 1
+        PerfLog.recordRerankTime()
         defer { PerfLog.record(&PerfLog.rerank, perfT0) }
 
         // Joint encoding, as the official scorer: encode

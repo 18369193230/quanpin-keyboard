@@ -44,7 +44,10 @@ enum CandidatePipeline {
         var seenPartial = false
         for c in list {
             if c.consumed == bufferCount
-                || c.source == .cloudDict {
+                || (c.source == .cloudDict
+                    && cloudHoldsHeadSlot(
+                        consumed: c.consumed,
+                        bufferCount: bufferCount)) {
                 assert(!seenPartial,
                        "full \(c.text) behind partial")
             } else {
@@ -196,19 +199,21 @@ enum CandidatePipeline {
         return out
     }
 
-    /// A stored cloud word expires once the buffer
-    /// has grown more than two syllables (4 letters)
-    /// past what it consumes: extension tolerance
-    /// keeps the lookup alive, but its segment words
-    /// otherwise squat in the head slots while the
-    /// user types a longer phrase (2026-12-19 log:
-    /// 式神/十神 c4 still ranks 2-3 at buffer 10
-    /// while typing 是什么样子）. Full-coverage and
-    /// near-segment words are unaffected.
-    static func cloudWordStillRelevant(
+    /// Whether a gated cloud word holds a head-tier
+    /// slot at this buffer length. Coverage decides,
+    /// not age: a cloud word covering at least half
+    /// the buffer is a live segment candidate and
+    /// keeps the merge position; one covering less
+    /// than half has been typed past and returns to
+    /// the partial tier with every other partial
+    /// candidate (still reachable, never deleted).
+    /// 2026-12-19 log: 式神/十神 c4 held ranks 2-3
+    /// at buffer 10 while typing 是什么样子， because
+    /// the head-tier exemption ignored coverage.
+    static func cloudHoldsHeadSlot(
         consumed: Int, bufferCount: Int
     ) -> Bool {
-        bufferCount - consumed <= 4
+        consumed * 2 >= bufferCount
     }
 
     /// Pure predicate form for tests.
@@ -221,7 +226,10 @@ enum CandidatePipeline {
             // gate decision, partial or not (see
             // CoverageDiscipline).
             if c.consumed == bufferCount
-                || c.source == .cloudDict {
+                || (c.source == .cloudDict
+                    && cloudHoldsHeadSlot(
+                        consumed: c.consumed,
+                        bufferCount: bufferCount)) {
                 if seenPartial { return false }
             } else {
                 seenPartial = true

@@ -501,7 +501,25 @@ enum PerfLog {
             mallocMB, cgMB, surfaceMB, caMB, otherMB,
             totalMB, top)
     }
-    static let processStart = Date()
+    // Rerank timestamps for the trailing-60s rate.
+    // The old processStart was a lazy static let:
+    // first read at first log copy, so elapsed was
+    // always ~0 and rerankPerMin printed total*60
+    // (19 -> 1140.0 in the 2026-12-19 log).
+    private static var rerankTimes: [Date] = []
+    static func recordRerankTime(now: Date = Date()) {
+        lock.lock(); defer { lock.unlock() }
+        rerankTimes.append(now)
+        let cutoff = now.addingTimeInterval(-60)
+        rerankTimes.removeAll { $0 < cutoff }
+    }
+    static func reranksLastMinute(
+        now: Date = Date()
+    ) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        let cutoff = now.addingTimeInterval(-60)
+        return rerankTimes.filter { $0 >= cutoff }.count
+    }
     static func recordRerankError(_ error: Error) {
         lock.lock(); defer { lock.unlock() }
         rerankErrorCount += 1
@@ -755,9 +773,7 @@ enum PerfLog {
                            + "availMemBeforeLoad=%.1fMB",
                        String(describing:
                            ProcessInfo.processInfo.thermalState),
-                       Double(rerankTotal) / max(1.0 / 60.0,
-                           Date().timeIntervalSince(processStart)
-                               / 60.0),
+                       Double(reranksLastMinute()),
                        availMemBeforeLoadMB),
                 line("key", key), line("strip", strip),
                 line("flush", flush), line("rerank", rerank),

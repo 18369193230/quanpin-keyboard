@@ -4515,12 +4515,36 @@ final class QuanpinEngine {
                     || (!segs.isEmpty && !fullExactCoverage
                         && (knownSeg.map { $0.count <= 6 }
                             ?? (n <= Self.typoSegMaxLetters))))
-                let (full, prefix, corr,
-                     coherentNorm) = beam(
+                // Evidence-triggered correction: the
+                // corrected lane is ~70% of beam tail
+                // time and ran on every composition key
+                // (no exact whole word is the normal
+                // composing state, not typo evidence).
+                // Run clean first; corrected edges can
+                // only reach the head when the clean top
+                // is weak (beamTopNorm <= corrSegCleanMax
+                // is the boost admission condition), so
+                // a strong clean composition skips the
+                // corrected DP entirely -- its base-
+                // intercept extras were tail-only. Weak
+                // clean (real typo shape) reruns with
+                // correction, same DP, same admission.
+                var beamResult = beam(
                     buf, previous: previousWord,
                     allowInitials: segs.isEmpty,
-                    corrected: corrIntent,
+                    corrected: false,
                     boundaries: boundaries)
+                if corrIntent,
+                   (beamResult.0.map(\.1).max() ?? Int.min)
+                       <= Self.corrSegCleanMax {
+                    beamResult = beam(
+                        buf, previous: previousWord,
+                        allowInitials: segs.isEmpty,
+                        corrected: true,
+                        boundaries: boundaries)
+                }
+                let (full, prefix, corr,
+                     coherentNorm) = beamResult
                 corrRows = corr
                 beamTopNorm = full.map(\.1).max()
                 beamCoherentNorm = coherentNorm

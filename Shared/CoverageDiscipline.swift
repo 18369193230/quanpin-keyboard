@@ -55,7 +55,11 @@ enum CoverageDiscipline {
             // for every other lane is unchanged.
             if let cand = candidate(item),
                cand.consumed == bufferCount
-                   || cand.source == .cloudDict {
+                   || (cand.source == .cloudDict
+                       && CandidatePipeline
+                           .cloudHoldsHeadSlot(
+                               consumed: cand.consumed,
+                               bufferCount: bufferCount)) {
                 full.append(item)
             } else {
                 partial.append(item)

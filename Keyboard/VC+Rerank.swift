@@ -225,20 +225,6 @@ extension KeyboardViewController {
                 // weights are 200 today, so this split is
                 // behaviour-neutral until fitted on a replay
                 // set.
-                // Model override for beam sentences: past a
-                // 2-nat deficit to the best beam sentence of the
-                // group, each further nat costs another beam
-                // weight, so a clear model verdict outweighs a
-                // context-free learned codeBoost (uejiyivs:
-                // 涉及一种 boost 2400 vs 设计一种 1600 won by 83
-                // while the model preferred 设计一种 by 3.6
-                // nats). Key-based, so the sort order stays a
-                // strict weak ordering. Exact words, learned
-                // phrases and correction lanes are not
-                // touched; pins below still apply.
-                let beamBest = slots.filter {
-                    head[$0].source == .beamClean
-                }.compactMap { effectiveScores[$0] }.max()
                 // Exact-lane model evidence at the derived
                 // log-prior slope, centred on the group's
                 // exact mean so lane-vs-lane level is
@@ -329,12 +315,22 @@ extension KeyboardViewController {
                     if slot < gram.count {
                         key += Self.rerankGramWeight * gram[slot]
                     }
-                    if head[slot].source == .beamClean,
-                       let beamBest {
-                        key -= Self.rerankBeamWeight
-                            * max(0, beamBest - model
-                                - Self.rerankOverrideMargin)
-                    }
+                    // No beam override term: it priced
+                    // model evidence a second time past
+                    // a 2-nat margin (beam lane at
+                    // 400/nat vs exact 200), so a prior
+                    // preference outweighed the engine
+                    // order tenfold (2026-12-19 ihcizu:
+                    // engine gap 202, model swing ~1891,
+                    // 长词组 1st -> 8th). The case it was
+                    // added for -- context-free learned
+                    // boost vs contextual model -- is
+                    // handled at the source below: the
+                    // boost half of the engine score is
+                    // discounted in the blend, pins
+                    // (>= 1000) still protect the top 3.
+                    key -= Double(boosts[head[slot].text]
+                        ?? 0) / 2
                     return key
                 }
                 // Promotion gate: ranks 11-16 now score too,
@@ -630,11 +626,6 @@ extension KeyboardViewController {
         }
     }
 
-    /// Model logp lead (nats) a beam sentence may trail the best
-    /// beam sentence of its rerank group before the extra model
-    /// weight applies (see runRerank).
-    private static let rerankOverrideMargin = 2.0
-
     /// Blend points a rank 11-16 candidate must beat the
     /// weakest top-10 incumbent of its rerank group by to be
     /// promoted into the top 10 (see runRerank). 300 is 1.5
@@ -769,18 +760,6 @@ extension KeyboardViewController {
             line += " c\(candidate.consumed) \(source)"
             line += " e=\(candidate.score)"
             if index < scores.count, let logp = scores[index] {
-                // Same override as runRerank: best beam sentence
-                // logp among the same consumed length.
-                var penalty = 0.0
-                if candidate.source == .beamClean {
-                    let best = head.indices.filter {
-                        head[$0].source == .beamClean
-                            && head[$0].consumed == candidate.consumed
-                            && $0 < scores.count
-                    }.compactMap { scores[$0] }.max() ?? logp
-                    penalty = rerankBeamWeight * max(0, best - logp
-                        - rerankOverrideMargin)
-                }
                 let gramTerm = index < gramScores.count
                     ? rerankGramWeight * gramScores[index] : 0
                 // bl must be the blend that actually
@@ -799,7 +778,8 @@ extension KeyboardViewController {
                     for: candidate.source)
                     * beamPriorFactor
                     + Double(candidate.score)
-                    + gramTerm - penalty
+                    + gramTerm
+                    - Double(boosts[candidate.text] ?? 0) / 2
                 if candidate.source == .exact
                     || candidate.source == .cloudDict {
                     if context.isEmpty {

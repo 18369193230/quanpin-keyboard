@@ -3422,22 +3422,39 @@ final class Engine {
                 .prefix(8) { add(next) }
         }
         // Anchors: the committed word, then its tail
-        // (last two chars, last char). A multi-char
-        // commit like 看啥/截图看 has almost no entries
-        // starting with the whole word, but 啥意思/看看
-        // collocate off the tail -- that tail evidence
-        // is what dictionary association can honestly
-        // offer. Suffix anchors only fill a short bar;
-        // a full bar from the whole word stands.
+        // (last two chars, last char) -- but descent
+        // stops at a real word: once an anchor is
+        // itself a common word, shorter anchors cross
+        // a word boundary and their prefix completions
+        // are word formation, not collocation
+        // (是什么样子 -> 样子 is a word, so 子女/子弹/
+        // 子宫 must not fill the bar; 不行 -> 行为
+        // likewise). A non-word tail （看啥/截图看）
+        // still descends to the collocation anchor.
         var anchors = [word]
-        if word.count > 2 { anchors.append(String(word.suffix(2))) }
-        if word.count > 1 { anchors.append(String(word.suffix(1))) }
-        for anchor in anchors where !anchor.isEmpty {
-            if anchor != word, result.count >= 8 { break }
-            // Fetch wider than the old 60 and re-rank by the
-            // frequency lane: stored-score order lets addon rows
-            // (8100-9200) fill the page and bury daily
-            // associations. Code is selected for frequencyScore.
+        if word.count > 2,
+           dictionaryFrequency(word)
+               < EngineConstants.associationSingleRestFloor {
+            anchors.append(String(word.suffix(2)))
+        }
+        if let last = anchors.last, last.count > 1,
+           dictionaryFrequency(last)
+               < EngineConstants.associationSingleRestFloor {
+            anchors.append(String(word.suffix(1)))
+        }
+        // Unified evidence ranking across anchors
+        // (entry score minus anchor-shortening and
+        // single-char-rest penalties) instead of
+        // per-anchor sequential fill, which let a
+        // short anchor's common completions flood
+        // past real collocations. Single-char rests
+        // pass the same rest-frequency check as
+        // multi-char rests and are quota-capped:
+        // they are mostly morpheme/particle
+        // completions, not next words.
+        var evidence: [(rest: String, score: Int)] = []
+        for (anchorIndex, anchor) in anchors.enumerated()
+        where !anchor.isEmpty {
             let rows: [(String, Int)] =
                 DictionaryDB.shared.query(
                     sql: DictionaryDB.entriesSQL(
@@ -3457,34 +3474,36 @@ final class Engine {
                         String(cString: codeText), entry,
                         Int(sqlite3_column_int(stmt, 2))))
                 }
-            // Unified admission gate: whole entry and
-            // remainder must both be common enough to
-            // tap, remainder at most 4 chars. No generic
-            // filler backfill any more: an empty bar is
-            // better than 的/了/是 unrelated to context
-            // (user decision 2026-12-17, fewer but
-            // related over a full bar of generic words).
-            for (entry, score) in rows
-                .sorted(by: { $0.1 > $1.1 }) {
-                if result.count >= 14 { break }
+            for (entry, score) in rows {
                 guard score
                         >= EngineConstants.associationFloor,
                       entry.hasPrefix(anchor) else { continue }
                 let rest = String(
                     entry.dropFirst(anchor.count))
-                guard (1...4).contains(rest.count)
+                guard (1...4).contains(rest.count),
+                      dictionaryFrequency(rest)
+                        >= EngineConstants
+                            .associationRestFloor
                 else { continue }
-                if rest.count == 1 {
-                    if score >= EngineConstants
-                        .associationSingleRestFloor {
-                        add(rest)
-                    }
-                } else if dictionaryFrequency(rest)
-                            >= EngineConstants
-                                .associationRestFloor {
-                    add(rest)
+                if rest.count == 1,
+                   score < EngineConstants
+                       .associationSingleRestFloor {
+                    continue
                 }
+                evidence.append((
+                    rest,
+                    score - anchorIndex * 400
+                        - (rest.count == 1 ? 600 : 0)))
             }
+        }
+        var singleRests = 0
+        for item in evidence.sorted(by: { $0.score > $1.score }) {
+            if result.count >= 14 { break }
+            if item.rest.count == 1 {
+                if singleRests >= 2 { continue }
+                singleRests += 1
+            }
+            add(item.rest)
         }
         return Array(result.prefix(14))
     }
