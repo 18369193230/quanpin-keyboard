@@ -803,9 +803,6 @@ extension KeyboardViewController {
                 }
                 line += String(format: " m=%.2f bl=%.0f",
                                logp, blendValue)
-                if penalty > 0 {
-                    line += String(format: " ov=-%.0f", penalty)
-                }
             } else {
                 line += " m=-"
             }
