@@ -1308,13 +1308,18 @@ final class Engine {
             ?? Self.neutralFrequency
     }
 
-    /// Associations and sentence learning look entries up by word, but
-    /// shipped dictionaries only index code: those queries were full
-    /// table scans (tens of ms) on every commit. And the shipped code
-    /// index (code, score) does not cover word, so every candidate
-    /// query paid a table lookup per row. Add both indexes to the
-    /// imported DB once; later opens see them and skip.
-    private static func ensureWordIndex(atPath path: String) {
+    /// Shipped base packs carry the entries table only: the four
+    /// query indexes are 282MB of the 431MB merged pack and gzip
+    /// barely shrinks them (184MB download), while the table alone
+    /// is 150MB / 66MB gzipped. Indexes are derived data, so build
+    /// them here once at import (background staging path in
+    /// downloadFullDictionary / applyPatches) instead of shipping
+    /// them; later opens see them and skip. Every index is load-
+    /// bearing: code (overlay merge, DISTINCT code), pinyin (exact
+    /// lane), initials (initials/prefix lanes), word (assoc,
+    /// charScore, word range) -- none can be dropped, only
+    /// deferred to import. Internal (not private) for tests.
+    static func ensureWordIndex(atPath path: String) {
         guard FileManager.default.fileExists(atPath: path) else { return }
         var handle: OpaquePointer?
         guard sqlite3_open_v2(path, &handle, SQLITE_OPEN_READWRITE, nil)
@@ -1333,20 +1338,36 @@ final class Engine {
             sqlite3_finalize(stmt)
             return exists
         }
-        if !indexExists("idx_word") {
-            sqlite3_exec(handle,
-                "CREATE INDEX idx_word ON entries (word, score DESC)",
-                nil, nil, nil)
+        let wanted: [(String, String)] = [
+            ("idx_code_word",
+             "CREATE INDEX idx_code_word "
+                 + "ON entries (code, score DESC, word)"),
+            ("idx_qp_pinyin",
+             "CREATE INDEX idx_qp_pinyin "
+                 + "ON entries (pinyin, score DESC)"),
+            ("idx_qp_initials",
+             "CREATE INDEX idx_qp_initials "
+                 + "ON entries (initials, score DESC)"),
+            ("idx_word",
+             "CREATE INDEX idx_word ON entries (word, score DESC)"),
+        ]
+        let missing = wanted.filter { !indexExists($0.0) }
+        guard !missing.isEmpty else { return }
+        // Bound the build's footprint: sort spill goes to a temp
+        // file, page cache capped at 8MB. Building four indexes
+        // over 2.79M rows must not spike the extension (import
+        // can run in the keyboard via pending requests); the
+        // default cache/temp settings are sized for desktops.
+        sqlite3_exec(handle,
+                     "PRAGMA temp_store=FILE;"
+                         + "PRAGMA cache_size=-8192",
+                     nil, nil, nil)
+        for (_, sql) in missing {
+            sqlite3_exec(handle, sql, nil, nil, nil)
         }
-        if !indexExists("idx_code_word"),
-           sqlite3_exec(handle,
-               "CREATE INDEX idx_code_word "
-                   + "ON entries (code, score DESC, word)",
-               nil, nil, nil) == SQLITE_OK {
-            // The covering index supersedes the shipped one.
-            sqlite3_exec(handle, "DROP INDEX IF EXISTS idx_code",
-                         nil, nil, nil)
-        }
+        // The covering code index supersedes the legacy one.
+        sqlite3_exec(handle, "DROP INDEX IF EXISTS idx_code",
+                     nil, nil, nil)
     }
 
     /// Download progress: fraction in [0,1], bytes
@@ -1832,6 +1853,12 @@ final class Engine {
                 finish(.failure(error))
                 return
             }
+            // Shipped packs are table-only (indexes are derived
+            // data, built here -- see ensureWordIndex). Build
+            // before the overlay re-merge below: its per-row
+            // DELETE/lookup by (code, word) is a full table scan
+            // per row without idx_code_word.
+            Self.ensureWordIndex(atPath: stagingURL.path)
             // Re-merge saved addon overlays into the fresh base and
             // recapture their shadows against it. Only overlays
             // that belong to this base dictionary: an addon merged
@@ -1887,9 +1914,6 @@ final class Engine {
                 finish(.failure(EngineError.badDictionary))
                 return
             }
-            // Build indexes here on the background thread so the
-            // main-thread open finds them and returns immediately.
-            Self.ensureWordIndex(atPath: stagingURL.path)
             self.swapInDictionary(
                 stagingURL: stagingURL, id: dictionary.id,
                 recordVersions: recordVersions,

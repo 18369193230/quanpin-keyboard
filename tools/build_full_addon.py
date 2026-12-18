@@ -312,8 +312,18 @@ def main():
               "total", c.execute("SELECT count(*) FROM entries").fetchone()[0],
               "distinct words",
               c.execute("SELECT count(DISTINCT word) FROM entries").fetchone()[0])
+        # Ship the table only: the four query indexes are
+        # 282MB of the 431MB pack and gzip barely shrinks
+        # them (184MB download vs 66MB table-only). They are
+        # derived data; Engine.ensureWordIndex rebuilds all
+        # four at import on device. Row order is untouched,
+        # so score-tie ordering matches the indexed pack.
+        for idx in ("idx_code_word", "idx_qp_pinyin",
+                    "idx_qp_initials", "idx_word", "idx_code"):
+            c.execute("DROP INDEX IF EXISTS " + idx)
+        c.execute("DROP TABLE IF EXISTS sqlite_stat1")
+        c.commit()
         c.execute("VACUUM")
-        c.execute("ANALYZE")
         c.commit(); c.close()
         data = open(args.db_out, "rb").read()
         print(args.db_out, len(data), "bytes sha256",
