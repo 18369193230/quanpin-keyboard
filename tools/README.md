@@ -4,7 +4,7 @@
 也不再把之前的包重新合并一遍。
 
 云端目录：`https://jtcdm.xyz/shuangpin/manifest.json`，文件都放在
-`jtcdm.xyz/shuangpin/` 下。条目分三种：
+`jtcdm.xyz/shuangpin/` 下。条目分四种：
 
 - 基础库（无 `kind` 或 `kind=base`）：整包是 `.db` 文件。
 - 增量包（`kind=addon`，如成人词库）：整包是 JSON
@@ -16,6 +16,12 @@
   读取；无补丁链，每次整包。安装包不带诗词数据（主 App 与
   键盘扩展都没有），没下载过诗词联想不出；诗词包单独更新、
   不用发新版 App。全量包含著名源后缀锚点+2 字锚点。
+- 英文包（`kind=enwords`，id `natural-english`）：整包是
+  `en_words.txt`（一行一词、原大小写、按小写严格递增），
+  不合并进基础库，原样存共享容器 `dicts/en_words.txt`，
+  键盘 mmap 读取，中文模式直接出英文候选（carplay→CarPlay），
+  不用切英文键盘；无补丁链，每次整包。安装包内置旧
+  `en_words.txt` 作未下载/包损坏时的兜底。
 
 两种条目都支持 `patches`：从旧版本到新版本的增量补丁链。
 键盘端行为：
@@ -96,6 +102,21 @@
 4. 最后上传 manifest。用户在 App 点「更新词库」即下载，
    下次打开键盘生效。
 
+## 发新版英文包（natural-english）
+
+1. 备好带版本号的整包 txt（如
+   `natural-english-2026.12.18.1.txt`，一行一词、原大小写、
+   按小写严格递增）上传到 `jtcdm.xyz/shuangpin/`。
+   manifest 里先要有
+   `{"id":"natural-english","kind":"enwords",...}` 条目
+   （首次手动加，占位 version 写 0）。
+2. `python3 tools/update_manifest.py manifest.json natural-english
+   --version 新版本 --file natural-english-新版本.txt
+   --url https://jtcdm.xyz/shuangpin/natural-english-新版本.txt`
+   （校验格式与排序，sha256/bytes/entries 自动算）。
+3. 最后上传 manifest（服务器文件记得 chmod 644）。
+   用户在 App 点「更新词库」即下载，下次打开键盘生效。
+
 ## 发新版符号包（natural-symbols）
 
 打符号的中文名出符号候选（摄氏度→℃、平方米→㎡、
@@ -156,3 +177,39 @@ python3 tools/build_symbol_addon.py --version 新版本
 - 复现：`pip install wordfreq==3.1.1`，然后
   `python3 tools/rescore_dict.py natural-standard-2026.12.08.1.db natural-standard-2026.12.14.1.db`，
   再按上面「发新版基础库」做补丁和 manifest。
+
+## 发全量合并包（2026.12.18.1 起）
+
+用户定版：中文词库至少百万级、存量包合并成一个大包推送。
+新版基础库 = 旧基础包 + 扩容包 + 符号包 + 英文专名行 +
+全量补充（雾凇 ext/tencent 网络流行语、白霜 ext/tencent/领域
+词库、万象方言/地名/名人/艺人/化学/药品/医学/物种、THUOCL
+十一类、AIME 热词；来源授权见 tools/build_full_addon.py 头）。
+诗词包独立不并（106MB 整句联想、mmap 机制不同）。
+
+构建：
+
+```sh
+python3 tools/build_full_addon.py --version 新版本 \
+    --db-out dict-src/natural-standard-新版本.db
+python3 tools/build_en_pack.py --version 新版本
+```
+
+manifest 迁移：
+
+- `natural-standard` 条目更新为新版整包（无补丁链：增量
+  占大头，补丁≈整包，不做）。已装用户点「更新词库」整包
+  下载一次，本地已合并的扩容/符号 overlay 由
+  downloadFullDictionary 本地重合并，不重复下载。
+- `natural-expand`、`natural-symbols` 条目从 manifest 删除
+  （内容已并入基础库；旧设备上的 overlay 状态文件保留，
+  重合并无害，后续版本再清理）。删除前先确认新版基础库
+  已上传且 sha 对得上，顺序：先传整包、最后传 manifest，
+  上传后 chmod 644。
+- 英文：`natural-english` 条目 kind=enwords（txt 整包，
+  同诗词包的下载/原子换入机制，键盘优先读下载文件、
+  回退内置 en_words.txt；代码侧 loader 改动随下一版）。
+  英文专名行已并入基础库，CarPlay 等在 loader 上线前
+  也能经 exact 车道出候选。
+- 旧版基础包/扩容/符号文件留在服务器不删，老版本用户
+  仍可下载；只是 manifest 不再指向它们。

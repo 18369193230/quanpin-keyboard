@@ -1260,19 +1260,19 @@ private struct HomeView: View {
     ) -> [CloudDictionary] {
         var pending: [CloudDictionary] = []
         if !Engine.shared.hasDictionary {
-            if let base = catalog.first(where: { !$0.isAddon && !$0.isPoetry }) {
+            if let base = catalog.first(where: { !$0.isAddon && !$0.isPoetry && !$0.isEnWords }) {
                 pending.append(base)
             }
         } else {
             pending += catalog.filter {
-                !$0.isAddon && !$0.isPoetry
+                !$0.isAddon && !$0.isPoetry && !$0.isEnWords
                     && Engine.shared.importedVersion($0) != nil
                     && Engine.shared.importedVersion($0)
                         != $0.version
             }
         }
         pending += catalog.filter {
-            ($0.isAddon || $0.isPoetry)
+            ($0.isAddon || $0.isPoetry || $0.isEnWords)
                 && Engine.shared.importedVersion($0) != $0.version
         }
         return pending

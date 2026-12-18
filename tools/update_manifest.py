@@ -15,7 +15,8 @@ the computed count):
 
 - the full package kind matches the entry kind (base = .db,
   addon = .json, poetry = .txt anchor<TAB>next lines with
-  anchors sorted), its schema/rows are sane, and an addon JSON's
+  anchors sorted, enwords = .txt ASCII-letter lines strictly
+  increasing by lowercase), its schema/rows are sane, and an addon JSON's
   version fields must name NEW_VERSION;
 - file names and URLs carry the version (patch names carry both
   from and to), so a released file is never replaced in place;
@@ -183,13 +184,14 @@ def main():
     entry = matches[0]
     is_addon = entry.get("kind") == "addon"
     is_poetry = entry.get("kind") == "poetry"
+    is_enwords = entry.get("kind") == "enwords"
     current_version = entry.get("version")
 
     # --- validate the full package against kind and version ---
-    expected_suffix = ".json" if is_addon else ".txt" if is_poetry else ".db"
+    expected_suffix = ".json" if is_addon else ".txt" if (is_poetry or is_enwords) else ".db"
     if not args.file.endswith(expected_suffix):
         fail(f"entry {args.dict_id!r} is "
-             f"{'an addon' if is_addon else 'a poetry pack' if is_poetry else 'a base dictionary'}, "
+             f"{'an addon' if is_addon else 'a poetry pack' if is_poetry else 'an enwords pack' if is_enwords else 'a base dictionary'}, "
              f"full package must end in {expected_suffix}: {args.file}")
     check_versioned_name(args.file, args.url, [args.version],
                          "full package")
@@ -211,6 +213,24 @@ def main():
                          f"sorted at {anchor!r}")
                 previous = anchor
                 new_rows[(anchor, nxt)] = 0
+    elif is_enwords:
+        if args.patch_from:
+            fail("enwords packs have no patches; ship the full .txt")
+        new_rows = {}
+        previous = None
+        with open(args.file, "rb") as f:
+            for raw in f:
+                line = raw.rstrip(b"\n")
+                if not line or len(line) > 64 \
+                        or not line.isalpha() or not line.isascii():
+                    fail(f"full package {args.file}: bad line {line!r}")
+                lowered = line.lower()
+                if previous is not None and lowered <= previous:
+                    fail(f"full package {args.file}: words not "
+                         f"strictly increasing by lowercase at "
+                         f"{line!r}")
+                previous = lowered
+                new_rows[lowered] = 0
     elif is_addon:
         payload = load_json_file(args.file, "full package")
         if isinstance(payload, dict):

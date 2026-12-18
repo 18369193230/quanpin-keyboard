@@ -61,10 +61,14 @@ struct CloudDictionary: Codable {
     /// nil/"base" = standalone dictionary DB; "addon" = small patch
     /// package merged into the active base dictionary (hot update);
     /// "poetry" = poetry_lines.txt next-line pack, stored as-is in
-    /// the shared dicts/ and mmap-read by PoetryLines.
+    /// the shared dicts/ and mmap-read by PoetryLines;
+    /// "enwords" = en_words.txt English list, stored as-is in the
+    /// shared dicts/ and mmap-read by EnglishWordList (bundled
+    /// list is the pre-download fallback).
     let kind: String?
     var isAddon: Bool { kind == "addon" }
     var isPoetry: Bool { kind == "poetry" }
+    var isEnWords: Bool { kind == "enwords" }
     /// Incremental updates: small JSON patches chained from an older
     /// version to this one, so updating never re-downloads the full DB.
     let patches: [DictionaryPatch]?
@@ -658,11 +662,14 @@ final class Engine {
     /// showing 已最新 forever. Older installs have no marker and will
     /// re-merge once (upserts/deletes are idempotent), then record it.
     func importedVersion(_ dictionary: CloudDictionary) -> String? {
-        if dictionary.isPoetry {
+        if dictionary.isPoetry || dictionary.isEnWords {
             let versions = Settings.defaults
                 .dictionary(forKey: "dict_versions") as? [String: String]
+            let packURL = dictionary.isPoetry
+                ? PoetryLines.sharedURL
+                : EnglishWordList.sharedURL
             guard FileManager.default.fileExists(
-                    atPath: PoetryLines.sharedURL.path)
+                    atPath: packURL.path)
             else { return nil }
             return versions?[dictionary.id]
         }
@@ -1513,6 +1520,11 @@ final class Engine {
                          completion: completion)
             return
         }
+        if dictionary.isEnWords {
+            importEnWords(dictionary, progress: progress,
+                          completion: completion)
+            return
+        }
         if dictionary.isAddon {
             importAddon(dictionary, progress: progress,
                         completion: completion)
@@ -1663,6 +1675,98 @@ final class Engine {
             ArenaRelief.boundary()
             finish(.success(()))
         }
+    }
+
+    /// English word-list pack: same channel as poetry
+    /// (catalog entry, progress download, SHA-256,
+    /// dict_versions record), payload stored verbatim in
+    /// the shared dicts/en_words.txt -- no DB merge, no
+    /// base dictionary required. Validation is the format
+    /// EnglishWordList binary search relies on (ASCII-letter
+    /// lines strictly increasing by lowercase); a bad pack
+    /// never replaces the working file, and lookup falls
+    /// back to the bundled list if the file is ever invalid.
+    private func importEnWords(_ dictionary: CloudDictionary,
+                               progress: DictionaryProgress? = nil,
+                               completion: @escaping (Result<Void, Error>) -> Void) {
+        let finish: (Result<Void, Error>) -> Void = { result in
+            DispatchQueue.main.async { completion(result) }
+        }
+        if importedVersion(dictionary) == dictionary.version {
+            finish(.success(()))
+            return
+        }
+        guard let url = URL(string: dictionary.url) else {
+            finish(.failure(EngineError.badCatalog))
+            return
+        }
+        var request = URLRequest(url: url)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
+        request.timeoutInterval = 60
+        downloadWithProgress(
+            request: request,
+            expectedBytes: Int64(dictionary.bytes),
+            progress: progress
+        ) { [weak self] result in
+            guard let self else { return }
+            let tempURL: URL
+            switch result {
+            case .failure(let error):
+                finish(.failure(error))
+                return
+            case .success(let url):
+                tempURL = url
+            }
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            guard Self.sha256(of: tempURL)
+                    == dictionary.sha256.lowercased(),
+                  Self.isValidEnWordsPack(at: tempURL)
+            else {
+                finish(.failure(EngineError.badDictionary))
+                return
+            }
+            do {
+                try FileManager.default.createDirectory(
+                    at: self.dictsURL,
+                    withIntermediateDirectories: true)
+                let staging = self.dictsURL.appendingPathComponent(
+                    "en_words.staging.txt")
+                try? FileManager.default.removeItem(at: staging)
+                try FileManager.default.copyItem(
+                    at: tempURL, to: staging)
+                // Atomic replace: the keyboard mmap either
+                // sees the whole old list or the whole new
+                // one.
+                if FileManager.default.fileExists(
+                        atPath: EnglishWordList.sharedURL.path) {
+                    _ = try FileManager.default.replaceItemAt(
+                        EnglishWordList.sharedURL,
+                        withItemAt: staging)
+                } else {
+                    try FileManager.default.moveItem(
+                        at: staging,
+                        to: EnglishWordList.sharedURL)
+                }
+            } catch {
+                finish(.failure(error))
+                return
+            }
+            var versions = Settings.defaults
+                .dictionary(forKey: "dict_versions")
+                as? [String: String] ?? [:]
+            versions[dictionary.id] = dictionary.version
+            Settings.defaults.set(versions, forKey: "dict_versions")
+            EnglishWordList.reloadIfChanged()
+            PerfLog.recordAllocStep("enwordsImport")
+            ArenaRelief.boundary()
+            finish(.success(()))
+        }
+    }
+
+    /// ASCII-letter lines strictly increasing by lowercase,
+    /// at least one line. Streaming scan in EnglishWordList.
+    static func isValidEnWordsPack(at url: URL) -> Bool {
+        EnglishWordList.validatePack(at: url)
     }
 
     /// anchor<TAB>next per line, anchors non-decreasing in
@@ -2841,14 +2945,98 @@ final class Engine {
                 return
             }
             defer { sqlite3_finalize(stmt) }
-            // One flat array sorted in place, not a 300k
-            // dictionary plus a sorted tuple copy plus the
-            // output Data: three coexisting copies peaked at
-            // 15-20MB in a memory-capped extension and the
-            // arena kept it. Entries are (word hash, score);
-            // duplicates keep the max during the write pass.
+            // External merge sort, streamed end to end.
+            // The old shape held every <=4-char row in one
+            // flat array plus the whole output Data: at the
+            // merged dictionary's 1.94M such rows that is
+            // ~31MB of entries coexisting with ~28MB of
+            // output in a memory-capped extension, and the
+            // arena kept the peak. Now rows accumulate one
+            // 128k chunk (~2MB), each chunk sorts, dedupes
+            // (max score per word hash) and streams to a
+            // run file; a k-way merge over the runs (64KB
+            // read buffer each, ~15 runs at 1.94M rows)
+            // streams the final index out through a 256KB
+            // write buffer. Peak heap is single-digit MB
+            // regardless of dictionary size, and the output
+            // bytes are identical to the in-memory build:
+            // same rows, same frequency lane, same sort,
+            // same max-score dedupe, same 16B record shape.
+            // Cap SQLite's own page cache too: a full-table
+            // scan does not need the default cache resident.
+            sqlite3_exec(handle,
+                         "PRAGMA cache_size=-1024;"
+                         + "PRAGMA mmap_size=0;",
+                         nil, nil, nil)
+            let fm = FileManager.default
+            let workDir = outURL.deletingLastPathComponent()
+                .appendingPathComponent(
+                    "wordfreq-runs-\(UUID().uuidString)",
+                    isDirectory: true)
+            defer { try? fm.removeItem(at: workDir) }
+            guard (try? fm.createDirectory(
+                    at: workDir,
+                    withIntermediateDirectories: true)) != nil
+            else {
+                self?.markSubstrateReady()
+                return
+            }
+            var failed = false
+            func appendRecord(_ data: inout Data,
+                              hash: Int, score: Int32) {
+                var h = UInt64(bitPattern: Int64(hash))
+                    .littleEndian
+                var sc = UInt32(bitPattern: score).littleEndian
+                var pad: UInt32 = 0
+                withUnsafeBytes(of: &h) {
+                    data.append(contentsOf: $0)
+                }
+                withUnsafeBytes(of: &sc) {
+                    data.append(contentsOf: $0)
+                }
+                withUnsafeBytes(of: &pad) {
+                    data.append(contentsOf: $0)
+                }
+            }
+            // Phase 1: sorted, deduped run files.
+            var runURLs: [URL] = []
             var entries: [(hash: Int, score: Int32)] = []
-            entries.reserveCapacity(400_000)
+            entries.reserveCapacity(131_072)
+            func flushChunk() {
+                guard !entries.isEmpty, !failed else { return }
+                entries.sort {
+                    $0.hash != $1.hash
+                        ? $0.hash < $1.hash : $0.score > $1.score
+                }
+                let runURL = workDir.appendingPathComponent(
+                    "run-\(runURLs.count).bin")
+                guard fm.createFile(atPath: runURL.path,
+                                    contents: nil),
+                      let out = try? FileHandle(
+                        forWritingTo: runURL)
+                else { failed = true; return }
+                var buffer = Data()
+                buffer.reserveCapacity(256 * 1024)
+                var previousHash: Int?
+                for entry in entries
+                where entry.hash != previousHash {
+                    previousHash = entry.hash
+                    appendRecord(&buffer, hash: entry.hash,
+                                 score: entry.score)
+                    if buffer.count >= 256 * 1024 {
+                        do { try out.write(contentsOf: buffer) }
+                        catch { failed = true; break }
+                        buffer.removeAll(keepingCapacity: true)
+                    }
+                }
+                if !failed, !buffer.isEmpty {
+                    do { try out.write(contentsOf: buffer) }
+                    catch { failed = true }
+                }
+                try? out.close()
+                if !failed { runURLs.append(runURL) }
+                entries.removeAll(keepingCapacity: true)
+            }
             while sqlite3_step(stmt) == SQLITE_ROW {
                 guard let cCode = sqlite3_column_text(stmt, 0),
                       let cText = sqlite3_column_text(stmt, 1)
@@ -2868,42 +3056,173 @@ final class Engine {
                     : stored
                 entries.append((Self.stableHash(word),
                                 Int32(frequency)))
+                if entries.count >= 131_072 { flushChunk() }
+                if failed { break }
             }
-            entries.sort {
-                $0.hash != $1.hash
-                    ? $0.hash < $1.hash : $0.score > $1.score
+            flushChunk()
+            entries = []
+            guard !failed else {
+                self?.markSubstrateReady()
+                return
+            }
+            // Phase 2: k-way merge of the runs into the
+            // staging index, then atomic replace. A failed
+            // merge leaves the previous index file untouched
+            // (its fingerprint will not match, so lookups
+            // stay on the SQL fallback until a rebuild lands).
+            let stagingURL = outURL.deletingLastPathComponent()
+                .appendingPathComponent(
+                    "wordfreq.bin.staging-\(UUID().uuidString)")
+            defer { try? fm.removeItem(at: stagingURL) }
+            guard fm.createFile(atPath: stagingURL.path,
+                                contents: nil),
+                  let out = try? FileHandle(
+                    forWritingTo: stagingURL)
+            else {
+                self?.markSubstrateReady()
+                return
+            }
+            var readers: [FileHandle] = []
+            var readBuffers: [Data] = []
+            var readPositions: [Int] = []
+            var heads: [(hash: Int, score: Int32)?] = []
+            for runURL in runURLs {
+                guard let reader = try? FileHandle(
+                        forReadingFrom: runURL)
+                else { failed = true; break }
+                readers.append(reader)
+                readBuffers.append(Data())
+                readPositions.append(0)
+                heads.append(nil)
+            }
+            func advance(_ index: Int) {
+                // Refill until a whole 16B record is buffered
+                // or the run is exhausted. readData chunks are
+                // autoreleased; the per-refill pool keeps this
+                // utility block from retaining every chunk.
+                while readBuffers[index].count
+                        - readPositions[index] < 16 {
+                    if readPositions[index] > 0 {
+                        readBuffers[index] = Data(
+                            readBuffers[index][
+                                readPositions[index]...])
+                        readPositions[index] = 0
+                    }
+                    var chunk = Data()
+                    autoreleasepool {
+                        chunk = readers[index].readData(
+                            ofLength: 64 * 1024)
+                    }
+                    if chunk.isEmpty {
+                        heads[index] = nil
+                        return
+                    }
+                    readBuffers[index].append(chunk)
+                }
+                let position = readPositions[index]
+                heads[index] = readBuffers[index]
+                    .withUnsafeBytes { raw in
+                        (hash: Int(bitPattern: UInt(
+                            raw.loadUnaligned(
+                                fromByteOffset: position,
+                                as: UInt64.self).littleEndian)),
+                         score: Int32(bitPattern:
+                            raw.loadUnaligned(
+                                fromByteOffset: position + 8,
+                                as: UInt32.self).littleEndian))
+                    }
+                readPositions[index] = position + 16
             }
             var uniqueCount = 0
-            var previousHash: Int?
-            for entry in entries where entry.hash != previousHash {
-                uniqueCount += 1
-                previousHash = entry.hash
+            if !failed {
+                for index in readers.indices { advance(index) }
+                // Header placeholder; count patched after the
+                // merge knows it.
+                var header = Data()
+                var magic = UInt32(0x3151_4657).littleEndian
+                var version = UInt32(3).littleEndian
+                var print64 = fingerprint.littleEndian
+                var zero = UInt32(0).littleEndian
+                withUnsafeBytes(of: &magic) {
+                    header.append(contentsOf: $0)
+                }
+                withUnsafeBytes(of: &version) {
+                    header.append(contentsOf: $0)
+                }
+                withUnsafeBytes(of: &print64) {
+                    header.append(contentsOf: $0)
+                }
+                withUnsafeBytes(of: &zero) {
+                    header.append(contentsOf: $0)
+                }
+                withUnsafeBytes(of: &zero) {
+                    header.append(contentsOf: $0)
+                }
+                do { try out.write(contentsOf: header) }
+                catch { failed = true }
+                var buffer = Data()
+                buffer.reserveCapacity(256 * 1024)
+                while !failed {
+                    var bestHash: Int?
+                    var bestScore: Int32 = 0
+                    for head in heads {
+                        guard let head else { continue }
+                        if bestHash == nil
+                            || head.hash < bestHash! {
+                            bestHash = head.hash
+                            bestScore = head.score
+                        } else if head.hash == bestHash!,
+                                  head.score > bestScore {
+                            bestScore = head.score
+                        }
+                    }
+                    guard let hash = bestHash else { break }
+                    appendRecord(&buffer, hash: hash,
+                                 score: bestScore)
+                    uniqueCount += 1
+                    if buffer.count >= 256 * 1024 {
+                        do { try out.write(contentsOf: buffer) }
+                        catch { failed = true; break }
+                        buffer.removeAll(keepingCapacity: true)
+                    }
+                    for index in heads.indices
+                    where heads[index]?.hash == hash {
+                        advance(index)
+                    }
+                }
+                if !failed, !buffer.isEmpty {
+                    do { try out.write(contentsOf: buffer) }
+                    catch { failed = true }
+                }
+                if !failed {
+                    var count = UInt32(uniqueCount).littleEndian
+                    var countData = Data()
+                    withUnsafeBytes(of: &count) {
+                        countData.append(contentsOf: $0)
+                    }
+                    do {
+                        try out.seek(toOffset: 16)
+                        try out.write(contentsOf: countData)
+                    } catch { failed = true }
+                }
             }
-            var data = Data()
-            data.reserveCapacity(24 + uniqueCount * 16)
-            func append32(_ value: UInt32) {
-                var v = value.littleEndian
-                withUnsafeBytes(of: &v) { data.append(contentsOf: $0) }
+            for reader in readers { try? reader.close() }
+            try? out.close()
+            if !failed {
+                do {
+                    if fm.fileExists(atPath: outURL.path) {
+                        _ = try fm.replaceItemAt(
+                            outURL, withItemAt: stagingURL)
+                    } else {
+                        try fm.moveItem(at: stagingURL,
+                                        to: outURL)
+                    }
+                } catch { failed = true }
             }
-            func append64(_ value: UInt64) {
-                var v = value.littleEndian
-                withUnsafeBytes(of: &v) { data.append(contentsOf: $0) }
+            if failed {
+                self?.markSubstrateReady()
+                return
             }
-            append32(0x3151_4657)
-            append32(3)
-            append64(fingerprint)
-            append32(UInt32(uniqueCount))
-            append32(0)
-            previousHash = nil
-            for entry in entries where entry.hash != previousHash {
-                previousHash = entry.hash
-                append64(UInt64(bitPattern: Int64(entry.hash)))
-                append32(UInt32(bitPattern: entry.score))
-                append32(0)
-            }
-            entries = []
-            try? data.write(to: outURL, options: .atomic)
-            data = Data()
             ArenaRelief.boundary()
             self?.markSubstrateReady()
             DispatchQueue.main.async { [weak self] in

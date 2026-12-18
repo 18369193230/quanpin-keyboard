@@ -1,10 +1,18 @@
 import Foundation
 
 /// English word list for mixed Chinese-English input (hfnice -> 很nice).
-/// en_words.txt (built by tools/build_en_words.py from rime-ice, GPL-3.0)
-/// holds one word per line in its original casing, sorted by lowercase.
-/// The file is memory-mapped on first use and binary-searched in place:
-/// no Set of 21k strings on the heap, nothing loaded at keyboard start.
+/// One word per line in its original casing, sorted by lowercase.
+/// Delivery rides the dictionary-pack channel (catalog kind
+/// "enwords", Engine.importEnWords): the downloaded pack in the
+/// shared container dicts/en_words.txt wins; the bundled
+/// en_words.txt (tools/build_en_words.py, rime-ice GPL-3.0) is
+/// the fallback before the first download and whenever the
+/// downloaded file fails validation, so English admission can
+/// never be worse than the shipped list. The file is
+/// memory-mapped on first use and binary-searched in place:
+/// no Set of strings on the heap, nothing loaded at keyboard
+/// start. reloadIfChanged() (keyboard appear, after import)
+/// drops the mapped copy when the pack file changed.
 final class EnglishWordList {
     static let shared = EnglishWordList()
 
@@ -29,32 +37,208 @@ final class EnglishWordList {
         "project", "system", "design", "market", "health",
     ]
 
-    /// Loaded once via static let (thread-safe lazy
-    /// initialisation): lookup runs on candidate and
-    /// main queues, and the old unsynchronised lazy
-    /// vars raced on first use from both.
+    /// Shared-container pack file (dictionary channel).
+    static var sharedURL: URL {
+        SharedContainer.dictsDirectory()
+            .appendingPathComponent("en_words.txt")
+    }
+
+    /// Test-only pack location; nil in production, where the
+    /// downloaded pack is preferred and the bundle is fallback.
+    static var overrideURL: URL? {
+        get { lock.lock(); defer { lock.unlock() }
+              return overrideURLStorage }
+        set { lock.lock(); overrideURLStorage = newValue
+              loadedCache = nil; loadedStamp = nil
+              lock.unlock() }
+    }
+    private static var overrideURLStorage: URL?
+
+    private static let lock = NSLock()
+    private static var loadedCache: Loaded?
+    /// (path, size, mtime) of the pack `loadedCache` mapped
+    /// (or "bundled"/"none"), so reloadIfChanged() is a stat
+    /// call on appear.
+    private static var loadedStamp: String?
+
     private struct Loaded {
         let data: Data?
         /// Byte offset of each line start.
         let lineStarts: [Int32]
     }
-    private static let loaded: Loaded = {
+
+    private static func stamp(of url: URL) -> String? {
+        guard let attrs = try? FileManager.default
+                .attributesOfItem(atPath: url.path),
+              let size = attrs[.size] as? NSNumber,
+              let mtime = attrs[.modificationDate] as? Date
+        else { return nil }
+        return url.path + "|" + size.stringValue + "|"
+            + String(mtime.timeIntervalSince1970)
+    }
+
+    /// Drop the mapped copy when the downloaded pack changed
+    /// under us. Called on keyboard appear next to the poetry
+    /// reload check and after an enwords import; never on the
+    /// per-key path.
+    static func reloadIfChanged() {
+        lock.lock()
+        let stamp = overrideURLStorage.map { Self.stamp(of: $0) }
+            ?? Self.stamp(of: sharedURL)
+        if stamp != loadedStamp {
+            loadedCache = nil
+            loadedStamp = stamp
+        }
+        lock.unlock()
+    }
+
+    private static var loaded: Loaded {
+        lock.lock()
+        if let loadedCache {
+            lock.unlock()
+            return loadedCache
+        }
+        let override = overrideURLStorage
+        lock.unlock()
+        let built = load(override: override)
+        lock.lock()
+        if let loadedCache {
+            lock.unlock()
+            return loadedCache
+        }
+        loadedCache = built
+        lock.unlock()
+        return built
+    }
+
+    private static func load(override: URL?) -> Loaded {
+        // Downloaded pack first (validated while indexing: a
+        // corrupt or unsorted file falls back, never breaks
+        // lookup), then the bundled list.
+        if let override {
+            if let loaded = loadFile(override) { return loaded }
+        } else if let loaded = loadFile(sharedURL) {
+            return loaded
+        }
         guard let url = Bundle(for: EnglishWordList.self)
                 .url(forResource: "en_words", withExtension: "txt"),
-              let mapped = try? Data(contentsOf: url, options: .alwaysMapped)
+              let loaded = loadFile(url)
         else { return Loaded(data: nil, lineStarts: []) }
+        return loaded
+    }
+
+    /// Map + index one list file, verifying the invariant
+    /// binary search relies on: ASCII-letter lines, strictly
+    /// increasing by lowercase. nil when unreadable/invalid.
+    private static func loadFile(_ url: URL) -> Loaded? {
+        guard let mapped = try? Data(contentsOf: url,
+                                     options: .alwaysMapped),
+              !mapped.isEmpty else { return nil }
         var starts: [Int32] = []
-        starts.reserveCapacity(22_000)
-        mapped.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+        starts.reserveCapacity(30_000)
+        let valid = mapped.withUnsafeBytes {
+            (raw: UnsafeRawBufferPointer) -> Bool in
             var lineStart = 0
+            var previousStart = -1
+            var previousEnd = -1
+            func checkLine(_ start: Int, _ end: Int) -> Bool {
+                guard end > start, end - start <= 64 else {
+                    return false
+                }
+                for i in start..<end {
+                    let byte = raw[i]
+                    let isLetter = (byte >= 65 && byte <= 90)
+                        || (byte >= 97 && byte <= 122)
+                    if !isLetter { return false }
+                }
+                if previousStart >= 0 {
+                    // previous lowercase must sort before this.
+                    var i = 0
+                    let prevLength = previousEnd - previousStart
+                    let length = end - start
+                    while i < prevLength, i < length {
+                        var a = raw[previousStart + i]
+                        var b = raw[start + i]
+                        if a >= 65, a <= 90 { a += 32 }
+                        if b >= 65, b <= 90 { b += 32 }
+                        if a != b { return a < b }
+                        i += 1
+                    }
+                    if prevLength >= length { return false }
+                }
+                previousStart = start
+                previousEnd = end
+                starts.append(Int32(start))
+                return true
+            }
             for index in 0..<raw.count where raw[index] == 10 {
-                if index > lineStart { starts.append(Int32(lineStart)) }
+                if index == lineStart {
+                    // Blank line (incl. a doubled trailing
+                    // newline) is not a word list.
+                    return false
+                }
+                if !checkLine(lineStart, index) { return false }
                 lineStart = index + 1
             }
-            if lineStart < raw.count { starts.append(Int32(lineStart)) }
+            if lineStart < raw.count {
+                if !checkLine(lineStart, raw.count) {
+                    return false
+                }
+            }
+            return !starts.isEmpty
         }
+        guard valid else { return nil }
         return Loaded(data: mapped, lineStarts: starts)
-    }()
+    }
+
+    /// Streaming validation for an enwords download: same
+    /// invariant loadFile checks, without mapping the file
+    /// into the importing process. 256KB chunks with a
+    /// per-chunk autoreleasepool (the poetry-scan lesson:
+    /// FileHandle chunks are autoreleased and a background
+    /// block's single pool would retain the whole file).
+    static func validatePack(at url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url)
+        else { return false }
+        defer { try? handle.close() }
+        var previous: [UInt8] = []  // previous line, lowercased
+        var line: [UInt8] = []
+        var sawLine = false
+        func finishLine() -> Bool {
+            guard !line.isEmpty, line.count <= 64 else {
+                return false
+            }
+            let lowered = line.map { byte -> UInt8 in
+                (byte >= 65 && byte <= 90) ? byte + 32 : byte
+            }
+            if sawLine, !previous.lexicographicallyPrecedes(
+                lowered) { return false }
+            previous = lowered
+            line.removeAll(keepingCapacity: true)
+            sawLine = true
+            return true
+        }
+        while true {
+            var chunk = Data()
+            autoreleasepool {
+                chunk = handle.readData(ofLength: 256 * 1024)
+            }
+            if chunk.isEmpty { break }
+            for byte in chunk {
+                if byte == 10 {
+                    if !finishLine() { return false }
+                } else {
+                    let isLetter = (byte >= 65 && byte <= 90)
+                        || (byte >= 97 && byte <= 122)
+                    if !isLetter { return false }
+                    line.append(byte)
+                    if line.count > 64 { return false }
+                }
+            }
+        }
+        if !line.isEmpty, !finishLine() { return false }
+        return sawLine
+    }
 
     /// The one whole-buffer English judgment, shared by
     /// both modes' raw-English lanes and the composing
@@ -77,10 +261,11 @@ final class EnglishWordList {
     /// The list's spelling of a word, if the lowercase ASCII string is
     /// exactly one of its words (nice -> nice, wifi -> WiFi).
     func lookup(_ lowercased: String) -> String? {
-        guard let data = Self.loaded.data,
-              !Self.loaded.lineStarts.isEmpty else { return nil }
+        let loaded = Self.loaded
+        guard let data = loaded.data,
+              !loaded.lineStarts.isEmpty else { return nil }
         let key = Array(lowercased.utf8)
-        let starts = Self.loaded.lineStarts
+        let starts = loaded.lineStarts
         return data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> String? in
             func lineEnd(_ start: Int) -> Int {
                 var end = start
