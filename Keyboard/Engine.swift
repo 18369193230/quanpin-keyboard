@@ -1379,113 +1379,72 @@ final class Engine {
         (_ fraction: Double, _ received: Int64,
          _ total: Int64) -> Void
 
-    /// Delegate-based download with real progress (the
-    /// closure-based downloadTask/dataTask report none).
-    /// One instance per download; the session retains the
-    /// delegate until finish, and finish invalidates it.
-    private final class ProgressDownloader: NSObject,
-        URLSessionDownloadDelegate {
-        private let expectedBytes: Int64
-        private let progress: DictionaryProgress?
-        private let completion: (Result<URL, Error>) -> Void
-        private var session: URLSession?
-        private var lastPercent = -1
-        private var finished = false
-        private let lock = NSLock()
-
-        init(expectedBytes: Int64,
-             progress: DictionaryProgress?,
-             completion: @escaping (Result<URL, Error>) -> Void) {
-            self.expectedBytes = expectedBytes
-            self.progress = progress
-            self.completion = completion
-        }
-
-        func start(request: URLRequest) {
-            let config = URLSessionConfiguration.default
-            config.timeoutIntervalForRequest =
-                request.timeoutInterval
-            config.timeoutIntervalForResource =
-                max(request.timeoutInterval, 300)
-            let session = URLSession(
-                configuration: config, delegate: self,
-                delegateQueue: nil)
-            self.session = session
-            session.downloadTask(with: request).resume()
-        }
-
-        private func finish(_ result: Result<URL, Error>) {
-            lock.lock()
-            let already = finished
-            finished = true
-            lock.unlock()
-            guard !already else { return }
-            session?.invalidateAndCancel()
-            session = nil
-            completion(result)
-        }
-
-        func urlSession(
-            _ session: URLSession,
-            downloadTask: URLSessionDownloadTask,
-            didWriteData bytesWritten: Int64,
-            totalBytesWritten: Int64,
-            totalBytesExpectedToWrite: Int64
-        ) {
-            let total = totalBytesExpectedToWrite > 0
-                ? totalBytesExpectedToWrite : expectedBytes
-            guard total > 0, let progress else { return }
-            let fraction = min(
-                1, Double(totalBytesWritten) / Double(total))
-            let percent = Int(fraction * 100)
-            guard percent != lastPercent else { return }
-            lastPercent = percent
-            let received = totalBytesWritten
-            DispatchQueue.main.async {
-                progress(fraction, received, total)
-            }
-        }
-
-        func urlSession(
-            _ session: URLSession,
-            downloadTask: URLSessionDownloadTask,
-            didFinishDownloadingTo location: URL
-        ) {
-            // The temp file dies when this returns; move it
-            // to a stable temp path the caller owns.
-            let target = FileManager.default
-                .temporaryDirectory
-                .appendingPathComponent(
-                    "dict-download-\(UUID().uuidString)")
-            do {
-                try FileManager.default.moveItem(
-                    at: location, to: target)
-                finish(.success(target))
-            } catch {
-                finish(.failure(error))
-            }
-        }
-
-        func urlSession(
-            _ session: URLSession, task: URLSessionTask,
-            didCompleteWithError error: Error?
-        ) {
-            if let error { finish(.failure(error)) }
-        }
-    }
-
     /// Download to a temp file with progress; caller
-    /// deletes the file. Completion on a background queue
-    /// (callers already hop to main for UI).
+    /// deletes the file. Host app downloads run on a
+    /// background URLSession with resume data persisted
+    /// in the shared container (DictionaryDownloader):
+    /// backgrounding/killing the app or a network drop
+    /// continues the transfer instead of restarting the
+    /// 66MB pack. Keyboard pending channel is foreground
+    /// (extensions cannot use background sessions) but
+    /// shares the same resume state.
     private func downloadWithProgress(
         request: URLRequest, expectedBytes: Int64,
         progress: DictionaryProgress?,
         completion: @escaping (Result<URL, Error>) -> Void
     ) {
-        ProgressDownloader(expectedBytes: expectedBytes,
-                           progress: progress,
-                           completion: completion)
-            .start(request: request)
+        DictionaryDownloader.shared.download(
+            request: request, expectedBytes: expectedBytes,
+            progress: progress, completion: completion)
+    }
+
+    func pauseDictionaryDownload() {
+        DictionaryDownloader.shared.pauseActive()
+    }
+
+    func resumeDictionaryDownload() {
+        DictionaryDownloader.shared.resumeActive()
+    }
+
+    var dictionaryDownloadPaused: Bool {
+        DictionaryDownloader.shared.isPaused
+    }
+
+    func pendingDownloadInfo()
+        -> (received: Int64, total: Int64, paused: Bool)? {
+        DictionaryDownloader.shared.pendingInfo()
+    }
+
+    /// App launch / background-session wake: reattach to
+    /// system-kept download tasks, and if a payload
+    /// finished while the app was gone, re-run the
+    /// persisted pending import (it consumes the cached
+    /// payload, verifies sha, imports atomically).
+    func resumeBackgroundDownloads() {
+        DictionaryDownloader.shared.onOrphanedFinish =
+            { [weak self] in
+                self?.resumePendingImport()
+            }
+        DictionaryDownloader.shared.reattach()
+        resumePendingImport()
+    }
+
+    private var pendingImportURL: URL {
+        dictsURL.appendingPathComponent(
+            "pending-import.json")
+    }
+
+    private func resumePendingImport() {
+        guard !SharedContainer.isKeyboardProcess,
+              let data = try? Data(
+                contentsOf: pendingImportURL),
+              let dictionary = try? JSONDecoder().decode(
+                CloudDictionary.self, from: data),
+              let url = URL(string: dictionary.url),
+              DictionaryDownloader.shared
+                .hasCachedPayload(for: url)
+        else { return }
+        importDictionary(dictionary) { _ in }
     }
 
     func fetchCatalog(completion: @escaping (Result<[CloudDictionary], Error>) -> Void) {
@@ -1528,11 +1487,24 @@ final class Engine {
             }
             return
         }
+        if !SharedContainer.isKeyboardProcess,
+           let data = try? JSONEncoder().encode(dictionary) {
+            try? FileManager.default.createDirectory(
+                at: dictsURL, withIntermediateDirectories: true)
+            try? data.write(to: pendingImportURL,
+                            options: .atomic)
+        }
         let completion: (Result<Void, Error>) -> Void = { [weak self] result in
             if let self {
                 self.accessLock.lock()
                 self.importInProgress = false
                 self.accessLock.unlock()
+                // Import settled (success or failure): the
+                // persisted job must not re-run on launch.
+                // A paused download never reaches here --
+                // its completion stays pending until resume.
+                try? FileManager.default.removeItem(
+                    at: self.pendingImportURL)
             }
             completion(result)
         }

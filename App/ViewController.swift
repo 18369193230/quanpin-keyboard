@@ -67,6 +67,7 @@ private struct HomeView: View {
     @State private var dictionaryMessage = ""
     @State private var dictionaryProgress: Double?
     @State private var dictionaryProgressText = ""
+    @State private var dictionaryPaused = false
     @State private var modelBusy = false
     @State private var modelMessage = ""
     @State private var gramBusy = false
@@ -725,6 +726,20 @@ private struct HomeView: View {
                     if let dictionaryProgress {
                         ProgressView(value: dictionaryProgress)
                         Text(dictionaryProgressText)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        Button(dictionaryPaused
+                            ? "继续下载" : "暂停下载") {
+                            if dictionaryPaused {
+                                Engine.shared
+                                    .resumeDictionaryDownload()
+                            } else {
+                                Engine.shared
+                                    .pauseDictionaryDownload()
+                            }
+                            dictionaryPaused.toggle()
+                        }
+                        Text("下载在后台进行，退出 App 或断网都会断点续传。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }

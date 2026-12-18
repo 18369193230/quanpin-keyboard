@@ -20,7 +20,18 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                     atomically: true, encoding: .utf8)
             }
         }
+        Engine.shared.resumeBackgroundDownloads()
         return true
+    }
+
+    func application(
+        _ application: UIApplication,
+        handleEventsForBackgroundURLSession identifier: String,
+        completionHandler: @escaping () -> Void
+    ) {
+        DictionaryDownloader.shared
+            .backgroundCompletionHandler = completionHandler
+        Engine.shared.resumeBackgroundDownloads()
     }
 
 
