@@ -68,3 +68,24 @@
 - 归属机制：substrateReady 门控未失效（基底与模型已串行），峰在模型三档（score/prefix/step）同一 work item 内加载、autorelease pool 只在 item 结束排空，特化瞬时叠加；基底常驻（wordFreq/overlay mmap、学习表）为底座。
 - 修复状态：MLModel 加载统一 loadModel 一处，逐函数 autoreleasepool 排空+relief（tier/step/legacy 全走）；stagedelta 补 substrate/wordfreqRebuild 归属。留本地待审推打包，真机未验。
 - 验收法：冷启进 settings 立即复制与等 10 秒复制对照 mem/blocks，stagedelta substrate/prewarm 分开看；打字 compute 不回退。
+
+## D10 黄云被自己的下一键取消（cloudMerged=0）
+
+- 证据：2026-12-18 20:06 双拼日志 cloudReq=13、cloudOK=5、无 cloudFail/cloudMerged，即 8 次发请求后被取消、整场一次未合并；xnzl returned=9 kept=0 无归属（9 词全被 consumed>query.count 过滤）。
+- 归属机制：requestCloudDictCandidates 每键无条件 cancel+generation+1，buffer 延长容忍（部分候选落地）成死代码；分段查询全有全无，一段失败丢全部已答段；质量门两份实现（VC 私有版生产在用、CandidatePipeline 共享版只有测试调）。
+- 修复状态：延长不取消在途查询、落地后为完整 buffer 补精确查询；分段部分保留；cloudCancelled/cloudDropConsumed 计数与 dropped 归属进日志行；质量门切共享实现删私有副本。本地已改，未推未打包，真机未验。
+- 验收法：真机连续打字后停顿，日志 cloudCancelled 大幅下降、cloudMerged>0、黄云朵在候选条可见；kept=0 时 dropped 字段写明砍了什么。
+
+## D11 云端词库未校准分数压本地 exact（不刑）；学习 pin 造错音候选（现在 xnzl）
+
+- 证据：2026-12-18 20:06 日志 buxy「不刑」e=7133 压「不行」6060；xnzl（xin zai）exact 出「现在」（正读 xian zai、正码 xmzl）。合并包本体实查干净：包内无「不刑」行、「现在」只有 xmzl 正读行、buxy 本地序不行 5633>不幸 5330；本地产物 sha256 与 manifest 一致。云端接口实查 q=buxy 返回「不刑」score=5911（同码其余全 3800 地板），q=xnzl 返回 9 条全 consumed 6/8（与日志 returned=9 kept=0 对上）。
+- 归属机制：云端库（服务端独立库含 slang 层）分数未与本地量表校准，5911 过质量门 score>=4500 无条件放行，合并逻辑强云词高于本地首选即插 index 0，压过本地 exact「不行」5633，再叠学习分进 rerank。「现在」xnzl 包与云端均无此行，是学习 pin/codeCounts 在该码下造的 exact 候选。
+- 修复状态：客户端插入决策抽 CandidatePipeline.cloudInsertIndex 一处实现——本地 exact 全覆盖词占首选时云词最高 index 1、不凭未校准分数夺首选，覆盖缺口时强云词仍可 index 0；单测守三类。服务端云库 rescore+未收录收缩为数据侧根治，待排（重跑 build_cloud 会丢 slang 须合并）。本地已改，未推未打包，真机未验。
+- 验收法：真机打 buxy 类同音码，黄云词在第 2 位可见、不压本地 exact 首选；覆盖缺口码强云词仍进头部；cloudMerged>0。
+
+## D12 rerank prefill 固定宽度 32 全量重算
+
+- 证据：2026-12-18 20:06 日志 rerank avg 8.18/p95 17.45（17:20 为 5.04/8.57），score 固定形状（b16/t8/p32）成本恒定，涨幅为争用+样本构成；prefill avg 1.79、约一半次数缓存未命中，每次为 2–8 个新 token 跑满 width=32。
+- 归属机制：prefill 缓存单入口全等命中，上下文追加即未命中；无小宽度函数、无增量续算。
+- 修复状态：先补 rerankPrefillHit/Miss 计数实测命中率（本地已改）；根治为模型包加 prefix_t8/score_t4 小宽度函数或增量 prefill，需模型重导出+发包，单独排期。
+- 验收法：下一份日志 prefill 命中率可读；小宽度函数落地后 rerank-prefill/score p95 对照下降、排序不变。

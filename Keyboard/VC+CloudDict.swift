@@ -18,11 +18,28 @@ extension KeyboardViewController {
     /// the list when it lands, and any failure is silent.
     /// Only the pinyin code itself is sent.
     func requestCloudDictCandidates() {
-        cloudDictTask?.cancel()
-        cloudDictGeneration &+= 1
-        let generation = cloudDictGeneration
         let snapshot = buffer
         let quanpin = isQuanpin
+        // Extension tolerance: while a lookup is in
+        // flight for a prefix of the current buffer
+        // (same mode), let it land as partial
+        // candidates instead of cancelling it with
+        // every keystroke. The landing path re-asks
+        // for the full buffer once it stores the
+        // partial words, so exact words for the longer
+        // buffer still get their own lookup. Only a
+        // divergent/shortened buffer or a mode switch
+        // cancels.
+        if CandidatePipeline.cloudLookupSurvives(
+            inFlight: cloudDictInFlightBuffer,
+            inFlightQuanpin: cloudDictInFlightQuanpin,
+            snapshot: snapshot, quanpin: quanpin) {
+            return
+        }
+        cloudDictTask?.cancel()
+        cloudDictInFlightBuffer = nil
+        cloudDictGeneration &+= 1
+        let generation = cloudDictGeneration
         // Stored cloud words stay valid while the buffer
         // extends their snapshot: they become partial
         // candidates for the longer buffer instead of
@@ -67,6 +84,8 @@ extension KeyboardViewController {
             mergeCloudDictCandidates()
             return
         }
+        cloudDictInFlightBuffer = snapshot
+        cloudDictInFlightQuanpin = quanpin
         cloudDictTask = Task { [weak self] in
             // 120ms debounce: a pause is the trigger, not a
             // wait. The user pays traffic for these words;
@@ -142,10 +161,19 @@ extension KeyboardViewController {
             // is its own query length, so it lands as a
             // partial candidate of the full buffer.
             var fetched: [(String, CloudWord)] = []
-            do {
-                for query in queries {
-                    guard let segmentRequest =
-                        makeRequest(query) else { continue }
+            // Partial retention: one segment failing or
+            // timing out must not discard the segments
+            // that already answered (the old all-or-
+            // nothing loop threw away fetched words).
+            // Only a lookup where every segment failed
+            // counts as a failure.
+            var segmentFailures = 0
+            var lastError: Error?
+            for query in queries {
+                if Task.isCancelled { break }
+                guard let segmentRequest =
+                    makeRequest(query) else { continue }
+                do {
                     let (data, response) = try await Self
                         .cloudDictSession
                         .data(for: segmentRequest)
@@ -158,12 +186,22 @@ extension KeyboardViewController {
                     let decoded = try JSONDecoder().decode(
                         [CloudWord].self, from: data)
                     fetched += decoded.map { (query, $0) }
+                } catch {
+                    if Task.isCancelled { break }
+                    segmentFailures += 1
+                    lastError = error
                 }
-            } catch {
-                // A cancelled task is a newer buffer, not a
-                // failure: it must not arm retry suppression
-                // or pollute the failure counters.
-                guard !Task.isCancelled else { return }
+            }
+            if Task.isCancelled {
+                // A cancelled task is a divergent buffer,
+                // not a failure: it must not arm retry
+                // suppression or pollute the failure
+                // counters, but it is counted so the log
+                // can tell cancellation from failure.
+                PerfLog.recordCounter("cloudCancelled")
+                return
+            }
+            if fetched.isEmpty, segmentFailures > 0 {
                 PerfLog.recordCounter("cloudFail")
                 PerfLog.cloudLine = String(
                     format: "cloudDict: fail q=%@ mode=%@ "
@@ -171,9 +209,12 @@ extension KeyboardViewController {
                     snapshot, quanpin ? "quanpin" : "shuangpin",
                     (CFAbsoluteTimeGetCurrent() - fetchT0)
                         * 1000,
-                    String(describing: error))
+                    lastError.map {
+                        String(describing: $0)
+                    } ?? "unknown")
                 await MainActor.run {
                     if generation == self.cloudDictGeneration {
+                        self.cloudDictInFlightBuffer = nil
                         self.cloudDictRetryAfter =
                             Date().addingTimeInterval(5)
                     }
@@ -190,18 +231,41 @@ extension KeyboardViewController {
                 guard generation == self.cloudDictGeneration,
                       self.viewTreeBuilt, self.isOnScreen,
                       self.buffer.hasPrefix(snapshot),
-                      self.isQuanpin == quanpin else { return }
+                      self.isQuanpin == quanpin else {
+                    if generation
+                        == self.cloudDictGeneration {
+                        self.cloudDictInFlightBuffer = nil
+                    }
+                    return
+                }
+                self.cloudDictInFlightBuffer = nil
                 self.cloudDictBuffer = snapshot
                 self.cloudDictQuanpin = quanpin
                 // Exact matches only: long-word prefix
                 // completions from the server (条码标签 for
                 // tc'ma) are dropped, same as the local lane.
+                // Dropped completions are counted and the
+                // first one named in the log line: a
+                // returned>0 kept=0 line must say what
+                // was dropped, not just that nothing kept
+                // (2026-12-18 log: xnzl returned=9 kept=0
+                // with no attribution).
                 var seenWords = MergeTable<String, Bool>(
                     policy: .firstWins)
+                var droppedCompletions = 0
+                var firstDropped = ""
                 self.cloudDictCandidates =
                     fetched.compactMap { query, item in
+                    if item.consumed > query.count {
+                        droppedCompletions += 1
+                        if firstDropped.isEmpty {
+                            firstDropped =
+                                "\(item.word)/\(item.consumed)"
+                                + "/\(item.score)"
+                        }
+                        return nil
+                    }
                     guard !item.word.isEmpty,
-                          item.consumed <= query.count,
                           seenWords.offer(item.word, true)
                     else { return nil }
                     return Candidate(
@@ -211,54 +275,35 @@ extension KeyboardViewController {
                         score: item.score,
                         source: .cloudDict)
                 }
+                if droppedCompletions > 0 {
+                    PerfLog.recordCounter(
+                        "cloudDropConsumed",
+                        by: droppedCompletions)
+                }
                 PerfLog.cloudLine = String(
                     format: "cloudDict: ok q=%@ mode=%@ "
-                        + "ms=%.0f returned=%d kept=%d words=%@",
+                        + "ms=%.0f returned=%d kept=%d "
+                        + "dropped=%d[%@] words=%@",
                     snapshot,
                     quanpin ? "quanpin" : "shuangpin",
                     fetchMs, fetched.count,
                     self.cloudDictCandidates.count,
+                    droppedCompletions, firstDropped,
                     self.cloudDictCandidates
                         .prefix(5).map(\.text)
                         .joined(separator: "/"))
                 self.mergeCloudDictCandidates()
+                // The buffer grew past this snapshot while
+                // the lookup was in flight (extension
+                // tolerance kept it alive): the stored
+                // words are partial candidates now, and
+                // the full buffer still deserves its own
+                // exact lookup.
+                if self.buffer != snapshot {
+                    self.requestCloudDictCandidates()
+                }
             }
         }
-    }
-
-    /// Cloud quality gate, before any position claim.
-    /// Cloud scores share the local log-frequency scale,
-    /// but 98% of cloud rows sit at the 3800 floor (no
-    /// frequency evidence): offline audit of 400 sampled
-    /// two-syllable codes found floor words are mostly
-    /// junk next to a local exact word, while score>=4500
-    /// words carry real frequency. So: a strong cloud
-    /// word (score>=4500) always earns the head; a floor
-    /// word merges only into a coverage gap (no local
-    /// exact candidate for its consumed length) or as a
-    /// 3+ character exact word, where an exact cloud hit
-    /// is itself evidence. Quality first -- only then
-    /// does position get aggressive.
-    private static func cloudWordPassesGate(
-        _ cloud: Candidate, localExactConsumed: Set<Int>,
-        localFullConsumed: Set<Int>
-    ) -> Bool {
-        if cloud.score >= 4500 { return true }
-        // Floor word (no frequency evidence): only a
-        // real coverage gap earns it a slot. The gap
-        // test must not key on exact source alone --
-        // merged-engine lists carry the full reading
-        // as beam/phrase too, and a floor word slipped
-        // past the exact-only test into the rerank
-        // head next to a strong local word
-        // (1.0.13 device: floor cloud word at b13
-        // beside the exact top choice).
-        if !localExactConsumed.contains(cloud.consumed),
-           !localFullConsumed.contains(cloud.consumed) {
-            return true
-        }
-        return cloud.text.count >= 3 && cloud.score >= 3800
-            && !localFullConsumed.contains(cloud.consumed)
     }
 
     /// Merge stored cloud words into a candidate list:
@@ -296,33 +341,39 @@ extension KeyboardViewController {
         }
         let gated = cloudDictCandidates
             .filter {
-                Self.cloudWordPassesGate(
-                    $0,
+                // One gate implementation, shared with
+                // the tests (CandidatePipeline); the VC
+                // private copy drifted from it.
+                CandidatePipeline.cloudWordPassesGate(
+                    score: $0.score,
+                    textCount: $0.text.count,
+                    consumed: $0.consumed,
                     localExactConsumed: localExactConsumed,
                     localFullConsumed: localFullConsumed)
             }
             .sorted { $0.score > $1.score }
-        var insertAt = min(1, list.count)
-        // Coverage discipline: a partial-coverage
-        // cloud word merges below the best
-        // full-coverage exact / clean local candidate,
-        // never above it.
-        if gated.first.map({ $0.consumed < buffer.count })
-            == true,
-           let fullAt = list.firstIndex(where: {
-               $0.consumed == buffer.count
-                   && !$0.source.isCorrection
-           }), fullAt >= insertAt {
-            insertAt = fullAt + 1
-        }
-        if let best = gated.first,
-           best.consumed == buffer.count,
-           best.score >= 4500,
-           let top = list.first,
-           top.source == .exact,
-           best.score > top.score {
-            insertAt = 0
-        }
+        // One insertion decision, shared with the
+        // tests (CandidatePipeline.cloudInsertIndex):
+        // head position for gated words, index 0 only
+        // when no local exact word holds the top slot
+        // (cloud scores are uncalibrated against the
+        // local scale), partial words below the best
+        // full-coverage local candidate.
+        var insertAt = CandidatePipeline
+            .cloudInsertIndex(
+                bestConsumed: gated.first?.consumed,
+                bestScore: gated.first?.score ?? 0,
+                bufferCount: buffer.count,
+                listCount: list.count,
+                firstFullIndex: list.firstIndex(where: {
+                    $0.consumed == buffer.count
+                        && !$0.source.isCorrection
+                }),
+                topIsExactFull: list.first.map {
+                    $0.source == .exact
+                        && $0.consumed == buffer.count
+                } ?? false,
+                topScore: list.first?.score ?? 0)
         var merged = 0
         for cloud in gated {
             guard merged < 3,

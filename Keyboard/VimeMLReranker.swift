@@ -897,8 +897,15 @@ final class VimeMLReranker {
         if !prefillTokens.isEmpty {
             if let hit = cachedPrefill,
                hit.tokens == prefillTokens {
+                // Hit/miss counters: prefill is a fixed
+                // width-32 inference on every context
+                // change, and the log could not tell a
+                // hit-rate drop from ANE contention
+                // (2026-12-18 log rerank p95 17.45).
+                PerfLog.recordCounter("rerankPrefillHit")
                 cache = (hit.key, hit.value)
             } else if aneMode {
+                PerfLog.recordCounter("rerankPrefillMiss")
                 if cachePrefill {
                     // Drop the stale KV before allocating
                     // the new one: holding both through the
@@ -920,6 +927,7 @@ final class VimeMLReranker {
                                      cache.value)
                 }
             } else if let prefixModel {
+                PerfLog.recordCounter("rerankPrefillMiss")
                 if cachePrefill { cachedPrefill = nil }
                 cache = try prefill(model: prefixModel,
                                     tokens: prefillTokens)

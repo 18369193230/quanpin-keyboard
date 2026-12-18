@@ -174,6 +174,7 @@ extension KeyboardViewController {
         cloudDictGeneration &+= 1
         cloudDictTask?.cancel()
         cloudDictTask = nil
+        cloudDictInFlightBuffer = nil
         // Clipboard poll/observer and the paste offer
         // are on-screen state: viewWillDisappear cleared
         // them, but the shedOther/pressure paths reached
@@ -541,6 +542,7 @@ extension KeyboardViewController {
         sentenceTask?.cancel()
         cloudDictTask?.cancel()
         cloudDictTask = nil
+        cloudDictInFlightBuffer = nil
         cloudDictCandidates = []
         cloudDictBuffer = nil
         GramModel.shared.trimFragmentCache(full: full)

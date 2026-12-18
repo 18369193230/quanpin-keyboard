@@ -77,6 +77,72 @@ final class PipelineTests: XCTestCase {
                 localFullConsumed: [4]))
     }
 
+    func testCloudInsert_strongCloudBesideLocalExact_headNotTop() {
+        // Uncalibrated cloud score (5911) above the
+        // local exact top word (5633): visible at
+        // index 1, never displaces the exact word.
+        XCTAssertEqual(CandidatePipeline
+            .cloudInsertIndex(
+                bestConsumed: 4, bestScore: 5911,
+                bufferCount: 4, listCount: 20,
+                firstFullIndex: 0,
+                topIsExactFull: true, topScore: 5633), 1)
+    }
+
+    func testCloudInsert_strongCloudInCoverageGap_top() {
+        // No local exact word on top: a strong
+        // full-coverage cloud word earns index 0.
+        XCTAssertEqual(CandidatePipeline
+            .cloudInsertIndex(
+                bestConsumed: 4, bestScore: 5911,
+                bufferCount: 4, listCount: 20,
+                firstFullIndex: 0,
+                topIsExactFull: false, topScore: 4000), 0)
+    }
+
+    func testCloudInsert_partialCloud_belowFullLocal() {
+        XCTAssertEqual(CandidatePipeline
+            .cloudInsertIndex(
+                bestConsumed: 4, bestScore: 5911,
+                bufferCount: 8, listCount: 20,
+                firstFullIndex: 2,
+                topIsExactFull: false, topScore: 4000), 3)
+    }
+
+    func testCloudLookup_extensionSurvives() {
+        // Buffer only extends the in-flight snapshot:
+        // the lookup must not be cancelled by the
+        // next keystroke (2026-12-18 log: 8 of 13
+        // requests cancelled, cloudMerged=0).
+        XCTAssertTrue(CandidatePipeline
+            .cloudLookupSurvives(
+                inFlight: "xnzl", inFlightQuanpin: false,
+                snapshot: "xnzlbuxy", quanpin: false))
+        XCTAssertTrue(CandidatePipeline
+            .cloudLookupSurvives(
+                inFlight: "xnzl", inFlightQuanpin: false,
+                snapshot: "xnzl", quanpin: false))
+    }
+
+    func testCloudLookup_divergentOrModeSwitch_cancels() {
+        XCTAssertFalse(CandidatePipeline
+            .cloudLookupSurvives(
+                inFlight: "xnzl", inFlightQuanpin: false,
+                snapshot: "xnz", quanpin: false))
+        XCTAssertFalse(CandidatePipeline
+            .cloudLookupSurvives(
+                inFlight: "xnzl", inFlightQuanpin: false,
+                snapshot: "buxy", quanpin: false))
+        XCTAssertFalse(CandidatePipeline
+            .cloudLookupSurvives(
+                inFlight: "xnzl", inFlightQuanpin: false,
+                snapshot: "xnzlbuxy", quanpin: true))
+        XCTAssertFalse(CandidatePipeline
+            .cloudLookupSurvives(
+                inFlight: nil, inFlightQuanpin: false,
+                snapshot: "xnzl", quanpin: false))
+    }
+
     func testPipeline_alreadyOrdered_unchanged() {
         let list = [cand("什么", 4), cand("甚么", 4),
                     cand("神", 2)]

@@ -240,6 +240,15 @@ final class KeyboardViewController: UIInputViewController {
         return URLSession(configuration: config)
     }()
     var cloudDictGeneration = 0
+    /// Buffer snapshot of the in-flight cloud lookup, if
+    /// any. A newer buffer that merely extends it must
+    /// not cancel the lookup: the response lands as
+    /// partial candidates for the longer buffer (the
+    /// unconditional cancel made that landing path dead
+    /// code -- 2026-12-18 log: 13 requests, 5 landed,
+    /// 8 cancelled by the next keystroke).
+    var cloudDictInFlightBuffer: String?
+    var cloudDictInFlightQuanpin = false
     var cloudDictBuffer: String?
     /// Mode the stored cloud candidates were fetched for;
     /// the same buffer string means different words in the

@@ -118,6 +118,58 @@ enum CandidatePipeline {
             && !localFullConsumed.contains(consumed)
     }
 
+    /// Where gated cloud words enter the list. Head
+    /// position (index 1) is the aggressive claim a
+    /// gated word earns; index 0 additionally requires
+    /// that no local exact full-coverage word holds
+    /// the top slot. Cloud scores are not calibrated
+    /// against the local scale (2026-12-18 log: a
+    /// cloud row scored 5911 for a rare homophone and
+    /// displaced the local exact top word at 5633),
+    /// so an uncalibrated cloud score never outranks
+    /// a local exact word on score alone; it still
+    /// lands at index 1, visible. A partial-coverage
+    /// cloud word merges below the best full-coverage
+    /// local candidate. Pure form for tests.
+    static func cloudInsertIndex(
+        bestConsumed: Int?, bestScore: Int,
+        bufferCount: Int, listCount: Int,
+        firstFullIndex: Int?,
+        topIsExactFull: Bool, topScore: Int
+    ) -> Int {
+        var insertAt = min(1, listCount)
+        if let bestConsumed, bestConsumed < bufferCount,
+           let firstFullIndex,
+           firstFullIndex >= insertAt {
+            insertAt = firstFullIndex + 1
+        }
+        if bestConsumed == bufferCount,
+           bestScore >= 4500,
+           listCount > 0,
+           !topIsExactFull,
+           bestScore > topScore {
+            insertAt = 0
+        }
+        return insertAt
+    }
+
+    /// Cloud lookup extension tolerance: an in-flight
+    /// lookup survives while the buffer only extends
+    /// its snapshot in the same mode (the response
+    /// lands as partial candidates); a divergent or
+    /// shortened buffer, or a mode switch, cancels.
+    /// Pure form for tests; the VC owns the task.
+    static func cloudLookupSurvives(
+        inFlight: String?, inFlightQuanpin: Bool,
+        snapshot: String, quanpin: Bool
+    ) -> Bool {
+        guard let inFlight,
+              inFlightQuanpin == quanpin else {
+            return false
+        }
+        return snapshot.hasPrefix(inFlight)
+    }
+
     /// Pure predicate form for tests.
     static func invariantHolds(
         _ list: [Candidate], bufferCount: Int
