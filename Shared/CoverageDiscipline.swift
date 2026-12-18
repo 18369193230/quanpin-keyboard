@@ -43,7 +43,19 @@ enum CoverageDiscipline {
         var partial: [T] = []
         full.reserveCapacity(list.count)
         for item in list {
-            if candidate(item)?.consumed == bufferCount {
+            // Gated cloud-dict words keep the head slot
+            // the merge gave them even when partial:
+            // they are segment words for a longer
+            // buffer, and sinking them below every
+            // full-coverage row buried them at rank 13+
+            // where the strip never shows them
+            // (2026-12-18: cloudMerged=16, no yellow
+            // visible). The gate already decided the
+            // word earned visibility; coverage order
+            // for every other lane is unchanged.
+            if let cand = candidate(item),
+               cand.consumed == bufferCount
+                   || cand.source == .cloudDict {
                 full.append(item)
             } else {
                 partial.append(item)

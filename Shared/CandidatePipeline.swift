@@ -43,7 +43,8 @@ enum CandidatePipeline {
         #if DEBUG
         var seenPartial = false
         for c in list {
-            if c.consumed == bufferCount {
+            if c.consumed == bufferCount
+                || c.source == .cloudDict {
                 assert(!seenPartial,
                        "full \(c.text) behind partial")
             } else {
@@ -170,13 +171,42 @@ enum CandidatePipeline {
         return snapshot.hasPrefix(inFlight)
     }
 
+    /// Indices of local candidates the cloud lookup
+    /// also returned (same text, same consumed).
+    /// Confirmation is marker-only: no gate, no
+    /// position claim, no score change -- the cloud
+    /// returning the local word is itself the
+    /// evidence the user paid traffic for. Pure form
+    /// for tests; the VC applies the flags.
+    static func cloudConfirmedIndices(
+        list: [Candidate], cloudWords: [Candidate]
+    ) -> Set<Int> {
+        var cloudKeys = Set<String>()
+        for word in cloudWords {
+            cloudKeys.insert(
+                "\(word.consumed)\u{1}\(word.text)")
+        }
+        var out = Set<Int>()
+        for (index, cand) in list.enumerated()
+        where cand.source != .cloudDict
+            && cloudKeys.contains(
+                "\(cand.consumed)\u{1}\(cand.text)") {
+            out.insert(index)
+        }
+        return out
+    }
+
     /// Pure predicate form for tests.
     static func invariantHolds(
         _ list: [Candidate], bufferCount: Int
     ) -> Bool {
         var seenPartial = false
         for c in list {
-            if c.consumed == bufferCount {
+            // Cloud-dict words hold a head slot by
+            // gate decision, partial or not (see
+            // CoverageDiscipline).
+            if c.consumed == bufferCount
+                || c.source == .cloudDict {
                 if seenPartial { return false }
             } else {
                 seenPartial = true

@@ -143,6 +143,40 @@ final class PipelineTests: XCTestCase {
                 snapshot: "xnzl", quanpin: false))
     }
 
+    func testFinalize_cloudPartial_keepsHeadSlot() {
+        // Gated cloud segment word inserted at index 1
+        // for a longer buffer must not sink below
+        // every full-coverage row (2026-12-18:
+        // cloudMerged=16, yellow buried at rank 13).
+        var cloud = cand("试师", 4)
+        cloud.source = .cloudDict
+        let list = [cand("实施侵害", 7), cloud,
+                    cand("事实亲和", 7), cand("事", 2)]
+        let out = CandidatePipeline.finalize(
+            list, bufferCount: 7)
+        XCTAssertEqual(out.map(\.text),
+                       ["实施侵害", "试师",
+                        "事实亲和", "事"])
+        XCTAssertTrue(CandidatePipeline.invariantHolds(
+            out, bufferCount: 7))
+    }
+
+    func testCloudConfirmed_duplicateLocalWord_marked() {
+        // Cloud returns the local top word: marker
+        // only, same text+consumed required.
+        let list = [cand("省市县", 6), cand("省市先", 6),
+                    cand("省市", 4)]
+        var dup = cand("省市县", 6)
+        dup.source = .cloudDict
+        var wrongConsumed = cand("省市", 6)
+        wrongConsumed.source = .cloudDict
+        let idx = CandidatePipeline
+            .cloudConfirmedIndices(
+                list: list,
+                cloudWords: [dup, wrongConsumed])
+        XCTAssertEqual(idx, [0])
+    }
+
     func testPipeline_alreadyOrdered_unchanged() {
         let list = [cand("什么", 4), cand("甚么", 4),
                     cand("神", 2)]

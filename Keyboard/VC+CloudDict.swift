@@ -325,6 +325,17 @@ extension KeyboardViewController {
               buffer.hasPrefix(stored),
               !cloudDictCandidates.isEmpty
         else { return 0 }
+        // Confirmation marking first: a cloud word
+        // that duplicates a local candidate flags it
+        // for the yellow marker (order/score/source
+        // unchanged), so a lookup confirming the
+        // local word is visible instead of silent.
+        for index in CandidatePipeline
+            .cloudConfirmedIndices(
+                list: list,
+                cloudWords: cloudDictCandidates) {
+            list[index].cloudConfirmed = true
+        }
         var seen = MergeTable<String, Bool>(
             policy: .firstWins)
         var localExactConsumed = Set<Int>()

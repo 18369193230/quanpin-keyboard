@@ -43,6 +43,18 @@ struct Candidate {
     let consumed: Int
     let score: Int
     var source: Source = .exact
+    /// The cloud dictionary also returned this exact
+    /// word (same text, same consumed) for the current
+    /// buffer. Provenance for the yellow marker only:
+    /// source, score and order stay local, so rerank
+    /// grouping and learning are untouched. Without
+    /// it, a cloud lookup that confirms the local top
+    /// word is invisible and the traffic looks wasted
+    /// (2026-12-18: cloudMerged=16, no yellow seen).
+    var cloudConfirmed = false
+    var showsCloudMarker: Bool {
+        source == .cloudDict || cloudConfirmed
+    }
 }
 
 /// One cloud dictionary in the catalog hosted at jtcdm.xyz/shuangpin/.

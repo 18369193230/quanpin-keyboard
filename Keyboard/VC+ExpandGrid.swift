@@ -621,7 +621,7 @@ extension KeyboardViewController {
             // single-character cells comfortably tappable.
             let cellWidth = min(
                 gridWidth, max(52, ceil(textWidth) + 28
-                    + (candidate.source == .cloudDict
+                    + (candidate.showsCloudMarker
                         ? 14 : 0)))
             if currentRow != nil, usedWidth + cellWidth > gridWidth {
                 flushRow()
@@ -640,7 +640,7 @@ extension KeyboardViewController {
             styleStripButton(button, title: candidate.text,
                              green: false, semibold: false,
                              keepAttributed:
-                                candidate.source == .cloudDict)
+                                candidate.showsCloudMarker)
             button.resetWord = candidate.text
             button.didLongPressReset = false
             // Whole cell must be a real touch surface, not just
@@ -657,7 +657,7 @@ extension KeyboardViewController {
             if offset == 0, !expandSingleOnly {
                 button.setTitleColor(primaryTextColor, for: .normal)
             }
-            if candidate.source == .cloudDict {
+            if candidate.showsCloudMarker {
                 let attributed = cloudDictAttributedTitle(
                     candidate.text, font: font,
                     color: offset == 0 && !expandSingleOnly
@@ -1004,7 +1004,7 @@ extension KeyboardViewController {
         // main-thread cost (strip p95 spike source). Same text +
         // consumed = same tap behaviour, skip the rebuild.
         let visibleSignature = candidates.prefix(20)
-            .map { "\($0.text)\u{2}\($0.consumed)\u{2}\($0.source)" }
+            .map { "\($0.text)\u{2}\($0.consumed)\u{2}\($0.source)\u{2}\($0.cloudConfirmed)" }
             .joined(separator: "\u{1}")
         if visibleSignature == lastVisibleSignature,
            !candidateScroll.isHidden {
@@ -1016,8 +1016,8 @@ extension KeyboardViewController {
             styleStripButton(button, title: candidate.text,
                              green: index == 0, semibold: index == 0,
                              keepAttributed:
-                                candidate.source == .cloudDict)
-            if candidate.source == .cloudDict {
+                                candidate.showsCloudMarker)
+            if candidate.showsCloudMarker {
                 let attributed = cloudDictAttributedTitle(
                     candidate.text,
                     font: index == 0
