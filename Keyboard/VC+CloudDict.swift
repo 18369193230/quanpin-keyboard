@@ -352,6 +352,11 @@ extension KeyboardViewController {
         }
         let gated = cloudDictCandidates
             .filter {
+                CandidatePipeline.cloudWordStillRelevant(
+                    consumed: $0.consumed,
+                    bufferCount: buffer.count)
+            }
+            .filter {
                 // One gate implementation, shared with
                 // the tests (CandidatePipeline); the VC
                 // private copy drifted from it.

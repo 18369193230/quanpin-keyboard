@@ -196,6 +196,21 @@ enum CandidatePipeline {
         return out
     }
 
+    /// A stored cloud word expires once the buffer
+    /// has grown more than two syllables (4 letters)
+    /// past what it consumes: extension tolerance
+    /// keeps the lookup alive, but its segment words
+    /// otherwise squat in the head slots while the
+    /// user types a longer phrase (2026-12-19 log:
+    /// 式神/十神 c4 still ranks 2-3 at buffer 10
+    /// while typing 是什么样子）. Full-coverage and
+    /// near-segment words are unaffected.
+    static func cloudWordStillRelevant(
+        consumed: Int, bufferCount: Int
+    ) -> Bool {
+        bufferCount - consumed <= 4
+    }
+
     /// Pure predicate form for tests.
     static func invariantHolds(
         _ list: [Candidate], bufferCount: Int

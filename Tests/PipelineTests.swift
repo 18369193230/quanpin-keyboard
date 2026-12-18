@@ -177,6 +177,23 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(idx, [0])
     }
 
+    func testCloudWord_expiryPastTwoSyllables() {
+        // Segment word c4: relevant through buffer 8,
+        // expired at buffer 9+ (stale head squatting).
+        XCTAssertTrue(CandidatePipeline
+            .cloudWordStillRelevant(
+                consumed: 4, bufferCount: 4))
+        XCTAssertTrue(CandidatePipeline
+            .cloudWordStillRelevant(
+                consumed: 4, bufferCount: 8))
+        XCTAssertFalse(CandidatePipeline
+            .cloudWordStillRelevant(
+                consumed: 4, bufferCount: 9))
+        XCTAssertTrue(CandidatePipeline
+            .cloudWordStillRelevant(
+                consumed: 10, bufferCount: 10))
+    }
+
     func testPipeline_alreadyOrdered_unchanged() {
         let list = [cand("什么", 4), cand("甚么", 4),
                     cand("神", 2)]
