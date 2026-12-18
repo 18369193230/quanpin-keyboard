@@ -153,18 +153,26 @@ final class EnglishWordList {
                 }
                 if previousStart >= 0 {
                     // previous lowercase must sort before this.
+                    // (No early return on the deciding byte:
+                    // it would skip the index append below and
+                    // leave only the first line searchable.)
                     var i = 0
                     let prevLength = previousEnd - previousStart
                     let length = end - start
+                    var ordered: Bool?
                     while i < prevLength, i < length {
                         var a = raw[previousStart + i]
                         var b = raw[start + i]
                         if a >= 65, a <= 90 { a += 32 }
                         if b >= 65, b <= 90 { b += 32 }
-                        if a != b { return a < b }
+                        if a != b { ordered = a < b; break }
                         i += 1
                     }
-                    if prevLength >= length { return false }
+                    if let ordered {
+                        if !ordered { return false }
+                    } else if prevLength >= length {
+                        return false
+                    }
                 }
                 previousStart = start
                 previousEnd = end
