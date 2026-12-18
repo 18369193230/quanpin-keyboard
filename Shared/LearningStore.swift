@@ -41,7 +41,12 @@ enum LearningStore {
         if table.values.reduce(0, { $0 + $1.count }) > leafCap {
             pruned = true
             for key in Array(table.keys) {
-                table[key] = table[key]?.filter { $0.value >= 2 }
+                // Snapshot first: subscript-assign with
+                // RHS reading the same table is an
+                // overlapping modify/read access.
+                if let row = table[key] {
+                    table[key] = row.filter { $0.value >= 2 }
+                }
                 if table[key]?.isEmpty == true {
                     table[key] = nil
                 }

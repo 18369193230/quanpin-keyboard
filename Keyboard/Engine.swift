@@ -3956,19 +3956,28 @@ final class Engine {
             for context in Array(contextCounts.keys) {
                 for code in Array(
                     (contextCounts[context] ?? [:]).keys) {
-                    contextCounts[context]?[code] =
-                        contextCounts[context]?[code]?.filter {
-                            keep.contains(
-                                context + "\u{1}" + code
-                                    + "\u{1}" + $0.key)
-                        }
-                    contextCountTimes[context]?[code] =
-                        contextCountTimes[context]?[code]?
-                            .filter {
+                    // Snapshot before subscript-assign:
+                    // RHS reading the same class property
+                    // is an overlapping modify/read access
+                    // (exclusivity trap, 1.0.35 crash x8
+                    // once leafCount passed 5000).
+                    if let row = contextCounts[context]?[code] {
+                        contextCounts[context]?[code] =
+                            row.filter {
                                 keep.contains(
                                     context + "\u{1}" + code
                                         + "\u{1}" + $0.key)
                             }
+                    }
+                    if let row =
+                        contextCountTimes[context]?[code] {
+                        contextCountTimes[context]?[code] =
+                            row.filter {
+                                keep.contains(
+                                    context + "\u{1}" + code
+                                        + "\u{1}" + $0.key)
+                            }
+                    }
                     if contextCounts[context]?[code]?.isEmpty
                         == true {
                         contextCounts[context]?
