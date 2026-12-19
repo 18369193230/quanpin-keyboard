@@ -3037,7 +3037,7 @@ final class QuanpinEngine {
         // state carries the corrected flag) only where
         // correction intent is established by the
         // caller, touching the illegal region.
-        let corrRegion = corrected
+        let corrRegion = corrected || allowInitials
             ? uncoveredPositions(buf) : []
         var prefReach = [Bool](repeating: false,
                                count: n + 1)
@@ -3934,8 +3934,10 @@ final class QuanpinEngine {
                 let span = String(chars[pos..<end])
                 let edges = spanWords(
                     span, forBeam: true,
-                    allowInitials: allowInitials
-                        || seg != nil,
+                    allowInitials: seg != nil
+                        || (allowInitials && corrRegion
+                            .contains { pos <= $0
+                                && $0 < end }),
                     knownSeg: seg,
                     // Weak composition tier only on a
                     // cleanly segmentable buffer: on an
@@ -4750,9 +4752,7 @@ final class QuanpinEngine {
                 // applies), or segmentable probe buffer.
                 let corrIntent = n >= 5 && (
                     (segs.isEmpty && coverage * 2 >= n
-                     && !fullExactCoverage
-                     && !typingInProgress(
-                         buf, exactFull: fullExactCoverage))
+                     && !fullExactCoverage)
                     || (!segs.isEmpty && !fullExactCoverage
                         && (knownSeg.map { $0.count <= 6 }
                             ?? (n <= Self.typoSegMaxLetters))))
@@ -4838,6 +4838,16 @@ final class QuanpinEngine {
                     intercept = jianpin
                         ? base
                         : base * (n - coverage) / n
+                } else if segs.isEmpty && !jianpin
+                    && coverage >= n - 2
+                    && typingInProgress(
+                        buf, exactFull: fullExactCoverage) {
+                    // Dangling tail (xu qiu wen + d):
+                    // composition intent, intercept
+                    // scaled by coverage instead of
+                    // the 3400 cliff at the last key.
+                    intercept = Self.segBeamIntercept
+                        * coverage / n
                 } else if !segs.isEmpty && !exactExists {
                     // Segmentable, no exact whole word:
                     // composition intent, beam onto the
@@ -4877,6 +4887,8 @@ final class QuanpinEngine {
                     scaledIntercept = intercept
                 }
                 let uncovPenalty = segs.isEmpty && !jianpin
+                    && !(coverage >= n - 2
+                         && intercept != 0)
                     ? Self.beamUncovWeight * (n - coverage)
                     : 0
                 // Known boundaries are decoder evidence:
