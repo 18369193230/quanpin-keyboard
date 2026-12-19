@@ -1098,8 +1098,8 @@ final class VimeMLReranker {
                 .map(\.intValue)
             for (row, item) in rows.enumerated() {
                 var sum = 0.0
-                for t in absorb
-                    ..<absorb + item.suffix.count {
+                for t in absorb ..< (absorb
+                    + item.suffix.count) {
                     sum += Double(logPtr[
                         row * logStrides[0]
                             + t * logStrides[1]])
@@ -1112,8 +1112,8 @@ final class VimeMLReranker {
             // rather than failing rerank closed.
             for (row, item) in rows.enumerated() {
                 var sum = 0.0
-                for t in absorb
-                    ..<absorb + item.suffix.count {
+                for t in absorb ..< (absorb
+                    + item.suffix.count) {
                     sum += logprobs[[row, t] as [NSNumber]]
                         .doubleValue
                 }
