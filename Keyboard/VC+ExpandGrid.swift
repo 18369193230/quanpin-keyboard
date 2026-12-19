@@ -465,7 +465,11 @@ extension KeyboardViewController {
             // position in the grid instead of at the
             // tail of the head.
             do {
-                let stripTexts = Set(candidates.map(\.text))
+                var stripTexts = Set<String>()
+                stripTexts.reserveCapacity(candidates.count)
+                for candidate in candidates {
+                    stripTexts.insert(candidate.text)
+                }
                 var gatedClouds: [(Int, Candidate)] = []
                 for (offset, candidate)
                     in baseCandidates.enumerated()
@@ -473,9 +477,15 @@ extension KeyboardViewController {
                     && !stripTexts.contains(candidate.text) {
                     gatedClouds.append((offset, candidate))
                 }
-                let gatedOffsets = Set(
-                    gatedClouds.map { $0.0 })
+                var gatedOffsets = Set<Int>()
+                gatedOffsets.reserveCapacity(
+                    gatedClouds.count)
+                for gated in gatedClouds {
+                    gatedOffsets.insert(gated.0)
+                }
                 var byText: [String: [Candidate]] = [:]
+                byText.reserveCapacity(
+                    baseCandidates.count)
                 for (offset, candidate)
                     in baseCandidates.enumerated()
                 where !gatedOffsets.contains(offset) {
@@ -544,14 +554,20 @@ extension KeyboardViewController {
         let singleConsumed = isQuanpin
             ? (quanpinBoundaries.first?.consumed ?? 1)
             : (filterBuffer.count == 1 ? 1 : 2)
-        let shown = expandSingleOnly
+        // Single-char tab materialises (offset,
+        // candidate) pairs; the full grid reads
+        // baseCandidates in place (offset == index)
+        // instead of copying ~800 tuples per rebuild.
+        let shown: [(Int, Candidate)] = expandSingleOnly
             ? baseCandidates
                 .filter {
                     $0.text.count == 1
                         && $0.consumed == singleConsumed
                 }
                 .enumerated().map { ($0.offset, $0.element) }
-            : baseCandidates.enumerated().map { ($0.offset, $0.element) }
+            : []
+        let shownCount = expandSingleOnly
+            ? shown.count : baseCandidates.count
         // WeChat-style variable cell widths at a fixed 20pt font:
         // long candidates take a wider cell instead of shrinking.
         // Cell width is the measured text width plus moderate
@@ -623,9 +639,11 @@ extension KeyboardViewController {
         var buildExpandChunk: (() -> Void)!
         buildExpandChunk = { [weak self] in
         guard let self else { return }
-        let chunkEnd = min(shown.count, shownIndex + 30)
+        let chunkEnd = min(shownCount, shownIndex + 30)
         while shownIndex < chunkEnd {
-            let (offset, candidate) = shown[shownIndex]
+            let (offset, candidate) = expandSingleOnly
+                ? shown[shownIndex]
+                : (shownIndex, baseCandidates[shownIndex])
             shownIndex += 1
             let semibold = offset == 0 && !expandSingleOnly
             let font = semibold ? Self.stripFontSemibold
@@ -737,7 +755,7 @@ extension KeyboardViewController {
             currentRow?.addArrangedSubview(button)
             usedWidth += cellWidth
         }
-        if shownIndex < shown.count {
+        if shownIndex < shownCount {
             if shownIndex < cellBudget {
                 // Idle drive: next chunk on a later
                 DispatchQueue.main.asyncAfter(

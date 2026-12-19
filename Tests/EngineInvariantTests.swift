@@ -132,4 +132,48 @@ final class EngineInvariantTests: XCTestCase {
                    "daxtug", "gszori",
                    "jyjifavj", "womfdajw"])
     }
+
+    // Overlay retirement gate. Version comparison is
+    // lexicographic, which is chronological only for
+    // the zero-padded date format packs ship in;
+    // these cases pin that assumption (2026.12.9.1
+    // unpadded would sort after 2026.12.18.1).
+    func testOverlayRetired_gateBoundaries() {
+        // At cap + at base floor: retired.
+        XCTAssertTrue(Engine.overlayRetired(
+            id: "natural-expand",
+            version: "2026.12.16.1",
+            baseVersion: "2026.12.18.1"))
+        XCTAssertTrue(Engine.overlayRetired(
+            id: "natural-symbols",
+            version: "2026.12.18.1",
+            baseVersion: "2026.12.20.1"))
+        XCTAssertTrue(Engine.overlayRetired(
+            id: "natural-expand",
+            version: "2026.12.09.3",
+            baseVersion: "2027.01.01.1"))
+        // Base below the merged pack: keep overlay.
+        XCTAssertFalse(Engine.overlayRetired(
+            id: "natural-expand",
+            version: "2026.12.16.1",
+            baseVersion: "2026.12.17.9"))
+        // Newer than the verified merge: keep.
+        XCTAssertFalse(Engine.overlayRetired(
+            id: "natural-expand",
+            version: "2026.12.16.2",
+            baseVersion: "2026.12.18.1"))
+        XCTAssertFalse(Engine.overlayRetired(
+            id: "natural-symbols",
+            version: "2026.12.19.1",
+            baseVersion: "2026.12.20.1"))
+        // Unverified packs never retire; blank
+        // version (already retired) stays put.
+        XCTAssertFalse(Engine.overlayRetired(
+            id: "natural-adult",
+            version: "2026.12.01.1",
+            baseVersion: "2026.12.18.1"))
+        XCTAssertFalse(Engine.overlayRetired(
+            id: "natural-expand", version: "",
+            baseVersion: "2026.12.18.1"))
+    }
 }

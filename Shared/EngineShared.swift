@@ -321,6 +321,11 @@ struct HalfEvictingCache<Key: Hashable, Value> {
     /// the hot half and the next keys recomputed it --
     /// qpQuery sat at 432/512 in the 1.0.12 log).
     private var order: [(Key, Int)] = []
+    /// Consumed prefix of `order` (eviction advances
+    /// this instead of copying the live suffix into a
+    /// fresh array); compactOrder / the eviction
+    /// rebase below keep capacity bounded.
+    private var orderHead = 0
     private var nextStamp = 0
     private let limit: Int
     /// Byte bound atop the entry bound: row lists
@@ -361,7 +366,9 @@ struct HalfEvictingCache<Key: Hashable, Value> {
             nextStamp &+= 1
             storage[key] = (newValue, cost, nextStamp)
             order.append((key, nextStamp))
-            if order.count > limit * 2 { compactOrder() }
+            if order.count - orderHead > limit * 2 {
+                compactOrder()
+            }
             totalCost += cost
             // Overwrite path used to bypass the byte
             // cap entirely (only new keys checked):
@@ -394,12 +401,15 @@ struct HalfEvictingCache<Key: Hashable, Value> {
         entry.stamp = nextStamp
         storage[key] = entry
         order.append((key, nextStamp))
-        if order.count > limit * 2 { compactOrder() }
+        if order.count - orderHead > limit * 2 {
+            compactOrder()
+        }
     }
 
     mutating func removeAll() {
         storage = [:]
         order = []
+        orderHead = 0
         totalCost = 0
     }
 
@@ -429,11 +439,21 @@ struct HalfEvictingCache<Key: Hashable, Value> {
         // so evicting to limit/2 returned nothing.
         evictOldestHalf(target: storage.count / 2,
                         byteTarget: totalCost / 2)
-        // Rebuild at trimmed size: buckets/order keep
-        // peak capacity after eviction otherwise.
-        storage = Dictionary(
-            uniqueKeysWithValues: storage.map { ($0.key, $0.value) })
-        order = Array(order)
+        // Rebuild only when capacity is far above
+        // count: every-trim rebuild copied the whole
+        // cache; never rebuilding pins peak buckets.
+        // 4x bounds post-trim capacity/count.
+        if storage.capacity > max(64, storage.count * 4) {
+            storage = Dictionary(
+                uniqueKeysWithValues: storage.map {
+                    ($0.key, $0.value)
+                })
+        }
+        let live = order.count - orderHead
+        if order.capacity > max(64, live * 4) {
+            order = Array(order[orderHead...])
+            orderHead = 0
+        }
     }
 
     private mutating func evictOldestHalf(
@@ -441,7 +461,7 @@ struct HalfEvictingCache<Key: Hashable, Value> {
     ) {
         let target = target ?? limit / 2
         let byteTarget = byteTarget ?? byteLimit / 2
-        var consumed = 0
+        var consumed = orderHead
         while (storage.count > target || totalCost > byteTarget),
               consumed < order.count {
             let (key, stamp) = order[consumed]
@@ -451,8 +471,14 @@ struct HalfEvictingCache<Key: Hashable, Value> {
             }
             consumed += 1
         }
-        if consumed > 0 {
-            order = Array(order.dropFirst(consumed))
+        orderHead = consumed
+        // Rebase when the dead prefix is half the
+        // buffer: in-place memmove, capacity stays
+        // ~2x the live window (bounded at limit*2).
+        if orderHead >= 1024,
+           orderHead * 2 >= order.count {
+            order.removeFirst(orderHead)
+            orderHead = 0
         }
     }
 
@@ -460,12 +486,13 @@ struct HalfEvictingCache<Key: Hashable, Value> {
         var seen = Set<Key>()
         var kept: [(Key, Int)] = []
         kept.reserveCapacity(storage.count)
-        for (key, stamp) in order.reversed()
+        for (key, stamp) in order[orderHead...].reversed()
         where storage[key]?.stamp == stamp
             && seen.insert(key).inserted {
             kept.append((key, stamp))
         }
         order = kept.reversed()
+        orderHead = 0
     }
 }
 

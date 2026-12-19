@@ -140,8 +140,9 @@ final class DictionaryDB {
     /// statement-cache keys stay few.
     static func entriesSQL(columns: String,
                            condition: String,
+                           from: String = "entries",
                            ordered: Bool = true) -> String {
-        "SELECT \(columns) FROM entries WHERE \(condition)"
+        "SELECT \(columns) FROM \(from) WHERE \(condition)"
             + (ordered ? " ORDER BY score DESC" : "")
             + " LIMIT ?"
     }

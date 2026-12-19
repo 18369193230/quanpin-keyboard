@@ -895,18 +895,44 @@ final class VimeMLReranker {
         // suffix[:-1] and reads log P(suffix) per position.
         var cache: (key: MLMultiArray, value: MLMultiArray)?
         let prefillTokens = Array(prefix.dropLast())
+        // KV reuse (CandidatePipeline.prefillReuse),
+        // narrow ANE batch only; wide/legacy keep
+        // exact-hit behaviour.
+        var prefixLengthValue = prefillTokens.count
+        var absorb = 0
         if !prefillTokens.isEmpty {
-            if let hit = cachedPrefill,
-               hit.tokens == prefillTokens {
-                // Hit/miss counters: prefill is a fixed
+            if aneMode, cachePrefill,
+               let hit = cachedPrefill,
+               let reuse = CandidatePipeline.prefillReuse(
+                   cached: hit.tokens,
+                   prefill: prefillTokens,
+                   maxSuffix: maxSuffix0) {
+                // Hit split counters: prefill is a fixed
                 // width-32 inference on every context
                 // change, and the log could not tell a
                 // hit-rate drop from ANE contention
                 // (2026-12-18 log rerank p95 17.45).
-                PerfLog.recordCounter("rerankPrefillHit")
+                let kind = reuse.absorb > 0
+                    ? "rerankPrefillAbsorb"
+                    : hit.tokens.count
+                        == prefillTokens.count
+                        ? "rerankPrefillEqual"
+                        : "rerankPrefillShrink"
+                PerfLog.recordCounters([
+                    ("rerankPrefillHit", 1), (kind, 1)])
+                cache = (hit.key, hit.value)
+                prefixLengthValue = reuse.prefixLength
+                absorb = reuse.absorb
+            } else if let hit = cachedPrefill,
+               hit.tokens == prefillTokens {
+                PerfLog.recordCounters([
+                    ("rerankPrefillHit", 1),
+                    ("rerankPrefillEqual", 1)])
                 cache = (hit.key, hit.value)
             } else if aneMode {
-                PerfLog.recordCounter("rerankPrefillMiss")
+                PerfLog.recordCounters([
+                    ("rerankPrefillMiss", 1),
+                    ("rerankPrefillRefresh", 1)])
                 if cachePrefill {
                     // Drop the stale KV before allocating
                     // the new one: holding both through the
@@ -928,7 +954,9 @@ final class VimeMLReranker {
                                      cache.value)
                 }
             } else if let prefixModel {
-                PerfLog.recordCounter("rerankPrefillMiss")
+                PerfLog.recordCounters([
+                    ("rerankPrefillMiss", 1),
+                    ("rerankPrefillRefresh", 1)])
                 if cachePrefill { cachedPrefill = nil }
                 cache = try prefill(model: prefixModel,
                                     tokens: prefillTokens)
@@ -970,18 +998,25 @@ final class VimeMLReranker {
             .assumingMemoryBound(to: Int32.self)
         let idStrides = inputIDs.strides.map(\.intValue)
         let targetStrides = targets.strides.map(\.intValue)
+        // Absorb: fed starts past the cached KV,
+        // targets carry the d appended prefix tokens
+        // before the suffix (logp skipped below).
+        let fedHead = Array(prefix.dropFirst(
+            prefixCount - 1 - absorb))
+        let targetHead = Array(prefix.dropFirst(
+            prefixCount - absorb))
         for row in 0..<batch {
             let item = rows[min(row, rows.count - 1)]
-            let fed = [prefix[prefixCount - 1]]
-                + item.suffix.dropLast()
+            let fed = fedHead + item.suffix.dropLast()
             for t in 0..<width {
                 idPtr[row * idStrides[0]
                     + t * idStrides[1]] =
                     t < fed.count ? fed[t] : 0
                 targetPtr[row * targetStrides[0]
                     + t * targetStrides[1]] =
-                    t < item.suffix.count
-                        ? item.suffix[t] : 0
+                    t < absorb ? targetHead[t]
+                        : t - absorb < item.suffix.count
+                            ? item.suffix[t - absorb] : 0
             }
         }
         // Shared prefix: one copy for every row. With no
@@ -991,7 +1026,7 @@ final class VimeMLReranker {
             shape: [1], dataType: .int32)
         prefixLength.dataPointer
             .assumingMemoryBound(to: Int32.self)[0] =
-            Int32(prefillTokens.count)
+            Int32(prefixLengthValue)
         // Empty-KV slot only when actually sent
         // (legacy, no cache); the old code allocated
         // it on every rerank and discarded it whenever
@@ -1050,7 +1085,8 @@ final class VimeMLReranker {
         guard logprobs.shape.count == 2,
               logprobs.strides.count == 2,
               logprobs.shape[0].intValue >= rows.count,
-              logprobs.shape[1].intValue >= maxSuffix
+              logprobs.shape[1].intValue
+                  >= absorb + maxSuffix
         else { throw CocoaError(.featureUnsupported) }
         var scores = [Double?](repeating: nil,
                                 count: candidatesCount)
@@ -1062,7 +1098,8 @@ final class VimeMLReranker {
                 .map(\.intValue)
             for (row, item) in rows.enumerated() {
                 var sum = 0.0
-                for t in 0..<item.suffix.count {
+                for t in absorb
+                    ..<absorb + item.suffix.count {
                     sum += Double(logPtr[
                         row * logStrides[0]
                             + t * logStrides[1]])
@@ -1075,7 +1112,8 @@ final class VimeMLReranker {
             // rather than failing rerank closed.
             for (row, item) in rows.enumerated() {
                 var sum = 0.0
-                for t in 0..<item.suffix.count {
+                for t in absorb
+                    ..<absorb + item.suffix.count {
                     sum += logprobs[[row, t] as [NSNumber]]
                         .doubleValue
                 }

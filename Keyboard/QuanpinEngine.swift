@@ -1107,7 +1107,8 @@ final class QuanpinEngine {
     private func query(condition: String,
                        binds: [DictionaryDB.Bind],
                        limit: Int,
-                       cacheKey: QueryKey) -> [Row] {
+                       cacheKey: QueryKey,
+                       from: String = "entries") -> [Row] {
         if let cached = queryCache[cacheKey] {
             queryCache.touch(cacheKey)
             stat("qpQueryHit")
@@ -1137,7 +1138,7 @@ final class QuanpinEngine {
         let rows: [Row] = DictionaryDB.shared.query(
             sql: DictionaryDB.entriesSQL(
                 columns: "code, pinyin, word, score",
-                condition: condition),
+                condition: condition, from: from),
             binds: binds + [.int(limit)]) { stmt in
             guard let cCode = sqlite3_column_text(stmt, 0),
                   let cPinyin = sqlite3_column_text(stmt, 1),
@@ -2399,20 +2400,26 @@ final class QuanpinEngine {
                 (UInt8(6), "score <= \(ceiling)", 300),
                 (UInt8(7), "score > \(ceiling)", 20),
             ] {
+                // Window subquery carries the columns
+                // and GLOB filters outside it: the old
+                // rowid IN form materialised the window
+                // rowids, then re-fetched each row by
+                // rowid to test GLOB. Same window, same
+                // recall, one scan.
                 for row in query(
-                    condition: "rowid IN "
-                        + "(SELECT rowid FROM entries "
-                        + "WHERE initials = ? AND \(band)"
-                        + filter.sql
-                        + " ORDER BY score DESC LIMIT ?)"
-                        + " AND pinyin GLOB ?",
+                    condition: "pinyin GLOB ?",
                     binds: [.text(initials)] + filter.binds
                         + [.int(window), .text(pattern)],
                     limit: limit,
                     cacheKey: QueryKey(
                         kind: kind, arg: pattern,
                         limit: limit,
-                        syllables: tokens.count)) {
+                        syllables: tokens.count),
+                    from: "(SELECT code, pinyin, word, score"
+                        + " FROM entries"
+                        + " WHERE initials = ? AND \(band)"
+                        + filter.sql
+                        + " ORDER BY score DESC LIMIT ?)") {
                     out.append(SpanWord(
                         word: row.word, score: row.freq,
                         syllables: tokens.count))

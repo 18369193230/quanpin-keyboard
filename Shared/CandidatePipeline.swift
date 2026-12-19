@@ -47,6 +47,29 @@ enum CandidatePipeline {
         #endif
     }
 
+    /// Rerank KV-prefix reuse (pure form for tests).
+    /// Score graph masks KV past prefix_length, so a
+    /// cached prefill serves a shorter prefill that
+    /// is its prefix (shrink), or a longer one it
+    /// prefixes when appended d + widest suffix fit
+    /// width 8 (absorb; caller shifts fed/targets
+    /// by d, sums logp past d). Divergence, incl.
+    /// truncation sliding, returns nil.
+    static func prefillReuse(
+        cached: [Int32], prefill: [Int32],
+        maxSuffix: Int
+    ) -> (prefixLength: Int, absorb: Int)? {
+        if prefill.count <= cached.count {
+            return cached.starts(with: prefill)
+                ? (prefill.count, 0) : nil
+        }
+        let absorb = prefill.count - cached.count
+        guard absorb + maxSuffix <= 8,
+              prefill.starts(with: cached)
+        else { return nil }
+        return (cached.count, absorb)
+    }
+
     /// Cloud-dictionary quality gate, before any
     /// position claim. Cloud scores share the local
     /// log-frequency scale, but the merged long tail
@@ -138,16 +161,21 @@ enum CandidatePipeline {
     static func cloudConfirmedIndices(
         list: [Candidate], cloudWords: [Candidate]
     ) -> Set<Int> {
-        var cloudKeys = Set<String>()
+        // Small table (cloud words) keyed by text, big
+        // list probed by its existing strings: the
+        // interpolated composite key allocated once
+        // per list row (full set ~800) per merge.
+        var cloudByText: [String: Set<Int>] = [:]
+        cloudByText.reserveCapacity(cloudWords.count)
         for word in cloudWords {
-            cloudKeys.insert(
-                "\(word.consumed)\u{1}\(word.text)")
+            cloudByText[word.text, default: []]
+                .insert(word.consumed)
         }
         var out = Set<Int>()
         for (index, cand) in list.enumerated()
         where cand.source != .cloudDict
-            && cloudKeys.contains(
-                "\(cand.consumed)\u{1}\(cand.text)") {
+            && cloudByText[cand.text]?
+                .contains(cand.consumed) == true {
             out.insert(index)
         }
         return out

@@ -1323,11 +1323,11 @@ class QuanpinEngine:
             for band, window in (("score <= 7000", 300),
                                  ("score > 7000", 20)):
                 rows += self.db.execute(
-                    "SELECT pinyin, word, score FROM entries "
-                    "WHERE rowid IN (SELECT rowid FROM entries "
+                    "SELECT pinyin, word, score FROM "
+                    "(SELECT pinyin, word, score FROM entries "
                     f"WHERE initials = ? AND {band} "
                     "ORDER BY score DESC LIMIT ?) "
-                    "AND pinyin GLOB ? "
+                    "WHERE pinyin GLOB ? "
                     "ORDER BY score DESC LIMIT ?",
                     (initials, window,
                      pattern, limit)).fetchall()

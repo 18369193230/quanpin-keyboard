@@ -335,6 +335,64 @@ final class ShuangpinTests: XCTestCase {
         XCTAssertEqual(cache["k4"], 4)
     }
 
+    func testHalfEvictingCache_trimHalf_dropsOldestHalf() {
+        var cache = HalfEvictingCache<String, Int>(
+            limit: 100, byteLimit: 1_000_000,
+            keyCost: { _ in 0 })
+        for i in 0..<20 { cache["k\(i)"] = i }
+        cache.trimHalf()
+        XCTAssertEqual(cache.count, 10)
+        for i in 0..<10 {
+            XCTAssertNil(cache["k\(i)"])
+            XCTAssertEqual(cache["k\(i + 10)"], i + 10)
+        }
+        // Second trim halves again (offset order).
+        cache.trimHalf()
+        XCTAssertEqual(cache.count, 5)
+        XCTAssertNil(cache["k14"])
+        XCTAssertEqual(cache["k19"], 19)
+    }
+
+    func testHalfEvictingCache_byteLimit_evictsOldest() {
+        var cache = HalfEvictingCache<String, Int>(
+            limit: 100, byteLimit: 100,
+            keyCost: { _ in 0 },
+            costOf: { _ in 30 })
+        for i in 0..<10 { cache["k\(i)"] = i }
+        XCTAssertLessThanOrEqual(cache.totalCost, 100)
+        XCTAssertNil(cache["k0"])
+        XCTAssertEqual(cache["k9"], 9)
+    }
+
+    func testHalfEvictingCache_touch_protectsFromEviction() {
+        var cache = HalfEvictingCache<String, Int>(
+            limit: 8, byteLimit: 1_000_000,
+            keyCost: { _ in 0 })
+        for i in 0..<8 { cache["k\(i)"] = i }
+        // k0 is past the half-window stamp guard, so
+        // touch re-stamps it newest; the overflow
+        // eviction then drops k1-k4, not k0.
+        cache.touch("k0")
+        cache["k8"] = 8
+        XCTAssertEqual(cache["k0"], 0)
+        XCTAssertNil(cache["k1"])
+        XCTAssertEqual(cache["k8"], 8)
+    }
+
+    func testHalfEvictingCache_longRun_staysBounded() {
+        // Offset eviction over many cycles: count and
+        // cost stay bounded, newest always present.
+        var cache = HalfEvictingCache<String, Int>(
+            limit: 64, byteLimit: 1_000_000,
+            keyCost: { _ in 0 })
+        for i in 0..<5000 {
+            cache["k\(i % 200)"] = i
+            if i % 500 == 499 { cache.trimHalf() }
+        }
+        XCTAssertLessThanOrEqual(cache.count, 64)
+        XCTAssertEqual(cache["k\(4999 % 200)"], 4999)
+    }
+
     func testHalfEvictingCache_removeAll_emptiesAndZeroesCost() {
         var cache = HalfEvictingCache<String, Int>(
             limit: 8, byteLimit: 1_000_000,

@@ -319,4 +319,30 @@ final class PipelineTests: XCTestCase {
                 list, bufferCount: 4).map(\.text),
             ["什么", "甚么", "神"])
     }
+
+    // Rerank KV-prefix reuse boundaries.
+    func testPrefillReuse_boundaries() {
+        func reuse(_ cached: [Int32],
+                   _ prefill: [Int32],
+                   _ maxSuffix: Int) -> [Int]? {
+            CandidatePipeline.prefillReuse(
+                cached: cached, prefill: prefill,
+                maxSuffix: maxSuffix)
+                .map { [$0.prefixLength, $0.absorb] }
+        }
+        // Equal and shrink.
+        XCTAssertEqual(reuse([1, 2, 3, 4],
+                             [1, 2, 3, 4], 8), [4, 0])
+        XCTAssertEqual(reuse([1, 2, 3, 4],
+                             [1, 2], 8), [2, 0])
+        // Absorb: d=3, d+maxSuffix=8 fits, 9 not.
+        XCTAssertEqual(reuse([1, 2],
+                             [1, 2, 3, 4, 5], 5), [2, 3])
+        XCTAssertNil(reuse([1, 2], [1, 2, 3, 4, 5], 6))
+        // Divergence and truncation sliding.
+        XCTAssertNil(reuse([1, 2, 3], [1, 9], 4))
+        XCTAssertNil(reuse([1, 2], [1, 9, 3], 4))
+        XCTAssertNil(reuse([1, 2, 3, 4],
+                           [1, 3, 4, 5, 6], 2))
+    }
 }

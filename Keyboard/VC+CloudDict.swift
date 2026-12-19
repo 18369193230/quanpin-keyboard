@@ -252,6 +252,7 @@ extension KeyboardViewController {
                 // with no attribution).
                 var seenWords = MergeTable<String, Bool>(
                     policy: .firstWins)
+                seenWords.reserveCapacity(fetched.count)
                 var droppedCompletions = 0
                 var firstDropped = ""
                 self.cloudDictCandidates =
@@ -340,6 +341,8 @@ extension KeyboardViewController {
         }
         var seen = MergeTable<String, Bool>(
             policy: .firstWins)
+        seen.reserveCapacity(
+            list.count + cloudDictCandidates.count)
         var localExactConsumed = Set<Int>()
         var localFullConsumed = Set<Int>()
         for candidate in list {

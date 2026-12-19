@@ -633,6 +633,10 @@ final class Engine {
                         beforeMB: substrateBeforeMB)
                 }
                 accessLock.lock()
+                retireMergedOverlays(
+                    baseVersion: Self
+                        .recordedDictVersions()[active]
+                        ?? "")
                 reloadAddonKeys()
                 // Every overlay-dependent cache: candidates may
                 // already have computed (and memoized) against
@@ -764,6 +768,51 @@ final class Engine {
             at: dictsURL, withIntermediateDirectories: true)
         try? data.write(to: addonStateURL(id: state.addonID),
                         options: .atomic)
+    }
+
+    /// Packs merged wholesale into the base at
+    /// 2026.12.18.1 (verified row by row): overlay
+    /// state at or below the cap retires. Versions
+    /// are zero-padded dates; lexicographic order is
+    /// chronological (pinned by test).
+    private static let retiredOverlays:
+        [(id: String, upTo: String)] = [
+            ("natural-expand", "2026.12.16.1"),
+            ("natural-symbols", "2026.12.18.1"),
+        ]
+
+    static func overlayRetired(id: String,
+                               version: String,
+                               baseVersion: String) -> Bool {
+        guard baseVersion >= "2026.12.18.1",
+              !version.isEmpty else { return false }
+        return retiredOverlays.contains {
+            $0.id == id && version <= $0.upTo
+        }
+    }
+
+    /// Cold-start retirement on recorded versions
+    /// (decoding state JSON would reintroduce the
+    /// launch peak the binary index avoids).
+    private func retireMergedOverlays(
+        baseVersion: String
+    ) {
+        let versions = Self.recordedDictVersions()
+        var updates: [String: String] = [:]
+        for (id, _) in Self.retiredOverlays {
+            guard let version = versions[id],
+                  Self.overlayRetired(
+                      id: id, version: version,
+                      baseVersion: baseVersion)
+            else { continue }
+            try? FileManager.default.removeItem(
+                at: addonStateURL(id: id))
+            updates[id] = ""
+            updates[id + "@base"] = ""
+        }
+        if !updates.isEmpty {
+            recordDictVersions(updates)
+        }
     }
 
     private static func rowKey(_ code: String, _ word: String) -> String {
@@ -1861,7 +1910,22 @@ final class Engine {
             let versions = Self.recordedDictVersions()
             var recordVersions = [dictionary.id: dictionary.version]
             var newStates: [AddonState] = []
+            var retiredIDs: [String] = []
             for state in self.allAddonStates() {
+                // Retired: rows already in this base;
+                // re-merging recaptures them as shadows.
+                // File deleted only on swap success, so
+                // rollback keeps the overlay usable.
+                if Self.overlayRetired(
+                    id: state.addonID,
+                    version: state.version,
+                    baseVersion: dictionary.version) {
+                    recordVersions[state.addonID] = ""
+                    recordVersions[state.addonID
+                        + "@base"] = ""
+                    retiredIDs.append(state.addonID)
+                    continue
+                }
                 // If the marker would claim this addon is merged
                 // into the new base but we do not merge it below,
                 // invalidate the marker so it shows pending
@@ -1906,6 +1970,13 @@ final class Engine {
                 recordVersions: recordVersions,
                 onSuccess: { [weak self] in
                     newStates.forEach { self?.saveAddonState($0) }
+                    for id in retiredIDs {
+                        if let url = self?.addonStateURL(
+                            id: id) {
+                            try? FileManager.default
+                                .removeItem(at: url)
+                        }
+                    }
                 },
                 completion: completion)
         }
@@ -2341,6 +2412,12 @@ final class Engine {
                 && versions[$0.addonID + "@base"]
                     == dictionary.id + "|" + localVersion
                 && versions[$0.addonID] == $0.version
+                // Retired at target base: patch rows
+                // stand, no overlay restore; cold start
+                // deletes state and blanks markers.
+                && !Self.overlayRetired(
+                    id: $0.addonID, version: $0.version,
+                    baseVersion: dictionary.version)
         }
         // Final base row per touched key: score row, or nil = deleted.
         var touched: [String: [String]?] = [:]
@@ -2742,6 +2819,7 @@ final class Engine {
         defer { accessLock.unlock() }
         return "caches: " + cacheRegistry.statsLine()
             + " wordFreq \(wordFreqCount)"
+            + "/\((wordFreqData?.count ?? 0) / 1024)KBmap"
             + " overlay \(overlay.count)/\(overlay.frequencyCount)"
             + "/\(overlay.mappedBytes / 1024)KBmap"
             + " bigram \(bigrams.count)/"
@@ -2824,6 +2902,9 @@ final class Engine {
     /// association words must be real words AND common
     /// enough to tap (词霸 3596 passed the bare
     /// dictionary gate in the 2026-12-15 phrase log).
+    /// Below the wordFreq floor (associationRestFloor)
+    /// this reads 0 once the index lands; lowering
+    /// that floor requires a wordFreq version bump.
     func dictionaryWordScore(_ word: String) -> Int {
         accessLock.lock()
         defer { accessLock.unlock() }
@@ -2834,8 +2915,10 @@ final class Engine {
     /// Best frequency-lane score for `word`, 0 if it is not an
     /// entry. Used as collocation evidence, not as a flat bonus.
     /// Word -> frequency index as a memory-mapped binary file
-    /// (sorted stable hashes + frequency-lane scores, 16B per
-    /// entry): collocation checks ask for up to ~100 unique
+    /// (sorted 48-bit stable hashes packed with u16
+    /// frequency-lane scores, 8B per entry, only scores at
+    /// or above associationRestFloor kept): collocation
+    /// checks ask for up to ~100 unique
     /// word pairs per beam, and each SQL lookup averaged
     /// 0.15ms -- that was the beam-expand spike. It used to be
     /// two heap arrays (~6MB resident forever); mapped clean
@@ -2868,12 +2951,12 @@ final class Engine {
         }
         let count = Int(u32(16))
         guard u32(0) == 0x3151_4657,  // magic, LE bytes "WFQ1"
-              // v3: neutralFrequency 3300 -> 3500 is baked
-              // into addon-only entries; older files rebuild.
-              u32(4) == 3,
+              // v4: 8B packed records, floor-filtered;
+              // older files rebuild.
+              u32(4) == 4,
               u64(8) == fingerprint,
               count > 0,
-              data.count == 24 + count * 16 else { return false }
+              data.count == 24 + count * 8 else { return false }
         wordFreqData = data
         wordFreqCount = count
         // Readahead the index: pair checks binary-search
@@ -2947,10 +3030,10 @@ final class Engine {
             // read buffer each, ~15 runs at 1.94M rows)
             // streams the final index out through a 256KB
             // write buffer. Peak heap is single-digit MB
-            // regardless of dictionary size, and the output
-            // bytes are identical to the in-memory build:
-            // same rows, same frequency lane, same sort,
-            // same max-score dedupe, same 16B record shape.
+            // regardless of dictionary size. The floor
+            // filter below keeps ~600k of the merged
+            // dictionary's rows, so the mapped index is
+            // ~4.6MB instead of ~27MB.
             // Cap SQLite's own page cache too: a full-table
             // scan does not need the default cache resident.
             sqlite3_exec(handle,
@@ -2973,17 +3056,12 @@ final class Engine {
             var failed = false
             func appendRecord(_ data: inout Data,
                               hash: Int, score: Int32) {
-                var h = UInt64(bitPattern: Int64(hash))
+                // One u64: 48-bit hash over u16 score
+                // (clamped); numeric order is hash order.
+                var packed = (UInt64(hash) << 16
+                    | UInt64(min(max(score, 0), 65_535)))
                     .littleEndian
-                var sc = UInt32(bitPattern: score).littleEndian
-                var pad: UInt32 = 0
-                withUnsafeBytes(of: &h) {
-                    data.append(contentsOf: $0)
-                }
-                withUnsafeBytes(of: &sc) {
-                    data.append(contentsOf: $0)
-                }
-                withUnsafeBytes(of: &pad) {
+                withUnsafeBytes(of: &packed) {
                     data.append(contentsOf: $0)
                 }
             }
@@ -3036,15 +3114,43 @@ final class Engine {
                 // overlay row contributes its shadow score, or
                 // the neutral floor when it displaced nothing --
                 // never its inflated stored source priority.
+                // The cap branch matters once an overlay is
+                // retired: its rows live in the base at
+                // priority scores with no overlay entry, and
+                // an uncapped scan would bake 8100-9200 in as
+                // frequency. Single characters keep theirs.
+                let code = String(cString: cCode)
                 let rowHash = Self.stableHash(
-                    code: String(cString: cCode), word: word)
+                    code: code, word: word)
                 let stored = Int(sqlite3_column_int(stmt, 2))
-                let frequency = overlaySnapshot.contains(rowHash)
-                    ? (overlaySnapshot.frequency(rowHash)
-                        ?? Self.neutralFrequency)
-                    : stored
-                entries.append((Self.stableHash(word),
-                                Int32(frequency)))
+                let frequency: Int
+                if overlaySnapshot.contains(rowHash) {
+                    if let shadow = overlaySnapshot
+                        .frequency(rowHash),
+                       code.count <= 2
+                           || shadow <= EngineConstants
+                               .dailyScoreCeiling {
+                        frequency = shadow
+                    } else {
+                        frequency = Self.symbolFrequency(
+                            word, stored)
+                            ?? Self.neutralFrequency
+                    }
+                } else if code.count > 2,
+                          stored > EngineConstants
+                              .dailyScoreCeiling {
+                    frequency = Self.symbolFrequency(
+                        word, stored)
+                        ?? Self.neutralFrequency
+                } else {
+                    frequency = stored
+                }
+                if frequency < EngineConstants
+                    .associationRestFloor { continue }
+                entries.append((
+                    Self.stableHash(word)
+                        & 0xFFFF_FFFF_FFFF,
+                    Int32(frequency)))
                 if entries.count >= 131_072 { flushChunk() }
                 if failed { break }
             }
@@ -3085,12 +3191,12 @@ final class Engine {
                 heads.append(nil)
             }
             func advance(_ index: Int) {
-                // Refill until a whole 16B record is buffered
+                // Refill until a whole 8B record is buffered
                 // or the run is exhausted. readData chunks are
                 // autoreleased; the per-refill pool keeps this
                 // utility block from retaining every chunk.
                 while readBuffers[index].count
-                        - readPositions[index] < 16 {
+                        - readPositions[index] < 8 {
                     if readPositions[index] > 0 {
                         readBuffers[index] = Data(
                             readBuffers[index][
@@ -3111,16 +3217,13 @@ final class Engine {
                 let position = readPositions[index]
                 heads[index] = readBuffers[index]
                     .withUnsafeBytes { raw in
-                        (hash: Int(bitPattern: UInt(
-                            raw.loadUnaligned(
-                                fromByteOffset: position,
-                                as: UInt64.self).littleEndian)),
-                         score: Int32(bitPattern:
-                            raw.loadUnaligned(
-                                fromByteOffset: position + 8,
-                                as: UInt32.self).littleEndian))
+                        let packed = raw.loadUnaligned(
+                            fromByteOffset: position,
+                            as: UInt64.self).littleEndian
+                        return (hash: Int(packed >> 16),
+                                score: Int32(packed & 0xFFFF))
                     }
-                readPositions[index] = position + 16
+                readPositions[index] = position + 8
             }
             var uniqueCount = 0
             if !failed {
@@ -3129,7 +3232,7 @@ final class Engine {
                 // merge knows it.
                 var header = Data()
                 var magic = UInt32(0x3151_4657).littleEndian
-                var version = UInt32(3).littleEndian
+                var version = UInt32(4).littleEndian
                 var print64 = fingerprint.littleEndian
                 var zero = UInt32(0).littleEndian
                 withUnsafeBytes(of: &magic) {
@@ -3236,21 +3339,18 @@ final class Engine {
         if let hit = pairFreqCache[word] { return hit }
         if let data = wordFreqData, wordFreqCount > 0 {
             let hash = Self.stableHash(word)
+                & 0xFFFF_FFFF_FFFF
             let score = data.withUnsafeBytes { raw in
                 var lo = 0
                 var hi = wordFreqCount - 1
                 while lo <= hi {
                     let mid = (lo + hi) / 2
-                    let offset = 24 + mid * 16
-                    let entryHash = Int(bitPattern: UInt(
-                        raw.loadUnaligned(
-                            fromByteOffset: offset,
-                            as: UInt64.self).littleEndian))
+                    let packed = raw.loadUnaligned(
+                        fromByteOffset: 24 + mid * 8,
+                        as: UInt64.self).littleEndian
+                    let entryHash = Int(packed >> 16)
                     if entryHash == hash {
-                        return Int(Int32(bitPattern:
-                            raw.loadUnaligned(
-                                fromByteOffset: offset + 8,
-                                as: UInt32.self).littleEndian))
+                        return Int(packed & 0xFFFF)
                     } else if entryHash < hash {
                         lo = mid + 1
                     } else {
