@@ -708,9 +708,6 @@ extension KeyboardViewController {
                         CandidateButton.suppressTapUntil = nil
                         CandidateButton.suppressTapSetAt = nil
                         // Idle drive: momentum landed
-                        // without pan events, so lazy
-                        // cells near the new bottom
-                        // build now, not on next drag.
                         self?.buildExpandCellsIfNearBottom()
                     }
                 }

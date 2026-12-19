@@ -52,16 +52,9 @@ struct Candidate {
     /// word is invisible and the traffic looks wasted
     /// (2026-12-18: cloudMerged=16, no yellow seen).
     var cloudConfirmed = false
-    /// Frequency is the addon neutral floor (no
-    /// frequency evidence), carried from the engine
-    /// span word so rerank's flip gate can price a
-    /// challenger with no evidence behind it
-    /// (2026-12-19 log: neutral-floor compositions
-    /// took head slots 2-3 on model prior alone).
+    /// Neutral-floor frequency (no evidence);
+    /// rerank's flip gate prices it.
     var lowEvidence = false
-    /// Character count, the rerank feature for
-    /// per-token logp sums (longer text sums more
-    /// terms); derived, never stored stale.
     var wordCount: Int { text.count }
     var showsCloudMarker: Bool {
         source == .cloudDict || cloudConfirmed
@@ -3293,37 +3286,12 @@ final class Engine {
         learnBigramUnlocked(previous: previous, next: next)
     }
 
-    /// Association tail key: last two characters of
-    /// the committed text (whole text when shorter),
-    /// the contextCounts suffix(2) precedent. The
-    /// write key was the whole committed candidate
-    /// (a whole sentence for sentence picks, dropped
-    /// past 8 chars) while reads keyed on the last
-    /// committed word, so learned associations never
-    /// surfaced (2026-12-19 log: bigram table
-    /// 1822/4896, assoc learned=0 every time).
-    static func bigramTailKey(_ word: String) -> String {
-        String(word.suffix(2))
-    }
-
-    /// Association next word, capped at the bar's
-    /// 4-char limit: a long sentence pick teaches
-    /// its head word, not a row the bar can never
-    /// show.
-    static func bigramNextKey(_ next: String) -> String {
-        next.count > 4 ? String(next.prefix(4)) : next
-    }
-
-    /// Merged learned row for a committed word: the
-    /// whole-word row and the tail-key row, max
-    /// count per next word (double-write must not
-    /// double-count one pick).
     static func mergedBigramRow(
         _ bigrams: [String: [String: Int]],
         after word: String
     ) -> [String: Int] {
         var merged = bigrams[word] ?? [:]
-        let tail = bigramTailKey(word)
+        let tail = String(word.suffix(2))
         if tail != word, let row = bigrams[tail] {
             for (next, count) in row
             where count > (merged[next] ?? 0) {
@@ -3333,10 +3301,6 @@ final class Engine {
         return merged
     }
 
-    /// Tiered learned order: habit (count >= 2) at
-    /// the bar head, a single pick (count == 1) at
-    /// the tail -- visible, never pinning the head
-    /// on one accidental commit.
     static func tieredLearned(
         _ row: [String: Int]
     ) -> (strong: [String], weak: [String]) {
@@ -3355,12 +3319,12 @@ final class Engine {
     private func learnBigramUnlocked(previous: String, next: String) {
         guard !previous.isEmpty, !next.isEmpty,
               previous != next else { return }
-        // Double-write whole word + tail key; a
-        // >8-char previous teaches under its tail
-        // key only (the whole sentence is not a
-        // lookup key anyone reads).
-        let nextKey = Self.bigramNextKey(next)
-        var keys = [Self.bigramTailKey(previous)]
+        // Double-write whole word + tail key:
+        // reads key on the last word, writes used
+        // to key on the whole sentence (learned=0).
+        let nextKey = next.count > 4
+            ? String(next.prefix(4)) : next
+        var keys = [String(previous.suffix(2))]
         if previous.count <= 8,
            previous != keys[0] {
             keys.append(previous)
@@ -3455,9 +3419,6 @@ final class Engine {
             .prefix(8))
     }
 
-    /// Bigram table size + merged-row hit counts for
-    /// the assoc log line: learned=0 with a full
-    /// table was unattributable before.
     func bigramStats(after word: String)
         -> (prevs: Int, leaves: Int, strong: Int,
             weak: Int) {
@@ -3602,9 +3563,6 @@ final class Engine {
             }
             add(item.rest)
         }
-        // Single-pick learned words close the bar:
-        // visible after dictionary evidence, never
-        // pinning the head on one commit.
         for next in learned.weak.prefix(8) {
             add(next)
         }

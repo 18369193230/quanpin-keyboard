@@ -39,17 +39,8 @@ enum CoverageDiscipline {
         _ list: [T], bufferCount: Int,
         candidate: (T) -> Candidate?
     ) -> [T] {
-        // Cloud partial words follow the same
-        // coverage discipline as local partials
-        // (2026-12-19 log: half-coverage cloud rows
-        // sat in slots 2-3 over full-coverage local
-        // readings on uncalibrated scores). Yellow
-        // visibility comes from the coverage gap:
-        // with no local full-coverage candidate, a
-        // gated cloud segment word keeps its head
-        // slot; beside local full readings it takes
-        // its partial-tier place like every other
-        // partial, still merged and reachable.
+        // Cloud partial = local partial discipline;
+        // yellow visibility via the coverage gap.
         let hasLocalFull = list.contains { item in
             guard let cand = candidate(item)
             else { return false }

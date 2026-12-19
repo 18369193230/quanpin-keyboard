@@ -785,52 +785,21 @@ final class QuanpinEngine {
             + $0.previousWord.utf8.count },
         costOf: { cands in cands.reduce(48) {
             $0 + 48 + $1.text.utf8.count } })
-    /// Compute attribution counters (2026-12-19
-    /// log: stage p95s were mixed populations with
-    /// no hit/miss accounting, so compute p95 could
-    /// not be attributed). Accumulated under the
-    /// engine lock, flushed as one PerfLog batch
-    /// per candidates()/codeCorrection call.
-    private var statQueryHit = 0
-    private var statQueryMiss = 0
-    private var statEdgeHit = 0
-    private var statEdgeMiss = 0
-    private var statCorrHit = 0
-    private var statCorrMiss = 0
-    private var statSpanLegalMs = 0.0
-    private var statSpanDanglingMs = 0.0
-    private var statSpanLegal = 0
-    private var statSpanDangling = 0
-
+    /// Compute attribution counters, accumulated
+    /// under the engine lock, flushed per call.
+    private var statCounts: [String: Int] = [:]
+    private var statMs: [String: Double] = [:]
+    private func stat(_ name: String) {
+        statCounts[name, default: 0] += 1
+    }
     private func flushStatsLocked() {
-        PerfLog.recordCounters([
-            ("qpQueryHit", statQueryHit),
-            ("qpQueryMiss", statQueryMiss),
-            ("qpEdgeHit", statEdgeHit),
-            ("qpEdgeMiss", statEdgeMiss),
-            ("qpCorrHit", statCorrHit),
-            ("qpCorrMiss", statCorrMiss),
-            ("qpSpanLegal", statSpanLegal),
-            ("qpSpanDangling", statSpanDangling),
-        ])
-        if statSpanLegalMs > 0 {
-            PerfLog.recordStageMs(
-                "qp-span-legal", statSpanLegalMs)
+        PerfLog.recordCounters(
+            statCounts.map { ($0.key, $0.value) })
+        for (name, ms) in statMs where ms > 0 {
+            PerfLog.recordStageMs(name, ms)
         }
-        if statSpanDanglingMs > 0 {
-            PerfLog.recordStageMs(
-                "qp-span-dangling", statSpanDanglingMs)
-        }
-        statQueryHit = 0
-        statQueryMiss = 0
-        statEdgeHit = 0
-        statEdgeMiss = 0
-        statCorrHit = 0
-        statCorrMiss = 0
-        statSpanLegalMs = 0
-        statSpanDanglingMs = 0
-        statSpanLegal = 0
-        statSpanDangling = 0
+        statCounts = [:]
+        statMs = [:]
     }
 
     /// New fragment probes spent this candidates() call.
@@ -915,15 +884,8 @@ final class QuanpinEngine {
                 $0 + 56 + $1.word.utf8.count
                     + $1.pinyin.utf8.count
                     + $1.code.utf8.count } })
-    /// Code-space correction results per code
-    /// buffer (empty results included): the lane
-    /// re-ran its 64-key IN query on candidate-cache
-    /// hits, full-set and prefix recursion alike
-    /// (4085 calls / 600 keys, 2026-12-19 log).
-    /// Quota carved from corrRowCache (512/400KB ->
-    /// 384/300KB), total unchanged. Same
-    /// HalfEvictingCache mechanism and registry
-    /// reclaim; dictionary swap clears it.
+    /// Code-correction results per buffer (empty
+    /// included); quota carved from corrRowCache:
     private var codeCorrCache =
         HalfEvictingCache<String, [(String, Int)]>(
             limit: 128, byteLimit: 100_000,
@@ -1148,7 +1110,7 @@ final class QuanpinEngine {
                        cacheKey: QueryKey) -> [Row] {
         if let cached = queryCache[cacheKey] {
             queryCache.touch(cacheKey)
-            statQueryHit += 1
+            stat("qpQueryHit")
             return cached
         }
         // Limit normalisation: same (kind, arg,
@@ -1166,11 +1128,11 @@ final class QuanpinEngine {
                 syllables: cacheKey.syllables)
             if let cached = queryCache[key] {
                 queryCache.touch(key)
-                statQueryHit += 1
+                stat("qpQueryHit")
                 return Array(cached.prefix(limit))
             }
         }
-        statQueryMiss += 1
+        stat("qpQueryMiss")
         if !dbChecked { openDictionaryIfNeededLocked() }
         let rows: [Row] = DictionaryDB.shared.query(
             sql: DictionaryDB.entriesSQL(
@@ -1335,14 +1297,14 @@ final class QuanpinEngine {
                                limit: limit, syllables: 0)
             if let cached = queryCache[key] {
                 queryCache.touch(key)
-                statCorrHit += 1
+                stat("qpCorrHit")
                 out[pinyin] = cached
             } else if let cached = corrRowCache[key] {
                 corrRowCache.touch(key)
-                statCorrHit += 1
+                stat("qpCorrHit")
                 out[pinyin] = cached
             } else {
-                statCorrMiss += 1
+                stat("qpCorrMiss")
                 missing.append((pinyin, limit))
             }
         }
@@ -1410,11 +1372,7 @@ final class QuanpinEngine {
                     (grouped[pinyin] ?? [])
                         .prefix(limit))
                 out[pinyin] = rows
-                // Code-space correction variants are
-                // one-off strings: read-only here, or
-                // they flush the beam correction
-                // working set out of corrRowCache
-                // (21-44 empty rows per call).
+                // One-off variants: read-only, or
                 if writeCorrCache {
                     corrRowCache[QueryKey(
                         kind: 0, arg: pinyin,
@@ -2555,10 +2513,10 @@ final class QuanpinEngine {
             knownSeg: knownSeg, comp2: comp2)
         if let cached = edgeCache[cacheKey] {
             edgeCache.touch(cacheKey)
-            statEdgeHit += 1
+            stat("qpEdgeHit")
             return cached
         }
-        statEdgeMiss += 1
+        stat("qpEdgeMiss")
         let spanT0 = CFAbsoluteTimeGetCurrent()
         let (result, legal) = spanWordsMiss(
             span, forBeam: forBeam,
@@ -2567,20 +2525,14 @@ final class QuanpinEngine {
             cacheKey: cacheKey)
         let spanMs = (CFAbsoluteTimeGetCurrent()
             - spanT0) * 1000
-        if legal {
-            statSpanLegal += 1
-            statSpanLegalMs += spanMs
-        } else {
-            statSpanDangling += 1
-            statSpanDanglingMs += spanMs
-        }
+        stat(legal ? "qpSpanLegal" : "qpSpanDangling")
+        statMs[legal ? "qp-span-legal"
+               : "qp-span-dangling", default: 0] += spanMs
         return result
     }
 
-    /// spanWords cache-miss body; legal = the span
-    /// segments into syllables (known boundaries all
-    /// legal), dangling = unfinished/illegal tail,
-    /// whose mixed GLOB lane is the span cost cohort.
+    /// spanWords miss body; legal = segments
+    /// into syllables, dangling = unfinished tail.
     private func spanWordsMiss(
         _ span: String, forBeam: Bool,
         allowInitials: Bool,
@@ -4496,19 +4448,8 @@ final class QuanpinEngine {
                 }
             }
         }
-        // Decode to space-joined syllables, the
-        // dictionary pinyin column's own format:
-        // the concatenated form matched almost
-        // nothing (2/4434 two-syllable variants
-        // offline vs 2747/4434 spaced), which made
-        // this a dead lane (Generated 30 / Merged 6
-        // over 1280 runs, 2026-12-19 log). Illegal
-        // syllables are filtered with the same
-        // inventory the beam correction edges use,
-        // the typed reading itself is excluded (a
-        // variant key can decode to the same
-        // syllables), and one pinyin keeps only its
-        // cheapest penalty.
+        // Space-joined syllables match the pinyin
+        // column; concatenated was a dead lane.
         func spacedPinyin(_ code: String) -> String? {
             let decoded = PinyinDisplay.decode(code)
             let pinyinChars = Array(decoded.pinyin)
@@ -4537,8 +4478,6 @@ final class QuanpinEngine {
         }
         // Batch exact lookup via prefetch channel,
         // read-only: one-off variant strings must
-        // not flush queryCache or the beam
-        // correction working set in corrRowCache.
         let rows = prefetchByPinyin(
             penaltyByPinyin.map { ($0.key, 3) },
             writeCorrCache: false)
@@ -4841,10 +4780,7 @@ final class QuanpinEngine {
                    !(cleanCoherent
                      && cleanTopNorm
                          > Self.corrSegCleanMax) {
-                    // Double-run accounting: clean DP
-                    // discarded, corrected DP rerun.
-                    // Counted before any single-DP
-                    // redesign touches admission.
+                    // Beam double-run accounting.
                     PerfLog.recordCounter(
                         "qpBeamRerun")
                     let beamCorrT0 =

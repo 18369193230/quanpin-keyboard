@@ -385,16 +385,7 @@ extension KeyboardViewController {
                     blend($0) > blend($1)
                 }
                 // Flip gate over every visible slot
-                // (CandidatePipeline.flipAllowed):
-                // a challenger overtakes an
-                // engine-earlier incumbent only on a
-                // clear verdict scaled by context,
-                // engine gap, evidence and word
-                // length. Supersedes leader-only
-                // incumbent protection, which left
-                // slots 2-3 and clause context
-                // ungated (garbage head slots,
-                // 2026-12-19 log).
+                // (slots 2-3 were ungated before).
                 let gated = CandidatePipeline
                     .gatedGroupOrder(ranked: rankedTop) {
                         challenger, incumbent in

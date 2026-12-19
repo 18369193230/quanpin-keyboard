@@ -103,11 +103,6 @@ extension KeyboardViewController {
         let separator: UIView
         if expandSeparatorCursor < expandSeparatorPool.count {
             separator = expandSeparatorPool[expandSeparatorCursor]
-            // Width tracks the grid (rotation); reuse
-            // the pooled width constraint, only its
-            // constant changes -- deactivating and
-            // installing a fresh constraint per rebuild
-            // was constraint churn in strip-expand.
             if let width = separator.constraints.first(
                 where: { $0.firstAttribute == .width }) {
                 if width.constant != gridWidth {
@@ -297,19 +292,12 @@ extension KeyboardViewController {
         expandLastFilterConsumed = expandFilterConsumed
         expandLastSingleOnly = expandSingleOnly
         view.bringSubviewToFront(expandOverlay)
-        // Sub-stage accounting for strip-expand:
-        // teardown (old grid removal), prep
-        // (sidebar/full-set/rehead), cells (first
-        // synchronous chunk). One rebuild can pay
-        // 2-3x when rerank/cloud landings change
-        // the signature; the split says which part.
+        // Sub-stage accounting (teardown/prep/cells):
         let expandTeardownT0 =
             CFAbsoluteTimeGetCurrent()
         // Header like WeChat: code on the left (ni'hk), 词频/单字 tabs.
         // One segmentation per rebuild, shared by
-        // the header, the sidebar and the
-        // single-char tab (preview + two
-        // segmentBoundaries calls re-ran it 3x).
+        // header, sidebar and single-char tab.
         let quanpinBoundaries = isQuanpin
             ? QuanpinEngine.shared
                 .segmentBoundaries(for: buffer)
@@ -487,30 +475,12 @@ extension KeyboardViewController {
                 }
                 let gatedOffsets = Set(
                     gatedClouds.map { $0.0 })
-                // Index reuse keyed by the full-set
-                // key plus the gated-cloud set: a
-                // rerank landing rebuilds the grid
-                // over the same full set and must not
-                // rebuild this O(full set) index.
-                let reheadKey = expandFullCacheKey
-                    + "\u{1}" + gatedClouds
-                        .map { $0.1.text }
-                        .joined(separator: "\u{2}")
-                    + "\u{1}\(baseCandidates.count)"
-                var byText: [String: [Candidate]]
-                if expandReheadKey == reheadKey,
-                   !expandFullCacheKey.isEmpty {
-                    byText = expandReheadIndex
-                } else {
-                    byText = [:]
-                    for (offset, candidate)
-                        in baseCandidates.enumerated()
-                    where !gatedOffsets.contains(offset) {
-                        byText[candidate.text, default: []]
-                            .append(candidate)
-                    }
-                    expandReheadKey = reheadKey
-                    expandReheadIndex = byText
+                var byText: [String: [Candidate]] = [:]
+                for (offset, candidate)
+                    in baseCandidates.enumerated()
+                where !gatedOffsets.contains(offset) {
+                    byText[candidate.text, default: []]
+                        .append(candidate)
                 }
                 var reheaded: [Candidate] = []
                 reheaded.reserveCapacity(
@@ -643,10 +613,8 @@ extension KeyboardViewController {
         // buttons every close then trimmed away.
         PerfLog.recordStage("expand-prep", expandPrepT0)
         let expandCellsT0 = CFAbsoluteTimeGetCurrent()
-        // First synchronous chunk covers the visible
-        // rows; the rest is scroll/idle driven
-        // (expandPendingBuild), not runloop-chained
-        // inside the opening rebuild.
+        // First chunk = visible rows; rest is
+        // scroll/idle driven.
         var cellBudget = resetExpandScroll
             ? 30
             : max(30,
@@ -700,9 +668,6 @@ extension KeyboardViewController {
             // Whole cell must be a real touch surface, not just
             // the glyphs: invisible 1% fill over the full cell,
             // no visible border. Guarded writes only
-            // (styleStripButton discipline): pooled
-            // cells mostly keep these values, and
-            // unconditional writes invalidate layout.
             let cellFill = UIColor(white: 0, alpha: 0.01)
             if button.backgroundColor != cellFill {
                 button.backgroundColor = cellFill
@@ -775,8 +740,6 @@ extension KeyboardViewController {
         if shownIndex < shown.count {
             if shownIndex < cellBudget {
                 // Idle drive: next chunk on a later
-                // runloop turn, never chained inside
-                // the opening rebuild's frame.
                 DispatchQueue.main.asyncAfter(
                     deadline: .now() + 0.016
                 ) { [weak self] in
@@ -801,9 +764,6 @@ extension KeyboardViewController {
                     buildExpandChunk()
                 }
                 // Idle check: a fast scroll/momentum
-                // landing past the built content
-                // builds the next budget without
-                // waiting for another drag.
                 DispatchQueue.main.asyncAfter(
                     deadline: .now() + 0.25
                 ) { [weak self] in

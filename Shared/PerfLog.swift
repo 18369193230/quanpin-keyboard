@@ -33,8 +33,6 @@ enum PerfLog {
         counters[name, default: 0] += by
     }
     /// Batch form: one lock for a whole lane's
-    /// counters (per-keystroke lanes must not take
-    /// the PerfLog lock once per counter).
     static func recordCounters(
         _ entries: [(String, Int)]
     ) {
@@ -74,8 +72,6 @@ enum PerfLog {
         }
     }
     /// Stage sample from an accumulated duration
-    /// (sub-lane accounting summed over one compute
-    /// call, e.g. legal vs dangling span misses).
     static func recordStageMs(_ name: String, _ ms: Double) {
         lock.lock(); defer { lock.unlock() }
         stages[name, default: []].append(ms)

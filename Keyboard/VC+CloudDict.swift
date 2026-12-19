@@ -274,9 +274,7 @@ extension KeyboardViewController {
                                       query.count),
                         score: item.score,
                         source: .cloudDict,
-                        // Floor-band cloud scores carry
-                        // no frequency evidence (the
-                        // quality gate's own line).
+                        // Floor-band cloud: no evidence.
                         lowEvidence: item.score < 4500)
                 }
                 if droppedCompletions > 0 {

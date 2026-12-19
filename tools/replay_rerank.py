@@ -18,28 +18,14 @@ What it parses (Shared/PerfLog.swift + rerankDetailText):
         [g=<gram collocation score>] [L=<boost>]
   #<seq> <buffer> scores=nil <meta>     (counted, skipped)
 
-Replay mirrors KeyboardViewController.runRerank as shipped
-(2026-12-19 sync): candidates reorder only inside their
-(consumed, isCorrection) group, where fuzzy/corr are the
-correction lane and exact/beam/cloudDict/phrase are not;
-blend = e + w*m + gram_w*g - L/2 (w=200, gram_w=300), with
-the exact/cloudDict extra term 234*(m - group exact mean)
-at context >= 6 chars, the exact/cloudDict model term
-dropped at empty context, and beam at half model weight
-at empty context. No beam override term (deleted
-2026-12-19: it priced model evidence twice). Rank 11-16
-candidates enter the top 10 only past the 300-point
-promotion margin; every visible-slot overtake then passes
-the flip gate (CandidatePipeline.flipAllowed: blend
-margin scaled by context/engine gap/low-evidence/word
-length, model lead scaled by context). Gram correction
-promotion (corrected sentence to slot 2), beam-over-exact
-promotion, learned pins into the top 3 and the coverage
-finalize (cloud partial = local partial discipline, head
-slot only into a coverage gap) follow. Pure-ASCII
-candidates keep their slot. Only the logged head (top 16)
-can move; ranks beyond it are not in the log. le=1 marks
-a low-evidence (neutral-floor) candidate.
+Replay mirrors runRerank as shipped (2026-12-19):
+group-local reorder, blend e+200m+300g-L/2, exact
+extra 234 centred at ctx>=6, exact model dropped
+and beam half-weight at ctx 0, promotion margin
+300, flip gate on visible slots, gram/beam
+promotions, pins top 3, coverage finalize (cloud
+partial = local partial, head only into a gap).
+le=1 = low-evidence candidate.
 
 Parameter sweeps:
   uniform weight w in {100,150,200,250,300,400} for every lane;

@@ -83,19 +83,6 @@ final class CorrectionTests: XCTestCase {
             .isEmpty)
     }
 
-    func testBigramKeys_tailAndNextCap() {
-        XCTAssertEqual(
-            Engine.bigramTailKey("我今天去公司开会"),
-            "开会")
-        XCTAssertEqual(Engine.bigramTailKey("开会"),
-                       "开会")
-        XCTAssertEqual(
-            Engine.bigramNextKey("明天上午开会"),
-            "明天上午")
-        XCTAssertEqual(Engine.bigramNextKey("明天"),
-                       "明天")
-    }
-
     func testBigramMergedRow_maxNotSum() {
         // Double-write (whole word + tail key) must
         // not double-count one pick on read.

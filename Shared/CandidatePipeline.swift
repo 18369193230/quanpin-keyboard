@@ -174,12 +174,8 @@ enum CandidatePipeline {
     static func invariantHolds(
         _ list: [Candidate], bufferCount: Int
     ) -> Bool {
-        // Cloud partial words follow the same
-        // coverage discipline as local partials;
-        // they hold a head slot only into a coverage
-        // gap (no local full-coverage candidate),
-        // where the yellow word is the segment
-        // reading the user paid traffic for.
+        // Cloud partial holds head only into a
+        // coverage gap (see CoverageDiscipline).
         let hasLocalFull = list.contains {
             $0.consumed == bufferCount
                 && $0.source != .cloudDict
@@ -200,20 +196,10 @@ enum CandidatePipeline {
         return true
     }
 
-    /// Rerank flip gate for every visible head
-    /// slot, not only the group leader at short
-    /// context (2026-12-19 log: garbage took slots
-    /// 2-3 by beating only the engine #2/#3 of its
-    /// group on model prior). A challenger may
-    /// overtake an engine-earlier visible incumbent
-    /// only on a clear verdict: blend margin scaled
-    /// by context length and the engine-score gap
-    /// it must overcome, a model lead scaled the
-    /// same way, and extra margin when the
-    /// challenger carries no frequency evidence or
-    /// sums more logp terms than the incumbent.
-    /// Gram-only rerank (no model lead) is judged
-    /// on blend margin alone. Pure form for tests.
+    /// Flip gate: a challenger overtakes an
+    /// engine-earlier visible incumbent only on
+    /// a clear verdict (margin/lead scaled by
+    /// context, engine gap, evidence, length).
     static func flipAllowed(
         contextCount: Int, engineGap: Int,
         blendMargin: Double, modelLead: Double?,
@@ -236,27 +222,11 @@ enum CandidatePipeline {
         return modelLead >= neededLead
     }
 
-    /// Apply the flip gate to a group's reranked
-    /// visible order: stable insertion, a challenger
-    /// lands behind the last engine-earlier
-    /// incumbent it could not clearly beat, ahead
-    /// of the ones it did. Slots are head indices
-    /// (engine order = ascending slot). Returns the
-    /// gated order and how many overtakes were
-    /// blocked, for the log counters.
+    /// Gated group order (stable topological):
     static func gatedGroupOrder(
         ranked: [Int],
         flip: (Int, Int) -> Bool
     ) -> (order: [Int], blocked: Int) {
-        // Blocked-by relation over the whole group:
-        // a challenger ranked ahead of an
-        // engine-earlier incumbent it could not
-        // clearly beat must land behind it, even
-        // when the challenger heads the reranked
-        // order (no incumbent placed yet). Stable
-        // topological placement: repeatedly take
-        // the first remaining candidate whose
-        // blockers are all placed.
         var blockedBy: [Int: Set<Int>] = [:]
         var blocked = 0
         for (position, challenger) in ranked.enumerated() {
@@ -280,14 +250,6 @@ enum CandidatePipeline {
         return (out, blocked)
     }
 
-    /// Code-space correction merge, one
-    /// implementation for the strip list and the
-    /// replay harness: priced below the best exact
-    /// full-coverage score so a correction never
-    /// steals top-1 by price, dedup-upgrading a
-    /// beam/partial row of the same text. Returns
-    /// merged / in-head-16 / top-1 counts for the
-    /// log counters.
     static func mergeCodeCorrections(
         into list: inout [Candidate],
         bufferCount: Int, bestExact: Int,
@@ -306,8 +268,13 @@ enum CandidatePipeline {
             let candidate = Candidate(
                 text: word, consumed: bufferCount,
                 score: score, source: .corrected)
+            // Ahead of beam stitchings (their score
+            // scale carries the composition
+            // intercept), priced among exact rows.
             let at = list.firstIndex {
                 $0.score < score
+                    || ($0.source == .beamClean
+                        && $0.consumed == bufferCount)
             } ?? list.count
             list.insert(candidate, at: at)
             merged += 1
