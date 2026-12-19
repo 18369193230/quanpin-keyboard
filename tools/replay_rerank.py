@@ -263,12 +263,13 @@ def flip_allowed(ctx, engine_gap, blend_margin, model_lead,
 
 
 def gated_order(entry, ranked, blends):
-    """Stable-insertion flip gate over visible slots."""
+    """Flip gate over visible slots: a challenger
+    lands behind every engine-earlier incumbent it
+    could not clearly beat (stable topological)."""
     cands = entry["candidates"]
-    out = []
-    for challenger in ranked:
-        insert_at = len(out)
-        for index, incumbent in enumerate(out):
+    blocked_by = {}
+    for pos, challenger in enumerate(ranked):
+        for incumbent in ranked[pos + 1:]:
             if incumbent >= challenger:
                 continue
             lead = None
@@ -283,10 +284,12 @@ def gated_order(entry, ranked, blends):
                     cands[challenger]["low_evidence"],
                     len(cands[challenger]["text"]),
                     len(cands[incumbent]["text"])):
-                insert_at = max(
-                    0 if insert_at == len(out) else insert_at,
-                    index + 1)
-        out.insert(insert_at, challenger)
+                blocked_by.setdefault(challenger, set()).add(incumbent)
+    out, remaining = [], list(ranked)
+    while remaining:
+        at = next((i for i, c in enumerate(remaining)
+                   if blocked_by.get(c, set()) <= set(out)), 0)
+        out.append(remaining.pop(at))
     return out
 
 

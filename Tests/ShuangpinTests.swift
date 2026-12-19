@@ -139,11 +139,19 @@ final class ShuangpinTests: XCTestCase {
             XCTAssertEqual(
                 Set(out.map(\.text)), Set(list.map(\.text)))
             // Head tier: full coverage, plus gated
-            // cloud-dict words holding their merge
-            // slot (2026-12-18 yellow visibility).
+            // cloud-dict words only into a coverage
+            // gap (no local full-coverage row);
+            // beside local full readings cloud
+            // partial follows local partial
+            // discipline (2026-12-19 audit).
+            let hasLocalFull = list.contains {
+                $0.consumed == n
+                    && $0.source != .cloudDict
+            }
             func headTier(_ c: Candidate) -> Bool {
                 c.consumed == n
                     || (c.source == .cloudDict
+                        && !hasLocalFull
                         && CandidatePipeline
                             .cloudHoldsHeadSlot(
                                 consumed: c.consumed,

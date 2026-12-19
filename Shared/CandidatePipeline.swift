@@ -248,22 +248,34 @@ enum CandidatePipeline {
         ranked: [Int],
         flip: (Int, Int) -> Bool
     ) -> (order: [Int], blocked: Int) {
-        var out: [Int] = []
+        // Blocked-by relation over the whole group:
+        // a challenger ranked ahead of an
+        // engine-earlier incumbent it could not
+        // clearly beat must land behind it, even
+        // when the challenger heads the reranked
+        // order (no incumbent placed yet). Stable
+        // topological placement: repeatedly take
+        // the first remaining candidate whose
+        // blockers are all placed.
+        var blockedBy: [Int: Set<Int>] = [:]
         var blocked = 0
-        for challenger in ranked {
-            var insertAt = out.count
-            for (index, incumbent) in out.enumerated()
+        for (position, challenger) in ranked.enumerated() {
+            for incumbent in ranked[(position + 1)...]
             where incumbent < challenger {
                 if !flip(challenger, incumbent) {
+                    blockedBy[challenger, default: []]
+                        .insert(incumbent)
                     blocked += 1
-                    insertAt = max(
-                        insertAt == out.count ? 0 : insertAt,
-                        index + 1)
                 }
             }
-            // No failed incumbent: insertAt stays at
-            // the end, keeping rerank position.
-            out.insert(challenger, at: insertAt)
+        }
+        var out: [Int] = []
+        var remaining = ranked
+        while !remaining.isEmpty {
+            let at = remaining.firstIndex {
+                (blockedBy[$0] ?? []).isSubset(of: out)
+            } ?? 0
+            out.append(remaining.remove(at: at))
         }
         return (out, blocked)
     }

@@ -12,8 +12,8 @@ jibuvu -> rerank[applied]: 记不住 / 机不住 / 记不主
   b1>a1 你好 c4 exact e=5522 m=-0.80 bl=5522
   b2>a2 你号 c4 exact e=4310 m=-2.40 bl=4310
   b3>a3 拟好 c4 exact e=3900 m=-3.10 bl=3900
-  b4>a5 尼号 c4 fuzzy e=2100 m=-1.00 bl=1900
-  b5>a4 泥好 c4 corr e=1950 m=-0.10 bl=1930
+  b4>a4 尼号 c4 fuzzy e=2100 m=-1.00 bl=1900
+  b5>a5 泥好 c4 corr e=1950 m=-0.10 bl=1930
 #2 mgtm changed=true ctx[2]="你好" tier=small ctxTok=4 prefix=2 sufMax=3 drop=0+0/4
   b1>a1 明天 c4 exact e=5400 m=-0.60 bl=5280
   b2>a2 明田 c4 exact e=4100 m=-2.20 bl=3660
