@@ -65,10 +65,22 @@ enum ArenaRelief {
     /// between the no-typing frag (~50) and the
     /// typing plateau (~64).
     static let fragmentedThresholdMB = 56.0
+    private static var lastFragmentedReliefAt:
+        CFAbsoluteTime = 0
     @discardableResult
     static func boundaryIfFragmented() -> Bool {
-        guard fragmentationMB()
-            >= fragmentedThresholdMB else { return false }
+        // Throttled: at frag 58 every rerank
+        // completion scanned the zone (n=1247 in
+        // the 1.0.46 log) while pages were pinned
+        // and relief could return nothing -- pure
+        // CPU. One scan per 8s keeps the boundary
+        // benefit without the churn.
+        let now = CFAbsoluteTimeGetCurrent()
+        guard now - lastFragmentedReliefAt >= 8,
+              fragmentationMB()
+                  >= fragmentedThresholdMB
+        else { return false }
+        lastFragmentedReliefAt = now
         boundary()
         return true
     }

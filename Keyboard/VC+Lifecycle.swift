@@ -175,6 +175,9 @@ extension KeyboardViewController {
         cloudDictTask?.cancel()
         cloudDictTask = nil
         cloudDictInFlightBuffer = nil
+        cloudDictCandidates = []
+        cloudDictBuffer = nil
+        assocSuggestions = []
         // Clipboard poll/observer and the paste offer
         // are on-screen state: viewWillDisappear cleared
         // them, but the shedOther/pressure paths reached
@@ -528,6 +531,18 @@ extension KeyboardViewController {
     /// pressure (drop model + all engine caches); hide
     /// keeps the warm half + loaded model for reappear.
     func trimMemory(full: Bool) {
+        // Full-trim dedup: memory warning is
+        // delivered per retained controller
+        // (vc=15) and the pressure source routes
+        // here too -- one event ran the whole
+        // full trim serially per controller.
+        if full {
+            let now = Date()
+            guard now.timeIntervalSince(
+                    Self.lastFullTrimAt) > 2
+            else { return }
+            Self.lastFullTrimAt = now
+        }
         // A delayed model prewarm must not fire
         // off-screen (hide) or under pressure; the
         // next appear re-arms it. Loaded-model
@@ -545,8 +560,8 @@ extension KeyboardViewController {
         cloudDictInFlightBuffer = nil
         cloudDictCandidates = []
         cloudDictBuffer = nil
-        GramModel.shared.trimFragmentCache(full: full)
         if full {
+            GramModel.shared.trimFragmentCache(full: true)
             Engine.shared.clearCaches()
             QuanpinEngine.shared.clearCaches()
             DictionaryDB.shared.releasePageCache()
@@ -602,6 +617,13 @@ extension KeyboardViewController {
                     Self.lastHideTrimAt) > 60
                 || availMB <= 64 {
                 Self.lastHideTrimAt = now
+                // Gram was outside the conditional
+                // gate: unconditional half-trim every
+                // hide geometrically decayed it to
+                // zero over ~50 rounds -- the same
+                // disease 1.0.45 fixed for engines.
+                GramModel.shared.trimFragmentCache(
+                    full: false)
                 Engine.shared.trimCaches()
                 QuanpinEngine.shared.trimCaches()
                 VimeMLReranker.shared.trimPrefill()
