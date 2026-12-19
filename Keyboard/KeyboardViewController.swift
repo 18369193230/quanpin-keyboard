@@ -336,13 +336,6 @@ var rerankWork: DispatchWorkItem?
     /// same compute on every rebuild while it is in
     /// flight. Main-thread only.
     var expandFullInFlightKey = ""
-    /// Rehead text index for the expand grid,
-    /// reused across rebuilds while the full-set
-    /// key (and gated-cloud set) is unchanged --
-    /// rerank landings rebuild the grid and used to
-    /// rebuild this O(full set) index every time.
-    var expandReheadKey = ""
-    var expandReheadIndex: [String: [Candidate]] = [:]
 
     /// Set when a candidate pick leaves a remaining buffer:
     /// the expanded grid then shows a new list for the rest,
