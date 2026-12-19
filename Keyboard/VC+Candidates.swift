@@ -117,11 +117,11 @@ extension KeyboardViewController {
                 && $0.consumed == buffer.count
         }.map(\.score).max() ?? 0
         if buffer.count % 2 == 1 {
-            PerfLog.recordCounter("codeCorrOddSkip")
+            PerfLog.recordCounters([("codeCorrOddSkip", 1)])
         } else if bestExact >= 5200 {
-            PerfLog.recordCounter("codeCorrGateSkip")
+            PerfLog.recordCounters([("codeCorrGateSkip", 1)])
         } else {
-            PerfLog.recordCounter("codeCorrRun")
+            var merged = 0, inHead = 0, top1 = 0
             for (word, rawScore) in QuanpinEngine.shared
                 .codeCorrectionWords(codeBuffer: buffer) {
                 let score = min(rawScore, bestExact > 0
@@ -144,15 +144,16 @@ extension KeyboardViewController {
                     $0.score < score
                 } ?? result.count
                 result.insert(candidate, at: at)
-                PerfLog.recordCounter("codeCorrMerged")
-                if at < 16 {
-                    PerfLog.recordCounter(
-                        "codeCorrInHead16")
-                }
-                if at == 0 {
-                    PerfLog.recordCounter("codeCorrTop1")
-                }
+                merged += 1
+                if at < 16 { inHead += 1 }
+                if at == 0 { top1 += 1 }
             }
+            PerfLog.recordCounters([
+                ("codeCorrRun", 1),
+                ("codeCorrMerged", merged),
+                ("codeCorrInHead16", inHead),
+                ("codeCorrTop1", top1),
+            ])
         }
         // No full-coverage reading (vmuiih -> only
         // 子): surface the best prefix reading so

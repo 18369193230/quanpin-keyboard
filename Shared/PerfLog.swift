@@ -32,6 +32,17 @@ enum PerfLog {
         lock.lock(); defer { lock.unlock() }
         counters[name, default: 0] += by
     }
+    /// Batch form: one lock for a whole lane's
+    /// counters (per-keystroke lanes must not take
+    /// the PerfLog lock once per counter).
+    static func recordCounters(
+        _ entries: [(String, Int)]
+    ) {
+        lock.lock(); defer { lock.unlock() }
+        for (name, by) in entries where by != 0 {
+            counters[name, default: 0] += by
+        }
+    }
     /// Last cloud-dictionary lookup outcome (trigger /
     /// returned / kept / merged / latency / failure), so a
     /// copied log can convict which link of the cloud
