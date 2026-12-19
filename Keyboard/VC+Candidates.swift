@@ -106,6 +106,25 @@ extension KeyboardViewController {
         // matched), then Chinese+English mixed second,
         // pushing raw to third. Space still commits
         // the Chinese first candidate.
+        // Code-space correction lane: only when the
+        // clean reading is weak (no strong exact
+        // whole word), so correct typing is never
+        // polluted; merged by score, source
+        // .corrected keeps rerank lane discipline.
+        if (result.first?.score ?? 0) < 5200 {
+            let existing = Set(result.map(\.text))
+            for (word, score) in QuanpinEngine.shared
+                .codeCorrectionWords(codeBuffer: buffer)
+            where !existing.contains(word) {
+                let candidate = Candidate(
+                    text: word, consumed: buffer.count,
+                    score: score, source: .corrected)
+                let at = result.firstIndex {
+                    $0.score < score
+                } ?? result.count
+                result.insert(candidate, at: at)
+            }
+        }
         let english = EnglishWordList.shared
             .wholeBufferEnglish(buffer)
         if (english != nil || result.isEmpty),

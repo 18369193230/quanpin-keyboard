@@ -4314,6 +4314,84 @@ final class QuanpinEngine {
 
     // MARK: - Candidates
 
+    /// Code-space correction (shuangpin): the real
+    /// error is one wrong KEY = a whole initial or
+    /// final replaced, which is 2-4 letter edits in
+    /// decoded pinyin space -- the pinyin one-edit
+    /// generator structurally cannot reach it
+    /// (gkkt->感觉, tlma->代码 device cases).
+    /// Generate one-key replacements on the code
+    /// buffer (QWERTY neighbours + initial
+    /// confusion pairs t/d b/p g/k v/z i/c u/s),
+    /// plus systematic double replacement (same
+    /// key->same replacement twice, finger shifted
+    /// one column), decode each variant and take
+    /// exact whole words, priced by edit type.
+    /// Caller gates on weak clean evidence.
+    func codeCorrectionWords(
+        codeBuffer: String
+    ) -> [(String, Int)] {
+        lock.lock()
+        defer { lock.unlock() }
+        let chars = Array(codeBuffer)
+        guard chars.count >= 4, chars.count <= 12,
+              chars.count % 2 == 0,
+              chars.allSatisfy({ $0.isLetter })
+        else { return [] }
+        let confusion: [Character: String] = [
+            "t": "d", "d": "t", "b": "p", "p": "b",
+            "g": "k", "k": "g", "v": "z", "z": "v",
+            "i": "c", "c": "i", "u": "s", "s": "u",
+            "l": "n", "n": "l", "f": "h", "h": "f",
+        ]
+        var variants: [(String, Int)] = []
+        var seenVariant = Set<String>()
+        func addVariant(_ v: [Character], _ penalty: Int) {
+            let key = String(v)
+            if seenVariant.insert(key).inserted {
+                variants.append((key, penalty))
+            }
+        }
+        for i in chars.indices {
+            let neighbours =
+                QwertyNeighbours.table[chars[i]] ?? ""
+            let confused = confusion[chars[i]] ?? ""
+            for replacement in neighbours + confused
+            where replacement != chars[i] {
+                var v = chars
+                v[i] = replacement
+                addVariant(
+                    v, confused.contains(replacement)
+                        ? 450 : 550)
+                // Systematic shift: same replacement
+                // at every other occurrence of the
+                // same key.
+                let others = chars.indices.filter {
+                    $0 != i && chars[$0] == chars[i]
+                }
+                if !others.isEmpty {
+                    var w = v
+                    for j in others { w[j] = replacement }
+                    addVariant(w, 700)
+                }
+            }
+        }
+        var best: [String: Int] = [:]
+        for (variant, penalty) in variants {
+            let (pinyin, _) =
+                PinyinDisplay.decode(variant)
+            for row in byPinyin(pinyin, limit: 3) {
+                let score = row.freq - penalty
+                if score > (best[row.word] ?? Int.min) {
+                    best[row.word] = score
+                }
+            }
+        }
+        return best.sorted { $0.value > $1.value }
+            .prefix(8)
+            .map { ($0.key, $0.value) }
+    }
+
     func candidates(for buffer: String,
                     previousWord: String = "",
                     boundaries: [Int]? = nil)
