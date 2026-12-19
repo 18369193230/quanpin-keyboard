@@ -244,12 +244,12 @@ final class PipelineTests: XCTestCase {
     }
 
     func testMergeCodeCorrections_capAndDedupe() {
-        var beam = cand("代码", 4)
-        beam.source = .beamClean
-        beam.score = 3000
-        var exact = cand("太马", 4)
-        exact.source = .exact
-        exact.score = 5000
+        let beam = Candidate(
+            text: "代码", consumed: 4, score: 3000,
+            source: .beamClean)
+        let exact = Candidate(
+            text: "太马", consumed: 4, score: 5000,
+            source: .exact)
         var list = [exact, beam]
         let result = CandidatePipeline
             .mergeCodeCorrections(
