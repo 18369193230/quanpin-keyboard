@@ -330,6 +330,8 @@ extension KeyboardViewController {
                 .forEach { $0.removeFromSuperview() }
             arranged.removeFromSuperview()
         }
+        PerfLog.recordCounter(
+            "expandTeardownCells", by: expandButtonCursor)
         expandButtonCursor = 0
         expandRowCursor = 0
         expandSeparatorCursor = 0
@@ -629,6 +631,7 @@ extension KeyboardViewController {
         // buttons every close then trimmed away.
         PerfLog.recordStage("expand-prep", expandPrepT0)
         let expandCellsT0 = CFAbsoluteTimeGetCurrent()
+        let expandPoolBefore = expandButtonPool.count
         // First chunk = visible rows; rest is
         // scroll/idle driven.
         var cellBudget = resetExpandScroll
@@ -820,6 +823,9 @@ extension KeyboardViewController {
         }
         }
         buildExpandChunk()
+        PerfLog.recordCounter(
+            "expandCellsNewButtons",
+            by: expandButtonPool.count - expandPoolBefore)
         PerfLog.recordStage(
             "expand-cells", expandCellsT0)
     }

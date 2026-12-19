@@ -174,6 +174,15 @@ extension KeyboardViewController {
                 || $0.hasSuffix("，") || $0.hasSuffix("。") }).count
         let bigram = Engine.shared.bigramStats(
             after: lastCommittedWord)
+        // Aggregate over all queries: the assoc line only
+        // keeps the last sample, usually a sentence-final
+        // word with no outgoing row by construction.
+        PerfLog.recordCounters([
+            ("assocQ", 1),
+            ("assocZeroQ",
+             bigram.strong + bigram.weak == 0 ? 1 : 0),
+            ("assocHitS", bigram.strong),
+            ("assocHitW", bigram.weak)])
         PerfLog.assocLine = "assoc: dict n=\(assocSuggestions.count)"
             + " learned=\(assocLearnedCount)"
             + " bigram=\(bigram.prevs)/\(bigram.leaves)"

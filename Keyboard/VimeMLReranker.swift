@@ -966,9 +966,18 @@ final class VimeMLReranker {
                 }
             }
         }
-        PerfLog.recordStage("rerank-prefill", prefillT0)
+        // Wide batches (cachePrefill=false) counted
+        // separately: mixed into one stage they made
+        // the narrow reuse rate and tail unreadable.
+        PerfLog.recordStage(
+            cachePrefill ? "rerank-prefill"
+                : "rerank-prefill-wide", prefillT0)
         let scoreT0 = CFAbsoluteTimeGetCurrent()
-        defer { PerfLog.recordStage("rerank-score", scoreT0) }
+        defer {
+            PerfLog.recordStage(
+                cachePrefill ? "rerank-score"
+                    : "rerank-score-wide", scoreT0)
+        }
         // ANE package: fixed shapes. Batch always 16
         // (extra rows repeat row 0, scores discarded),
         // width 8 when suffix+prefix fit the small

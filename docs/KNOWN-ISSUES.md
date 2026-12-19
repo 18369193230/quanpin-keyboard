@@ -97,3 +97,8 @@
 - 证据：1.0.53 日志 qpBeamRerun 12 / qp-beam-clean n=169，重跑率 7.1%；beam-clean p95 15.89，beam-corr n=12 p95 26.28。
 - 结论：永远单跑 corrected 的净收益负/微小，不改。全额省下 12 次 clean 首跑摊到每次 beam 不过约 1ms 上限，且 corrected 第二跑吃首跑的 edge/query 缓存，单独跑要自付冷 span 查询；预判门控误判的代价是纠错可见性（1.0.44 教训），不为个位数百分比冒这个险。
 - 复审触发：后续日志重跑率升至约 20% 以上，或 beam-clean 成为 compute p95 主项时重测；每份日志看 qpBeamRerun/qp-beam-clean n 比即可。
+
+### 剪贴板容器翻转整表回滚（低概率，未修）
+
+- 证据：2026-12-19 剪贴板删除复活定位。App Group 不可用时 fileURL 回退键盘私有 legacy 文件，ensureMigrated 只在共享文件不存在时拷贝、legacy 永不删除更新；group 可用性/容器在两次启动间翻转（BariStore 重签）会读到删前旧文件整表回滚。
+- 结论：单条删除复活主路径已修（墓碑+ journal 过滤，1.0.56）；容器翻转修它要动迁移策略，超出最小范围，先记。复审触发：真机出现整表回滚而非单条复活时。

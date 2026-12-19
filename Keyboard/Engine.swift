@@ -611,17 +611,28 @@ final class Engine {
         bigrams = bigramLoad.value ?? [:]
         // Old single-key writes keyed whole sentences;
         // fold them into tail rows once (max = idempotent).
+        var foldSrc = 0, foldNewKey = 0, foldNewLeaf = 0
         for (prev, row) in bigrams where prev.count > 2 {
+            foldSrc += 1
             let tail = String(prev.suffix(2))
+            if bigrams[tail] == nil { foldNewKey += 1 }
             for (next, count) in row {
                 let key = next.count > 4
                     ? String(next.prefix(4)) : next
                 if count > (bigrams[tail]?[key] ?? 0) {
+                    if bigrams[tail]?[key] == nil {
+                        foldNewLeaf += 1
+                    }
                     bigrams[tail, default: [:]][key] = count
                 }
             }
         }
-        if bigramLoad.needsPersist {
+        PerfLog.recordCounters([
+            ("bgKeysAfterFold", bigrams.count),
+            ("bgFoldSrc", foldSrc),
+            ("bgFoldNewKey", foldNewKey),
+            ("bgFoldNewLeaf", foldNewLeaf)])
+        if bigramLoad.needsPersist || foldNewLeaf > 0 {
             dirtyTables.insert(.bigrams)
         }
         if let active = activeDictionaryID {
@@ -3434,7 +3445,11 @@ final class Engine {
 
     private func learnBigramUnlocked(previous: String, next: String) {
         guard !previous.isEmpty, !next.isEmpty,
-              previous != next else { return }
+              previous != next else {
+            PerfLog.recordCounter("bgLearnNoPrev")
+            return
+        }
+        PerfLog.recordCounter("bgLearnPairs")
         // Double-write whole word + tail key:
         // reads key on the last word, writes used
         // to key on the whole sentence (learned=0).
@@ -3507,9 +3522,25 @@ final class Engine {
             cacheRegistry.invalidate(.prune)
         }
         if bigrams.count > 2200 {
+            // Tail rows (<=2 chars) are what reads key on;
+            // at equal strength they outlive their long
+            // source rows, or the fold cannot rebuild them.
+            let kept = bigrams.sorted {
+                let a = $0.value.values.max() ?? 0
+                let b = $1.value.values.max() ?? 0
+                if a != b { return a > b }
+                return $0.key.count < $1.key.count
+            }.prefix(1800)
+            let keptKeys = Set(kept.map(\.key))
+            let dropped = bigrams.count - kept.count
+            let droppedTail = bigrams.keys.filter {
+                $0.count <= 2 && !keptKeys.contains($0)
+            }.count
+            PerfLog.recordCounters([
+                ("bgPruneKeys", dropped),
+                ("bgPruneTailKeys", droppedTail)])
             bigrams = Dictionary(uniqueKeysWithValues:
-                bigrams.sorted { ($0.value.values.max() ?? 0) > ($1.value.values.max() ?? 0) }
-                    .prefix(1800).map { ($0.key, $0.value) })
+                kept.map { ($0.key, $0.value) })
             // Many rows dropped at once: forget everything derived.
             cacheRegistry.invalidate(.prune)
         }

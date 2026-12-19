@@ -209,6 +209,22 @@ enum ClipboardHistory {
         try? FileManager.default.removeItem(at: journalURL)
     }
 
+    static func filtering(
+        journal: [ClipboardItem], removing text: String
+    ) -> [ClipboardItem] {
+        journal.filter { $0.text != text }
+    }
+
+    /// Drop journal copies of a deleted text so the union
+    /// merge cannot resurrect it. Call on a serial queue.
+    static func removeFromJournal(text: String) {
+        let journal = loadJournal()
+        let kept = filtering(journal: journal, removing: text)
+        guard kept.count != journal.count else { return }
+        clearJournal()
+        appendJournal(kept)
+    }
+
     /// Rewrite the history file, streaming one item at a
     /// time to a temp file in the same directory and swapping
     /// it into place. The old whole-array JSONEncoder encode

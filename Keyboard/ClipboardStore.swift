@@ -45,6 +45,14 @@ final class ClipboardStore {
     /// the panel reopens. Persisted so it survives extension restarts.
     private var suppressedChangeCount: Int?
     private static let suppressedKey = "clipboard_suppressed_change_count"
+    /// Deleted-item tombstones: FNV hash of the text -> pasteboard
+    /// changeCount at deletion. The pasteboard may still hold the
+    /// deleted text; without a comparison object left behind,
+    /// force capture on panel open re-ingests it as new. Same
+    /// changeCount = still that old copy, skip; changed count =
+    /// the user copied again, capture and drop the tombstone.
+    private var tombstones: [String] = []
+    private static let tombstonesKey = "clipboard_deleted_tombstones"
     private let defaults = UserDefaults.standard
     private let maxItems = 5000
     /// ClipboardHistory.revision as of our last load/save;
@@ -55,6 +63,17 @@ final class ClipboardStore {
         lastChangeCount = defaults.integer(forKey: "clipboard_last_change_count")
         suppressedChangeCount = defaults.object(
             forKey: Self.suppressedKey) as? Int
+        tombstones = defaults.stringArray(
+            forKey: Self.tombstonesKey) ?? []
+    }
+
+    private static func tombstoneHash(_ text: String) -> String {
+        var hash: UInt64 = 0xcbf29ce484222325
+        for byte in text.utf8 {
+            hash ^= UInt64(byte)
+            hash &*= 0x100000001b3
+        }
+        return String(hash, radix: 16)
     }
 
     private enum LoadState { case notLoaded, loading, loaded }
@@ -219,7 +238,11 @@ final class ClipboardStore {
         lastSeenRevision = ClipboardHistory.revision + 1
         ClipboardHistory.revision = lastSeenRevision
         Self.ioQueue.async {
-            ClipboardHistory.write(snapshot)
+            // A silently failed write resurrects deletions
+            // on cold start; one retry, same as load merge.
+            if !ClipboardHistory.write(snapshot) {
+                ClipboardHistory.write(snapshot)
+            }
         }
     }
 
@@ -251,6 +274,19 @@ final class ClipboardStore {
             defaults.set(count,
                          forKey: "clipboard_last_change_count")
             return
+        }
+        let tombstone = Self.tombstoneHash(text)
+        if let at = tombstones.firstIndex(where: {
+            $0.hasPrefix(tombstone + ":")
+        }) {
+            if tombstones[at] == "\(tombstone):\(count)" {
+                defaults.set(count,
+                             forKey: "clipboard_last_change_count")
+                return
+            }
+            // Pasteboard generation moved on: a fresh copy.
+            tombstones.remove(at: at)
+            defaults.set(tombstones, forKey: Self.tombstonesKey)
         }
         add(text)
     }
@@ -354,8 +390,26 @@ final class ClipboardStore {
             if pasteboard.string == removed {
                 suppress(pasteboard.changeCount)
             }
+            let tombstone = Self.tombstoneHash(removed)
+            tombstones.removeAll {
+                $0.hasPrefix(tombstone + ":")
+            }
+            tombstones.append(
+                "\(tombstone):\(pasteboard.changeCount)")
+            if tombstones.count > 64 {
+                tombstones.removeFirst(tombstones.count - 64)
+            }
+            defaults.set(tombstones, forKey: Self.tombstonesKey)
             publishStats()
             save()
+            // A journal copy of the deleted text (captured
+            // while the history was loading) must not merge
+            // back on the next panel open. Serial ioQueue:
+            // appends queued before this filter are removed,
+            // a fresh copy after it is kept.
+            Self.ioQueue.async {
+                ClipboardHistory.removeFromJournal(text: removed)
+            }
         }
     }
 

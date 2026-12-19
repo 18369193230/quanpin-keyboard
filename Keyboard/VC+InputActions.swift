@@ -342,8 +342,11 @@ extension KeyboardViewController {
             trimExpandPoolsToQuota()
             cacheRegistry.clear(group: "expandFull")
         }
-        PerfLog.recordAllocStep("sweep")
         ArenaRelief.boundary(counted: true)
+        // Stamp after relief, like every other boundary:
+        // before it, the step priced all drift since the
+        // last stamp as sweep allocation.
+        PerfLog.recordAllocStep("sweep")
     }
 
     /// Sentence-boundary sweep (2026-12-15 long-use log
@@ -572,11 +575,13 @@ extension KeyboardViewController {
         // select paths flush constantly.
         if candidatesBuffer == buffer,
            candidatesDictGeneration == engineGeneration {
+            PerfLog.recordCounter("flushHit")
             mergeCloudForFlush()
             updateComposingPreview()
             refreshTopBar()
             return
         }
+        PerfLog.recordCounter("flushMiss")
         candidates = engineCandidates(
             for: buffer, previousWord: lastCommittedWord)
         applyRerankCarry()

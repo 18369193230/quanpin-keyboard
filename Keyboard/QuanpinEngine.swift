@@ -1259,6 +1259,31 @@ final class QuanpinEngine {
         return count
     }
 
+    /// Score of the last row inside a band window for an
+    /// initials bucket (index-only probe), cached in the
+    /// initials count cache under a prefixed key. Bucket
+    /// smaller than the window: floor 0, whole bucket is
+    /// the window.
+    private func windowFloor(initials: String, band: String,
+                             window: Int) -> Int {
+        let key = "floor:" + initials
+        if let cached = initialsCountCache[key] {
+            initialsCountCache.touch(key)
+            return cached
+        }
+        if !dbChecked { openDictionaryIfNeededLocked() }
+        let floors: [Int] = DictionaryDB.shared.query(
+            sql: "SELECT score FROM entries"
+                + " WHERE initials = ? AND \(band)"
+                + " ORDER BY score DESC LIMIT 1 OFFSET ?",
+            binds: [.text(initials), .int(window - 1)]) {
+            Int(sqlite3_column_int($0, 0))
+        }
+        let floor = floors.first ?? 0
+        if !cacheBypass { initialsCountCache[key] = floor }
+        return floor
+    }
+
     private func byPinyin(_ pinyin: String, limit: Int) -> [Row] {
         query(condition: "pinyin = ?",
               binds: [.text(pinyin)], limit: limit,
@@ -1304,7 +1329,7 @@ final class QuanpinEngine {
                 corrRowCache.touch(key)
                 stat("qpCorrHit")
                 out[pinyin] = cached
-            } else if let cached = [12, 16, 24, 60]
+            } else if let cached = [4, 12, 16, 24, 60]
                 .filter({ $0 > limit })
                 .lazy.compactMap({ bigger in
                     self.corrRowCache[QueryKey(
@@ -2403,6 +2428,21 @@ final class QuanpinEngine {
             let pattern = tokens.map {
                 $0.isFullSyllable ? $0.text : $0.text + "[^ ]*"
             }.joined(separator: " ")
+            // Dangling shape (full syllables + bare initial
+            // tail, the shuangpin span-dangling cohort): the
+            // GLOB window scans 300 bucket rows with table
+            // lookups per row. The same set is a pinyin
+            // prefix range; capping the scan at the window's
+            // score floor keeps recall identical (ties at
+            // the floor may add rows, never drop) while the
+            // (initials, score) index stops at LIMIT matches.
+            let danglingPrefix: String? =
+                tokens.count >= 2
+                && !tokens[tokens.count - 1].isFullSyllable
+                && tokens.dropLast().allSatisfy(
+                    \.isFullSyllable)
+                ? tokens.map(\.text).joined(separator: " ")
+                : nil
             var out: [SpanWord] = []
             let ceiling = EngineConstants.dailyScoreCeiling
             let filter = syllableCondition(
@@ -2412,6 +2452,29 @@ final class QuanpinEngine {
                 (UInt8(6), "score <= \(ceiling)", 300),
                 (UInt8(7), "score > \(ceiling)", 20),
             ] {
+                if kind == 6, let prefix = danglingPrefix {
+                    for row in query(
+                        condition: "initials = ? AND \(band)"
+                            + " AND score >= ?"
+                            + " AND pinyin >= ? AND pinyin < ?",
+                        binds: [.text(initials),
+                                .int(windowFloor(
+                                    initials: initials,
+                                    band: band, window: window)),
+                                .text(prefix),
+                                .text(prefix + "\u{FFFD}")],
+                        limit: limit,
+                        cacheKey: QueryKey(
+                            kind: kind, arg: pattern,
+                            limit: limit,
+                            syllables: tokens.count)) {
+                        out.append(SpanWord(
+                            word: row.word, score: row.freq,
+                            syllables: tokens.count))
+                        if out.count >= limit { return out }
+                    }
+                    continue
+                }
                 // Window subquery carries the columns
                 // and GLOB filters outside it: the old
                 // rowid IN form materialised the window
@@ -4772,6 +4835,9 @@ final class QuanpinEngine {
                 // correction, same DP, same admission.
                 let beamCleanT0 =
                     CFAbsoluteTimeGetCurrent()
+                let spanMsBefore =
+                    (statMs["qp-span-legal"] ?? 0)
+                    + (statMs["qp-span-dangling"] ?? 0)
                 var beamResult = beam(
                     buf, previous: previousWord,
                     allowInitials: segs.isEmpty,
@@ -4812,6 +4878,15 @@ final class QuanpinEngine {
                     PerfLog.recordStage(
                         "qp-beam-corr", beamCorrT0)
                 }
+                // DP share of beam time: total minus the
+                // span misses nested inside it.
+                PerfLog.recordStageMs(
+                    "qp-beam-dp",
+                    max(0, (CFAbsoluteTimeGetCurrent()
+                            - beamCleanT0) * 1000
+                        - ((statMs["qp-span-legal"] ?? 0)
+                           + (statMs["qp-span-dangling"]
+                              ?? 0) - spanMsBefore)))
                 let (full, prefix, corr,
                      coherentNorm) = beamResult
                 corrRows = corr
