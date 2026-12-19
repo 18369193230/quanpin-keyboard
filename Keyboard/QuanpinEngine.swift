@@ -1307,10 +1307,10 @@ final class QuanpinEngine {
             } else if let cached = [12, 16, 24, 60]
                 .filter({ $0 > limit })
                 .lazy.compactMap({ bigger in
-                    corrRowCache[QueryKey(
+                    self.corrRowCache[QueryKey(
                         kind: 0, arg: pinyin, limit: bigger,
                         syllables: 0)]
-                        ?? queryCache[QueryKey(
+                        ?? self.queryCache[QueryKey(
                             kind: 0, arg: pinyin,
                             limit: bigger, syllables: 0)]
                 }).first {
@@ -1387,7 +1387,7 @@ final class QuanpinEngine {
                 out[pinyin] = rows
                 // One-off variants: read-only, or
                 if writeCorrCache {
-                    corrRowCache[QueryKey(
+                    self.corrRowCache[QueryKey(
                         kind: 0, arg: pinyin,
                         limit: limit,
                         syllables: 0)] = rows
