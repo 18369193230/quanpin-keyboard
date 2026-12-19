@@ -125,6 +125,27 @@ extension KeyboardViewController {
                 result.insert(candidate, at: at)
             }
         }
+        // No full-coverage reading (vmuiih -> only
+        // 子): surface the best prefix reading so
+        // segment commit stays reachable instead of
+        // collapsing to a single character.
+        if buffer.count >= 6,
+           !result.contains(where: {
+               $0.consumed == buffer.count
+           }) {
+            let prefix = String(buffer.dropLast(2))
+            let prefixCands = shuangpinCandidates(
+                for: prefix,
+                previousWord: previousWord,
+                fullSet: false)
+            for cand in prefixCands.prefix(3)
+            where !result.contains(where: {
+                $0.text == cand.text
+                    && $0.consumed == cand.consumed
+            }) {
+                result.insert(cand, at: min(1, result.count))
+            }
+        }
         let english = EnglishWordList.shared
             .wholeBufferEnglish(buffer)
         if (english != nil || result.isEmpty),
@@ -135,7 +156,8 @@ extension KeyboardViewController {
             result.insert(
                 Candidate(text: english ?? buffer,
                           consumed: buffer.count,
-                          score: 0),
+                          score: (result.first?.score
+                              ?? 4000) - 1),
                 at: english != nil
                     ? min(1, result.count)
                     : result.count)

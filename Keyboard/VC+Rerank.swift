@@ -175,8 +175,16 @@ extension KeyboardViewController {
             // since scoring keep their insertion position
             // and nothing is dropped or duplicated.
             var order = head.map(\.text)
+            // Pure-ASCII (English) candidates keep
+            // their engine slot: the Chinese model
+            // score is not evidence about them
+            // (vivo demoted to 7th by 执着).
             let scoredSlots = head.indices.filter {
-                effectiveScores[$0] != nil || !gram.isEmpty
+                (effectiveScores[$0] != nil
+                 || !gram.isEmpty)
+                && !head[$0].text.allSatisfy {
+                    $0.isASCII
+                }
             }
             // Lane isolation (scheme A): correction guesses
             // (fuzzy / corrected beam) reorder only among
