@@ -52,6 +52,29 @@ enum LearningStore {
                 }
             }
         }
+        // Hard leaf cap: filter>=2 alone left
+        // count>=2 leaves unbounded. Still over
+        // after filtering, drop lowest-count
+        // leaves to 3/4 cap (same keep-strongest
+        // shape as the key cap below).
+        if table.values.reduce(0, { $0 + $1.count })
+            > leafCap {
+            pruned = true
+            let target = leafCap * 3 / 4
+            var leaves: [(String, String, Int)] = []
+            for (key, row) in table {
+                for (word, count) in row {
+                    leaves.append((key, word, count))
+                }
+            }
+            leaves.sort { $0.2 > $1.2 }
+            var kept: [String: [String: Int]] = [:]
+            for (key, word, count)
+                in leaves.prefix(target) {
+                kept[key, default: [:]][word] = count
+            }
+            table = kept
+        }
         if table.count > keyCap {
             pruned = true
             let sorted = table.sorted {

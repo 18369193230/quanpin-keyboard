@@ -302,6 +302,19 @@ extension KeyboardViewController {
         topBar.subviews.forEach { $0.removeFromSuperview() }
         contentView.subviews.forEach { $0.removeFromSuperview() }
         view.subviews.forEach { $0.removeFromSuperview() }
+        // Skeleton self-constraints (height/width
+        // constants on let views) survive detach
+        // and setupTopBar re-added a fresh copy
+        // every rebuild -- unbounded accumulation
+        // per retained controller. Drop them;
+        // rebuild re-installs.
+        for skeleton in [topBar, expandButton,
+                         clearAssocButton,
+                         expandTouchOverlay,
+                         expandSidebar] {
+            NSLayoutConstraint.deactivate(
+                skeleton.constraints)
+        }
         chevronDownImage = nil
         chevronUpImage = nil
         stripTrailingToExpand = nil
@@ -561,6 +574,16 @@ extension KeyboardViewController {
         cloudDictCandidates = []
         cloudDictBuffer = nil
         if full {
+            // Full trim used to clear only the trim
+            // group; non-trim per-VC caches stayed
+            // resident under real pressure. Clear
+            // everything, sparing the open expand
+            // grid's pools while it is on screen.
+            if candidateExpanded {
+                cacheRegistry.clearAll(except: "expandFull")
+            } else {
+                cacheRegistry.clearAll()
+            }
             GramModel.shared.trimFragmentCache(full: true)
             Engine.shared.clearCaches()
             QuanpinEngine.shared.clearCaches()
@@ -615,7 +638,7 @@ extension KeyboardViewController {
                 os_proc_available_memory()) / 1_048_576
             if now.timeIntervalSince(
                     Self.lastHideTrimAt) > 60
-                || availMB <= 64 {
+                || availMB <= 96 {
                 Self.lastHideTrimAt = now
                 // Gram was outside the conditional
                 // gate: unconditional half-trim every
@@ -790,7 +813,12 @@ extension KeyboardViewController {
               let after = textDocumentProxy
                 .documentContextAfterInput
         else { return nil }
-        return before + "\u{1}" + after
+        // Fingerprint only needs the neighbourhood
+        // of the cursor; storing the whole host
+        // document per retained controller (x15)
+        // was unbounded resident text.
+        return String(before.suffix(128))
+            + "\u{1}" + String(after.prefix(128))
     }
 
     func captureComposingHostContext() {

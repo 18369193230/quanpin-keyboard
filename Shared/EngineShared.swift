@@ -262,6 +262,13 @@ final class CacheRegistry {
         for entry in entries { entry.clear() }
     }
 
+    func clearAll(except group: String) {
+        for entry in entries
+        where !entry.groups.contains(group) {
+            entry.clear()
+        }
+    }
+
     func clear(group: String) {
         for entry in entries
         where entry.groups.contains(group) {
@@ -354,8 +361,17 @@ struct HalfEvictingCache<Key: Hashable, Value> {
             nextStamp &+= 1
             storage[key] = (newValue, cost, nextStamp)
             order.append((key, nextStamp))
-            if order.count > limit * 4 { compactOrder() }
+            if order.count > limit * 2 { compactOrder() }
             totalCost += cost
+            // Overwrite path used to bypass the byte
+            // cap entirely (only new keys checked):
+            // a growing value could push totalCost
+            // past byteLimit unbounded. Enforce after
+            // insert; newest entry is last in order,
+            // eviction takes oldest first.
+            if totalCost > byteLimit {
+                evictOldestHalf()
+            }
         }
     }
 
@@ -378,7 +394,7 @@ struct HalfEvictingCache<Key: Hashable, Value> {
         entry.stamp = nextStamp
         storage[key] = entry
         order.append((key, nextStamp))
-        if order.count > limit * 4 { compactOrder() }
+        if order.count > limit * 2 { compactOrder() }
     }
 
     mutating func removeAll() {
