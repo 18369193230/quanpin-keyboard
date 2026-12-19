@@ -4362,7 +4362,7 @@ final class QuanpinEngine {
                 v[i] = replacement
                 addVariant(
                     v, confused.contains(replacement)
-                        ? 450 : 550)
+                        ? 900 : 1100)
                 // Systematic shift: same replacement
                 // at every other occurrence of the
                 // same key.
@@ -4372,23 +4372,31 @@ final class QuanpinEngine {
                 if !others.isEmpty {
                     var w = v
                     for j in others { w[j] = replacement }
-                    addVariant(w, 700)
+                    addVariant(w, 1300)
                 }
             }
         }
+        // Batch exact lookup via prefetch channel:
+        // one-off variant strings must not flush
+        // the typing working set out of queryCache.
+        let decoded = variants.map {
+            (PinyinDisplay.decode($0.0).pinyin, $0.1)
+        }
+        let rows = prefetchByPinyin(
+            decoded.map { ($0.0, 3) })
         var best: [String: Int] = [:]
-        for (variant, penalty) in variants {
-            let (pinyin, _) =
-                PinyinDisplay.decode(variant)
-            for row in byPinyin(pinyin, limit: 3) {
+        for (pinyin, penalty) in decoded {
+            for row in rows[pinyin] ?? [] {
                 let score = row.freq - penalty
                 if score > (best[row.word] ?? Int.min) {
                     best[row.word] = score
                 }
             }
         }
+        PerfLog.recordCounter(
+            "codeCorrGenerated", by: best.count)
         return best.sorted { $0.value > $1.value }
-            .prefix(8)
+            .prefix(3)
             .map { ($0.key, $0.value) }
     }
 

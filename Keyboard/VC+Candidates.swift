@@ -106,16 +106,37 @@ extension KeyboardViewController {
         // matched), then Chinese+English mixed second,
         // pushing raw to third. Space still commits
         // the Chinese first candidate.
-        // Code-space correction lane: only when the
-        // clean reading is weak (no strong exact
-        // whole word), so correct typing is never
-        // polluted; merged by score, source
-        // .corrected keeps rerank lane discipline.
-        if (result.first?.score ?? 0) < 5200 {
-            let existing = Set(result.map(\.text))
-            for (word, score) in QuanpinEngine.shared
-                .codeCorrectionWords(codeBuffer: buffer)
-            where !existing.contains(word) {
+        // Code-space correction lane: evidence gate
+        // on best full-coverage exact score (not
+        // list head, which may be a single char or
+        // beam composition); priced below best
+        // exact so it never steals top-1 by price,
+        // gram/rerank evidence promotes it.
+        let bestExact = result.filter {
+            $0.source == .exact
+                && $0.consumed == buffer.count
+        }.map(\.score).max() ?? 0
+        if buffer.count % 2 == 1 {
+            PerfLog.recordCounter("codeCorrOddSkip")
+        } else if bestExact >= 5200 {
+            PerfLog.recordCounter("codeCorrGateSkip")
+        } else {
+            PerfLog.recordCounter("codeCorrRun")
+            for (word, rawScore) in QuanpinEngine.shared
+                .codeCorrectionWords(codeBuffer: buffer) {
+                let score = min(rawScore, bestExact > 0
+                    ? bestExact - 200 : rawScore)
+                // Dedup upgrade: word already present
+                // as beam/partial gets replaced by the
+                // full-coverage corrected reading at
+                // its priced position, not skipped.
+                result.removeAll {
+                    $0.text == word
+                        && $0.source != .exact
+                }
+                if result.contains(where: {
+                    $0.text == word
+                }) { continue }
                 let candidate = Candidate(
                     text: word, consumed: buffer.count,
                     score: score, source: .corrected)
@@ -123,6 +144,14 @@ extension KeyboardViewController {
                     $0.score < score
                 } ?? result.count
                 result.insert(candidate, at: at)
+                PerfLog.recordCounter("codeCorrMerged")
+                if at < 16 {
+                    PerfLog.recordCounter(
+                        "codeCorrInHead16")
+                }
+                if at == 0 {
+                    PerfLog.recordCounter("codeCorrTop1")
+                }
             }
         }
         // No full-coverage reading (vmuiih -> only

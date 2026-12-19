@@ -346,6 +346,7 @@ extension KeyboardViewController {
                 localExactConsumed.insert(candidate.consumed)
             }
             if candidate.source != .cloudDict,
+               !candidate.source.isCorrection,
                candidate.consumed == buffer.count {
                 localFullConsumed.insert(candidate.consumed)
             }
