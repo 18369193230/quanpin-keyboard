@@ -39,23 +39,31 @@ enum CoverageDiscipline {
         _ list: [T], bufferCount: Int,
         candidate: (T) -> Candidate?
     ) -> [T] {
+        // Cloud partial words follow the same
+        // coverage discipline as local partials
+        // (2026-12-19 log: half-coverage cloud rows
+        // sat in slots 2-3 over full-coverage local
+        // readings on uncalibrated scores). Yellow
+        // visibility comes from the coverage gap:
+        // with no local full-coverage candidate, a
+        // gated cloud segment word keeps its head
+        // slot; beside local full readings it takes
+        // its partial-tier place like every other
+        // partial, still merged and reachable.
+        let hasLocalFull = list.contains { item in
+            guard let cand = candidate(item)
+            else { return false }
+            return cand.consumed == bufferCount
+                && cand.source != .cloudDict
+        }
         var full: [T] = []
         var partial: [T] = []
         full.reserveCapacity(list.count)
         for item in list {
-            // Gated cloud-dict words keep the head slot
-            // the merge gave them even when partial:
-            // they are segment words for a longer
-            // buffer, and sinking them below every
-            // full-coverage row buried them at rank 13+
-            // where the strip never shows them
-            // (2026-12-18: cloudMerged=16, no yellow
-            // visible). The gate already decided the
-            // word earned visibility; coverage order
-            // for every other lane is unchanged.
             if let cand = candidate(item),
                cand.consumed == bufferCount
                    || (cand.source == .cloudDict
+                       && !hasLocalFull
                        && CandidatePipeline
                            .cloudHoldsHeadSlot(
                                consumed: cand.consumed,

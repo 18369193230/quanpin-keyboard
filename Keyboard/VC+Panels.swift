@@ -702,11 +702,16 @@ extension KeyboardViewController {
                     ) {
                         self.expandScroll.contentOffset =
                             CGPoint(x: 0, y: target)
-                    } completion: { _ in
+                    } completion: { [weak self] _ in
                         // Momentum finished: a fresh tap must not be
                         // suppressed by the drag that already ended.
                         CandidateButton.suppressTapUntil = nil
                         CandidateButton.suppressTapSetAt = nil
+                        // Idle drive: momentum landed
+                        // without pan events, so lazy
+                        // cells near the new bottom
+                        // build now, not on next drag.
+                        self?.buildExpandCellsIfNearBottom()
                     }
                 }
             }
@@ -739,7 +744,7 @@ extension KeyboardViewController {
     /// bottom, build the next budget of cells (at most
     /// two chunks per pan event, bounding main-thread
     /// work per gesture frame).
-    private func buildExpandCellsIfNearBottom() {
+    func buildExpandCellsIfNearBottom() {
         guard candidateExpanded,
               expandPendingBuild != nil,
               expandPendingSignature == expandSignature

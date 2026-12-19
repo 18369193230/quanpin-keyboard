@@ -52,6 +52,17 @@ struct Candidate {
     /// word is invisible and the traffic looks wasted
     /// (2026-12-18: cloudMerged=16, no yellow seen).
     var cloudConfirmed = false
+    /// Frequency is the addon neutral floor (no
+    /// frequency evidence), carried from the engine
+    /// span word so rerank's flip gate can price a
+    /// challenger with no evidence behind it
+    /// (2026-12-19 log: neutral-floor compositions
+    /// took head slots 2-3 on model prior alone).
+    var lowEvidence = false
+    /// Character count, the rerank feature for
+    /// per-token logp sums (longer text sums more
+    /// terms); derived, never stored stale.
+    var wordCount: Int { text.count }
     var showsCloudMarker: Bool {
         source == .cloudDict || cloudConfirmed
     }
@@ -3282,9 +3293,86 @@ final class Engine {
         learnBigramUnlocked(previous: previous, next: next)
     }
 
+    /// Association tail key: last two characters of
+    /// the committed text (whole text when shorter),
+    /// the contextCounts suffix(2) precedent. The
+    /// write key was the whole committed candidate
+    /// (a whole sentence for sentence picks, dropped
+    /// past 8 chars) while reads keyed on the last
+    /// committed word, so learned associations never
+    /// surfaced (2026-12-19 log: bigram table
+    /// 1822/4896, assoc learned=0 every time).
+    static func bigramTailKey(_ word: String) -> String {
+        String(word.suffix(2))
+    }
+
+    /// Association next word, capped at the bar's
+    /// 4-char limit: a long sentence pick teaches
+    /// its head word, not a row the bar can never
+    /// show.
+    static func bigramNextKey(_ next: String) -> String {
+        next.count > 4 ? String(next.prefix(4)) : next
+    }
+
+    /// Merged learned row for a committed word: the
+    /// whole-word row and the tail-key row, max
+    /// count per next word (double-write must not
+    /// double-count one pick).
+    static func mergedBigramRow(
+        _ bigrams: [String: [String: Int]],
+        after word: String
+    ) -> [String: Int] {
+        var merged = bigrams[word] ?? [:]
+        let tail = bigramTailKey(word)
+        if tail != word, let row = bigrams[tail] {
+            for (next, count) in row
+            where count > (merged[next] ?? 0) {
+                merged[next] = count
+            }
+        }
+        return merged
+    }
+
+    /// Tiered learned order: habit (count >= 2) at
+    /// the bar head, a single pick (count == 1) at
+    /// the tail -- visible, never pinning the head
+    /// on one accidental commit.
+    static func tieredLearned(
+        _ row: [String: Int]
+    ) -> (strong: [String], weak: [String]) {
+        let sorted = row.sorted {
+            if $0.value != $1.value {
+                return $0.value > $1.value
+            }
+            return $0.key < $1.key
+        }
+        return (sorted.filter { $0.value >= 2 }
+                    .map(\.key),
+                sorted.filter { $0.value == 1 }
+                    .map(\.key))
+    }
+
     private func learnBigramUnlocked(previous: String, next: String) {
-        guard !previous.isEmpty, !next.isEmpty, previous != next,
-              previous.count <= 8, next.count <= 8 else { return }
+        guard !previous.isEmpty, !next.isEmpty,
+              previous != next else { return }
+        // Double-write whole word + tail key; a
+        // >8-char previous teaches under its tail
+        // key only (the whole sentence is not a
+        // lookup key anyone reads).
+        let nextKey = Self.bigramNextKey(next)
+        var keys = [Self.bigramTailKey(previous)]
+        if previous.count <= 8,
+           previous != keys[0] {
+            keys.append(previous)
+        }
+        for key in keys where key != nextKey {
+            learnBigramRow(key: key, next: nextKey)
+        }
+        schedulePersist()
+    }
+
+    private func learnBigramRow(key previous: String,
+                                 next: String) {
         var row = bigrams[previous] ?? [:]
         row[next, default: 0] += 1
         // Prune with hysteresis (48 -> 32, 2200 -> 1800): pruning
@@ -3345,7 +3433,6 @@ final class Engine {
             // Many rows dropped at once: forget everything derived.
             cacheRegistry.invalidate(.prune)
         }
-        schedulePersist()
     }
 
     /// Instant next-word suggestions after `word` is
@@ -3362,14 +3449,25 @@ final class Engine {
     func learnedAssociations(after word: String) -> [String] {
         accessLock.lock()
         defer { accessLock.unlock() }
-        guard let row = bigrams[word] else { return [] }
-        // Unified association admission: a single
-        // accidental commit (count 1) used to pin a
-        // bigram to the bar head forever. Habit means
-        // at least two picks.
-        return row.filter { $0.value >= 2 }
-            .sorted(by: { $0.value > $1.value })
-            .prefix(8).map(\.key)
+        let row = Self.mergedBigramRow(bigrams, after: word)
+        let tiered = Self.tieredLearned(row)
+        return Array((tiered.strong + tiered.weak)
+            .prefix(8))
+    }
+
+    /// Bigram table size + merged-row hit counts for
+    /// the assoc log line: learned=0 with a full
+    /// table was unattributable before.
+    func bigramStats(after word: String)
+        -> (prevs: Int, leaves: Int, strong: Int,
+            weak: Int) {
+        accessLock.lock()
+        defer { accessLock.unlock() }
+        let row = Self.mergedBigramRow(bigrams, after: word)
+        let tiered = Self.tieredLearned(row)
+        return (bigrams.count,
+                bigrams.values.reduce(0) { $0 + $1.count },
+                tiered.strong.count, tiered.weak.count)
     }
 
     func associations(after word: String) -> [String] {
@@ -3415,11 +3513,10 @@ final class Engine {
             if !t.isEmpty, t.count <= 4, t != word,
                !result.contains(t) { result.append(t) }
         }
-        if let row = bigrams[word] {
-            for (next, count) in row
-                .filter({ $0.value >= 2 })
-                .sorted(by: { $0.value > $1.value })
-                .prefix(8) { add(next) }
+        let learned = Self.tieredLearned(
+            Self.mergedBigramRow(bigrams, after: word))
+        for next in learned.strong.prefix(8) {
+            add(next)
         }
         // Anchors: the committed word, then its tail
         // (last two chars, last char) -- but descent
@@ -3504,6 +3601,12 @@ final class Engine {
                 singleRests += 1
             }
             add(item.rest)
+        }
+        // Single-pick learned words close the bar:
+        // visible after dictionary evidence, never
+        // pinning the head on one commit.
+        for next in learned.weak.prefix(8) {
+            add(next)
         }
         return Array(result.prefix(14))
     }

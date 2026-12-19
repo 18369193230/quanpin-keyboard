@@ -97,7 +97,8 @@ extension KeyboardViewController {
                     text: candidate.text,
                     consumed: consumed,
                     score: candidate.score,
-                    source: candidate.source))
+                    source: candidate.source,
+                    lowEvidence: candidate.lowEvidence))
             }
         }
         // English mixed input, Engine's position rules
@@ -121,38 +122,19 @@ extension KeyboardViewController {
         } else if bestExact >= 5200 {
             PerfLog.recordCounters([("codeCorrGateSkip", 1)])
         } else {
-            var merged = 0, inHead = 0, top1 = 0
-            for (word, rawScore) in QuanpinEngine.shared
-                .codeCorrectionWords(codeBuffer: buffer) {
-                let score = min(rawScore, bestExact > 0
-                    ? bestExact - 200 : rawScore)
-                // Dedup upgrade: word already present
-                // as beam/partial gets replaced by the
-                // full-coverage corrected reading at
-                // its priced position, not skipped.
-                result.removeAll {
-                    $0.text == word
-                        && $0.source != .exact
-                }
-                if result.contains(where: {
-                    $0.text == word
-                }) { continue }
-                let candidate = Candidate(
-                    text: word, consumed: buffer.count,
-                    score: score, source: .corrected)
-                let at = result.firstIndex {
-                    $0.score < score
-                } ?? result.count
-                result.insert(candidate, at: at)
-                merged += 1
-                if at < 16 { inHead += 1 }
-                if at == 0 { top1 += 1 }
-            }
+            let counts = CandidatePipeline
+                .mergeCodeCorrections(
+                    into: &result,
+                    bufferCount: buffer.count,
+                    bestExact: bestExact,
+                    words: QuanpinEngine.shared
+                        .codeCorrectionWords(
+                            codeBuffer: buffer))
             PerfLog.recordCounters([
                 ("codeCorrRun", 1),
-                ("codeCorrMerged", merged),
-                ("codeCorrInHead16", inHead),
-                ("codeCorrTop1", top1),
+                ("codeCorrMerged", counts.merged),
+                ("codeCorrInHead16", counts.inHead),
+                ("codeCorrTop1", counts.top1),
             ])
         }
         // No full-coverage reading (vmuiih -> only

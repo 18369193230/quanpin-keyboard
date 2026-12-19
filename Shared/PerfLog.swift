@@ -73,6 +73,17 @@ enum PerfLog {
                 stages[name]!.count - 600)
         }
     }
+    /// Stage sample from an accumulated duration
+    /// (sub-lane accounting summed over one compute
+    /// call, e.g. legal vs dangling span misses).
+    static func recordStageMs(_ name: String, _ ms: Double) {
+        lock.lock(); defer { lock.unlock() }
+        stages[name, default: []].append(ms)
+        if stages[name]!.count > 600 {
+            stages[name, default: []].removeFirst(
+                stages[name]!.count - 600)
+        }
+    }
     private static var _queryCount: Int = 0
     static var queryCount: Int {
         get { lock.lock(); defer { lock.unlock() }; return _queryCount }

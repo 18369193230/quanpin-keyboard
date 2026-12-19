@@ -200,6 +200,26 @@
     ]
    ],
    "note": "2026-12-18 log: rerank flipped 学习只 to 穴细致 at empty context; engine order + incumbent gate guard"
+  },
+  {
+   "code": "tlma",
+   "expectInTop": [
+    [
+     "代码",
+     5
+    ]
+   ],
+   "note": "2026-12-19 codeCorr revival: one-key code error tlma (tai ma) must reach dai ma word; lane was dead (unspaced variant pinyin never matched the dictionary column)"
+  },
+  {
+   "code": "gkkt",
+   "expectInTop": [
+    [
+     "感觉",
+     5
+    ]
+   ],
+   "note": "2026-12-19 codeCorr revival: systematic k->j double replacement reaches gan jue"
   }
  ],
  "quanpin": [

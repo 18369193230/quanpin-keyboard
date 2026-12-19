@@ -93,7 +93,7 @@ final class ReplayTests: XCTestCase {
         // loudly, not pass every loop vacuously.
         // Floors only ever rise as cases are added.
         XCTAssertGreaterThanOrEqual(
-            cases.shuangpin.count, 17, "shuangpin cases")
+            cases.shuangpin.count, 24, "shuangpin cases")
         XCTAssertGreaterThanOrEqual(
             cases.quanpin.count, 3, "quanpin cases")
         XCTAssertGreaterThanOrEqual(
@@ -109,14 +109,32 @@ final class ReplayTests: XCTestCase {
             PinyinDisplay.decode(code)
         let ranked = QuanpinEngine.shared.fullCandidates(
             for: pinyin, boundaries: boundaries.map(\.0))
-        let mapped = ranked.map { c in
-            Candidate(
+        var mapped = ranked.map { c in
+            var candidate = Candidate(
                 text: c.text,
                 consumed: PinyinDisplay.codeOffset(
                     forPinyinConsumed: c.consumed,
                     boundaries: boundaries,
                     bufferCount: code.count),
                 score: c.score, source: c.source)
+            candidate.lowEvidence = c.lowEvidence
+            return candidate
+        }
+        // Same code-correction merge as the strip
+        // (VC+Candidates): even buffer, lane skipped
+        // when a strong exact reading already leads.
+        let bestExact = mapped
+            .filter {
+                $0.source == .exact
+                    && $0.consumed == code.count
+            }
+            .map(\.score).max() ?? 0
+        if code.count % 2 == 0, bestExact < 5200 {
+            _ = CandidatePipeline.mergeCodeCorrections(
+                into: &mapped, bufferCount: code.count,
+                bestExact: bestExact,
+                words: QuanpinEngine.shared
+                    .codeCorrectionWords(codeBuffer: code))
         }
         return CoverageDiscipline.disciplined(
             mapped, bufferCount: code.count) { $0 }

@@ -103,12 +103,19 @@ extension KeyboardViewController {
         let separator: UIView
         if expandSeparatorCursor < expandSeparatorPool.count {
             separator = expandSeparatorPool[expandSeparatorCursor]
-            // Width tracks the grid (rotation); replace
-            // the old width constraint instead of stacking
-            // a new one on the pooled view each rebuild.
-            separator.constraints
-                .filter { $0.firstAttribute == .width }
-                .forEach { $0.isActive = false }
+            // Width tracks the grid (rotation); reuse
+            // the pooled width constraint, only its
+            // constant changes -- deactivating and
+            // installing a fresh constraint per rebuild
+            // was constraint churn in strip-expand.
+            if let width = separator.constraints.first(
+                where: { $0.firstAttribute == .width }) {
+                if width.constant != gridWidth {
+                    width.constant = gridWidth
+                }
+                expandSeparatorCursor += 1
+                return separator
+            }
         } else {
             separator = UIView()
             separator.backgroundColor = UIColor.separator
@@ -290,14 +297,33 @@ extension KeyboardViewController {
         expandLastFilterConsumed = expandFilterConsumed
         expandLastSingleOnly = expandSingleOnly
         view.bringSubviewToFront(expandOverlay)
+        // Sub-stage accounting for strip-expand:
+        // teardown (old grid removal), prep
+        // (sidebar/full-set/rehead), cells (first
+        // synchronous chunk). One rebuild can pay
+        // 2-3x when rerank/cloud landings change
+        // the signature; the split says which part.
+        let expandTeardownT0 =
+            CFAbsoluteTimeGetCurrent()
         // Header like WeChat: code on the left (ni'hk), 词频/单字 tabs.
+        // One segmentation per rebuild, shared by
+        // the header, the sidebar and the
+        // single-char tab (preview + two
+        // segmentBoundaries calls re-ran it 3x).
+        let quanpinBoundaries = isQuanpin
+            ? QuanpinEngine.shared
+                .segmentBoundaries(for: buffer)
+            : []
         var pairs: [String] = []
         if isQuanpin {
             // Same segmentation as the composing preview
             // (ni'hao, r'sh for jianpin initial units).
-            pairs = [QuanpinEngine.shared
-                .preview(for: buffer)
-                .replacingOccurrences(of: " ", with: "'")]
+            pairs = quanpinBoundaries.isEmpty
+                ? [QuanpinEngine.shared
+                    .preview(for: buffer)
+                    .replacingOccurrences(
+                        of: " ", with: "'")]
+                : quanpinBoundaries.map(\.title)
         } else {
             var rest = buffer
             while rest.count >= 2 {
@@ -320,6 +346,9 @@ extension KeyboardViewController {
         expandRowCursor = 0
         expandSeparatorCursor = 0
         expandSidebarCursor = 0
+        PerfLog.recordStage(
+            "expand-teardown", expandTeardownT0)
+        let expandPrepT0 = CFAbsoluteTimeGetCurrent()
         // Left sidebar: 全部 + one entry per syllable; tapping a syllable
         // filters to candidates covering up to that syllable.
         expandSidebar.subviews.forEach { $0.removeFromSuperview() }
@@ -333,15 +362,13 @@ extension KeyboardViewController {
         // consumed-2/3 filters.
         let boundaries: [(title: String, consumed: Int)]
         if isQuanpin {
-            let segmented = QuanpinEngine.shared
-                .segmentBoundaries(for: buffer)
-            boundaries = segmented.isEmpty
+            boundaries = quanpinBoundaries.isEmpty
                 ? buffer.enumerated().map {
                     (title: String(buffer.prefix(
                         $0.offset + 1)),
                      consumed: $0.offset + 1)
                 }
-                : segmented
+                : quanpinBoundaries
         } else {
             boundaries = []
         }
@@ -460,12 +487,30 @@ extension KeyboardViewController {
                 }
                 let gatedOffsets = Set(
                     gatedClouds.map { $0.0 })
-                var byText: [String: [Candidate]] = [:]
-                for (offset, candidate)
-                    in baseCandidates.enumerated()
-                where !gatedOffsets.contains(offset) {
-                    byText[candidate.text, default: []]
-                        .append(candidate)
+                // Index reuse keyed by the full-set
+                // key plus the gated-cloud set: a
+                // rerank landing rebuilds the grid
+                // over the same full set and must not
+                // rebuild this O(full set) index.
+                let reheadKey = expandFullCacheKey
+                    + "\u{1}" + gatedClouds
+                        .map { $0.1.text }
+                        .joined(separator: "\u{2}")
+                    + "\u{1}\(baseCandidates.count)"
+                var byText: [String: [Candidate]]
+                if expandReheadKey == reheadKey,
+                   !expandFullCacheKey.isEmpty {
+                    byText = expandReheadIndex
+                } else {
+                    byText = [:]
+                    for (offset, candidate)
+                        in baseCandidates.enumerated()
+                    where !gatedOffsets.contains(offset) {
+                        byText[candidate.text, default: []]
+                            .append(candidate)
+                    }
+                    expandReheadKey = reheadKey
+                    expandReheadIndex = byText
                 }
                 var reheaded: [Candidate] = []
                 reheaded.reserveCapacity(
@@ -527,8 +572,7 @@ extension KeyboardViewController {
         // buffers, and buffer.count ignored the sidebar
         // filter.
         let singleConsumed = isQuanpin
-            ? (QuanpinEngine.shared.segmentBoundaries(
-                for: filterBuffer).first?.consumed ?? 1)
+            ? (quanpinBoundaries.first?.consumed ?? 1)
             : (filterBuffer.count == 1 ? 1 : 2)
         let shown = expandSingleOnly
             ? baseCandidates
@@ -597,10 +641,16 @@ extension KeyboardViewController {
         // cannot grow the pool past what close/hide
         // keeps warm. The old 120 budget pooled 24
         // buttons every close then trimmed away.
+        PerfLog.recordStage("expand-prep", expandPrepT0)
+        let expandCellsT0 = CFAbsoluteTimeGetCurrent()
+        // First synchronous chunk covers the visible
+        // rows; the rest is scroll/idle driven
+        // (expandPendingBuild), not runloop-chained
+        // inside the opening rebuild.
         var cellBudget = resetExpandScroll
-            ? 90
-            : max(90,
-                  Int(previousExpandOffsetY / 50.5) * 6 + 90)
+            ? 30
+            : max(30,
+                  Int(previousExpandOffsetY / 50.5) * 6 + 30)
         var shownIndex = 0
         var buildExpandChunk: (() -> Void)!
         buildExpandChunk = { [weak self] in
@@ -638,23 +688,41 @@ extension KeyboardViewController {
             // 1% fill) is untouched.
             let button = nextExpandButton()
             styleStripButton(button, title: candidate.text,
-                             green: false, semibold: false,
+                             green: false, semibold: semibold,
                              keepAttributed:
                                 candidate.showsCloudMarker)
-            button.resetWord = candidate.text
-            button.didLongPressReset = false
+            if button.resetWord != candidate.text {
+                button.resetWord = candidate.text
+            }
+            if button.didLongPressReset {
+                button.didLongPressReset = false
+            }
             // Whole cell must be a real touch surface, not just
             // the glyphs: invisible 1% fill over the full cell,
-            // no visible border.
-            button.backgroundColor = UIColor(white: 0, alpha: 0.01)
-            button.contentEdgeInsets = UIEdgeInsets(
+            // no visible border. Guarded writes only
+            // (styleStripButton discipline): pooled
+            // cells mostly keep these values, and
+            // unconditional writes invalidate layout.
+            let cellFill = UIColor(white: 0, alpha: 0.01)
+            if button.backgroundColor != cellFill {
+                button.backgroundColor = cellFill
+            }
+            let cellInsets = UIEdgeInsets(
                 top: 11, left: 2, bottom: 11, right: 2)
-            button.titleLabel?.font = font
+            if button.contentEdgeInsets != cellInsets {
+                button.contentEdgeInsets = cellInsets
+            }
             // No font shrinking: the cell is wide enough. Only a
             // candidate wider than the whole row may shrink to fit.
-            button.titleLabel?.adjustsFontSizeToFitWidth =
-                textWidth > gridWidth - 28
-            if offset == 0, !expandSingleOnly {
+            let shrink = textWidth > gridWidth - 28
+            if button.titleLabel?.adjustsFontSizeToFitWidth
+                != shrink {
+                button.titleLabel?.adjustsFontSizeToFitWidth =
+                    shrink
+            }
+            if offset == 0, !expandSingleOnly,
+               button.titleColor(for: .normal)
+                   != primaryTextColor {
                 button.setTitleColor(primaryTextColor, for: .normal)
             }
             if candidate.showsCloudMarker {
@@ -690,7 +758,9 @@ extension KeyboardViewController {
                 }
             }
             if let width = button.expandWidthConstraint {
-                width.constant = cellWidth
+                if width.constant != cellWidth {
+                    width.constant = cellWidth
+                }
             } else {
                 let width = button.widthAnchor.constraint(
                     equalToConstant: cellWidth)
@@ -704,7 +774,12 @@ extension KeyboardViewController {
         }
         if shownIndex < shown.count {
             if shownIndex < cellBudget {
-                DispatchQueue.main.async { [weak self] in
+                // Idle drive: next chunk on a later
+                // runloop turn, never chained inside
+                // the opening rebuild's frame.
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + 0.016
+                ) { [weak self] in
                     guard let self, self.viewTreeBuilt,
                           self.candidateExpanded,
                           self.expandSignature == signature
@@ -724,6 +799,18 @@ extension KeyboardViewController {
                     else { return }
                     cellBudget += 90
                     buildExpandChunk()
+                }
+                // Idle check: a fast scroll/momentum
+                // landing past the built content
+                // builds the next budget without
+                // waiting for another drag.
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + 0.25
+                ) { [weak self] in
+                    guard let self,
+                          self.expandSignature == signature
+                    else { return }
+                    self.buildExpandCellsIfNearBottom()
                 }
             }
             return
@@ -755,6 +842,8 @@ extension KeyboardViewController {
         }
         }
         buildExpandChunk()
+        PerfLog.recordStage(
+            "expand-cells", expandCellsT0)
     }
 
     /// Flat monochrome toolbar icon (SF Symbol), no emoji.

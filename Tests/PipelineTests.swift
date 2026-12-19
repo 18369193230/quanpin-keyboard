@@ -24,33 +24,6 @@ final class PipelineTests: XCTestCase {
             out, bufferCount: 4))
     }
 
-    func testRerankIncumbent_emptyContextNearTie_keepsTop() {
-        // Engine leader slot 0 displaced by slot 2 on a
-        // 1.5-nat prior verdict: protection restores it,
-        // rest of order stands.
-        let out = CandidatePipeline.protectedGroupOrder(
-            ranked: [2, 0, 1], incumbent: 0,
-            contextCount: 0, modelLead: 1.5,
-            blendMargin: 120)
-        XCTAssertEqual(out, [0, 2, 1])
-    }
-
-    func testRerankIncumbent_clearVerdict_displaces() {
-        let out = CandidatePipeline.protectedGroupOrder(
-            ranked: [2, 0, 1], incumbent: 0,
-            contextCount: 0, modelLead: 4.5,
-            blendMargin: 400)
-        XCTAssertEqual(out, [2, 0, 1])
-    }
-
-    func testRerankIncumbent_clauseContext_noProtection() {
-        let out = CandidatePipeline.protectedGroupOrder(
-            ranked: [2, 0, 1], incumbent: 0,
-            contextCount: 6, modelLead: 0.5,
-            blendMargin: 10)
-        XCTAssertEqual(out, [2, 0, 1])
-    }
-
     func testCloudGate_floorBesideLocalFull_blocked() {
         // Long-tail floor homophone beside a strong
         // local full-coverage word: no slot.
@@ -143,11 +116,13 @@ final class PipelineTests: XCTestCase {
                 snapshot: "xnzl", quanpin: false))
     }
 
-    func testFinalize_cloudPartial_keepsHeadSlot() {
-        // Gated cloud segment word inserted at index 1
-        // for a longer buffer must not sink below
-        // every full-coverage row (2026-12-18:
-        // cloudMerged=16, yellow buried at rank 13).
+    func testFinalize_cloudPartial_besideLocalFull_sinks() {
+        // Cloud partial follows local partial
+        // discipline (2026-12-19 audit: half-coverage
+        // cloud exempt from sinking sat in head slots
+        // over full readings). Beside local full
+        // rows it sinks to the partial tier, kept in
+        // the list, never deleted.
         var cloud = cand("试师", 4)
         cloud.source = .cloudDict
         let list = [cand("实施侵害", 7), cloud,
@@ -155,10 +130,140 @@ final class PipelineTests: XCTestCase {
         let out = CandidatePipeline.finalize(
             list, bufferCount: 7)
         XCTAssertEqual(out.map(\.text),
-                       ["实施侵害", "试师",
-                        "事实亲和", "事"])
+                       ["实施侵害", "事实亲和",
+                        "试师", "事"])
         XCTAssertTrue(CandidatePipeline.invariantHolds(
             out, bufferCount: 7))
+    }
+
+    func testFinalize_cloudPartial_coverageGap_keepsHead() {
+        // No local full-coverage row: the gated
+        // cloud segment word is the coverage-gap
+        // reading and keeps its head slot (yellow
+        // visibility rides the gap).
+        var cloud = cand("试师", 4)
+        cloud.source = .cloudDict
+        let list = [cand("实", 2), cloud,
+                    cand("事", 2)]
+        let out = CandidatePipeline.finalize(
+            list, bufferCount: 7)
+        XCTAssertEqual(out.map(\.text),
+                       ["试师", "实", "事"])
+        XCTAssertTrue(CandidatePipeline.invariantHolds(
+            out, bufferCount: 7))
+    }
+
+    func testFlipGate_nearTieShortContext_blocked() {
+        // Head-slot garbage shape: challenger behind
+        // on engine score, small blend margin, 1-nat
+        // model lead at short context.
+        XCTAssertFalse(CandidatePipeline.flipAllowed(
+            contextCount: 2, engineGap: 800,
+            blendMargin: 200, modelLead: 1.0,
+            challengerLowEvidence: false,
+            challengerWordCount: 2,
+            incumbentWordCount: 2))
+    }
+
+    func testFlipGate_clearVerdict_passes() {
+        XCTAssertTrue(CandidatePipeline.flipAllowed(
+            contextCount: 8, engineGap: 100,
+            blendMargin: 900, modelLead: 4.0,
+            challengerLowEvidence: false,
+            challengerWordCount: 2,
+            incumbentWordCount: 2))
+    }
+
+    func testFlipGate_clauseSmallMargin_blocked() {
+        XCTAssertFalse(CandidatePipeline.flipAllowed(
+            contextCount: 10, engineGap: 0,
+            blendMargin: 100, modelLead: 2.0,
+            challengerLowEvidence: false,
+            challengerWordCount: 2,
+            incumbentWordCount: 2))
+    }
+
+    func testFlipGate_lowEvidence_needsMore() {
+        // Same numbers pass for an evidenced
+        // challenger, fail for a neutral-floor one.
+        XCTAssertTrue(CandidatePipeline.flipAllowed(
+            contextCount: 8, engineGap: 0,
+            blendMargin: 400, modelLead: 2.0,
+            challengerLowEvidence: false,
+            challengerWordCount: 2,
+            incumbentWordCount: 2))
+        XCTAssertFalse(CandidatePipeline.flipAllowed(
+            contextCount: 8, engineGap: 0,
+            blendMargin: 400, modelLead: 2.0,
+            challengerLowEvidence: true,
+            challengerWordCount: 2,
+            incumbentWordCount: 2))
+    }
+
+    func testFlipGate_longerChallenger_needsMore() {
+        XCTAssertFalse(CandidatePipeline.flipAllowed(
+            contextCount: 8, engineGap: 0,
+            blendMargin: 200, modelLead: 2.0,
+            challengerLowEvidence: false,
+            challengerWordCount: 5,
+            incumbentWordCount: 2))
+    }
+
+    func testFlipGate_gramOnly_marginDecides() {
+        XCTAssertTrue(CandidatePipeline.flipAllowed(
+            contextCount: 8, engineGap: 0,
+            blendMargin: 400, modelLead: nil,
+            challengerLowEvidence: false,
+            challengerWordCount: 2,
+            incumbentWordCount: 2))
+        XCTAssertFalse(CandidatePipeline.flipAllowed(
+            contextCount: 8, engineGap: 0,
+            blendMargin: 100, modelLead: nil,
+            challengerLowEvidence: false,
+            challengerWordCount: 2,
+            incumbentWordCount: 2))
+    }
+
+    func testGatedGroupOrder_blockedChallenger_slotsBehind() {
+        // Ranked [2,0,1]: 2 may pass 1 but not the
+        // engine leader 0, so it lands behind 0;
+        // blocked overtake counted once.
+        let result = CandidatePipeline.gatedGroupOrder(
+            ranked: [2, 0, 1]) { challenger, incumbent in
+            !(challenger == 2 && incumbent == 0)
+        }
+        XCTAssertEqual(result.order, [0, 2, 1])
+        XCTAssertEqual(result.blocked, 1)
+    }
+
+    func testGatedGroupOrder_allClear_keepsRanked() {
+        let result = CandidatePipeline.gatedGroupOrder(
+            ranked: [2, 1, 0]) { _, _ in true }
+        XCTAssertEqual(result.order, [2, 1, 0])
+        XCTAssertEqual(result.blocked, 0)
+    }
+
+    func testMergeCodeCorrections_capAndDedupe() {
+        var beam = cand("代码", 4)
+        beam.source = .beamClean
+        beam.score = 3000
+        var exact = cand("太马", 4)
+        exact.source = .exact
+        exact.score = 5000
+        var list = [exact, beam]
+        let result = CandidatePipeline
+            .mergeCodeCorrections(
+                into: &list, bufferCount: 4,
+                bestExact: 5000,
+                words: [("代码", 4702), ("太马", 4900)])
+        // Correction priced below best exact; the
+        // beam duplicate is upgraded away; the exact
+        // same-text row is never duplicated.
+        XCTAssertEqual(list.map(\.text),
+                       ["太马", "代码"])
+        XCTAssertLessThan(list[1].score, 5000)
+        XCTAssertEqual(result.merged, 1)
+        XCTAssertEqual(result.top1, 0)
     }
 
     func testCloudConfirmed_duplicateLocalWord_marked() {

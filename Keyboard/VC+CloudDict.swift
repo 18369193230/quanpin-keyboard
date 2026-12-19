@@ -273,7 +273,11 @@ extension KeyboardViewController {
                         consumed: min(max(item.consumed, 1),
                                       query.count),
                         score: item.score,
-                        source: .cloudDict)
+                        source: .cloudDict,
+                        // Floor-band cloud scores carry
+                        // no frequency evidence (the
+                        // quality gate's own line).
+                        lowEvidence: item.score < 4500)
                 }
                 if droppedCompletions > 0 {
                     PerfLog.recordCounter(

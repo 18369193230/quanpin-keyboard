@@ -29,12 +29,14 @@ zao chen zhong wu pang wan ye li xing qi zhou mo jie ri sheng ri kuai le gao xin
 che lu qiao men kou shou jiao yan jing er duo bi zi zui ba tou fa lian xin li qi liang liang
 sha wei zen yang na li tu shu guan xiao ri shui huo shan chuan tian kong yun yu xue feng lei dian tai yang yue liang xing guang
 gan duan piao dong ban suan chu qin yi nan nao mai nai lia dia yo
-qiang zheng ju gou xiong bang dou yong xing""".split())
+qiang zheng ju gou xiong bang dou yong xing dai ma""".split())
 # Replay-case syllables (gjdrpcld, 2026-12-17) keep
 # the full score band: the corrected-composition
 # word edges (gan dian 4034, ban duan 3881) sit
 # below the 4200 cutoff, and a fixture without
 # them cannot reproduce the device beam margin.
+# 2026-12-19: dai ma added so the codeCorr lane
+# (tlma -> dai ma) is reachable in unit tests;
 # 2026-12-17 expansion, same reason: shi wei (3724),
 # zheng ju (3634), bai shi (4154), wan zi (4146),
 # da zi / 沓子 (3903), kan sha / sha dou (4000) and

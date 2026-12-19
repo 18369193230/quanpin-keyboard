@@ -172,8 +172,13 @@ extension KeyboardViewController {
         assocLearnedCount = assocSuggestions.prefix(
             while: { learned.contains($0) || $0.count > 4
                 || $0.hasSuffix("，") || $0.hasSuffix("。") }).count
+        let bigram = Engine.shared.bigramStats(
+            after: lastCommittedWord)
         PerfLog.assocLine = "assoc: dict n=\(assocSuggestions.count)"
-            + " learned=\(assocLearnedCount) after=\(lastCommittedWord) "
+            + " learned=\(assocLearnedCount)"
+            + " bigram=\(bigram.prevs)/\(bigram.leaves)"
+            + " hit=\(bigram.strong)+\(bigram.weak)"
+            + " after=\(lastCommittedWord) "
             + assocSuggestions.joined(separator: "/")
         refreshTopBar()
     }

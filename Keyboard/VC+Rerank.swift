@@ -384,29 +384,44 @@ extension KeyboardViewController {
                 var rankedTop = topMembers.sorted {
                     blend($0) > blend($1)
                 }
-                // Incumbent protection at empty/short
-                // context (see CandidatePipeline):
-                // the group's engine leader in the
-                // visible head keeps first place unless
-                // the challenger wins clearly on both
-                // model lead and blend margin.
-                if let incumbent = slots.filter({ $0 < 3 })
-                    .min(),
-                   let challenger = rankedTop.first,
-                   challenger != incumbent {
-                    let lead: Double? =
-                        if let c = effectiveScores[challenger],
-                           let i = effectiveScores[incumbent] {
-                            c - i
-                        } else { nil }
-                    rankedTop = CandidatePipeline
-                        .protectedGroupOrder(
-                            ranked: rankedTop,
-                            incumbent: incumbent,
+                // Flip gate over every visible slot
+                // (CandidatePipeline.flipAllowed):
+                // a challenger overtakes an
+                // engine-earlier incumbent only on a
+                // clear verdict scaled by context,
+                // engine gap, evidence and word
+                // length. Supersedes leader-only
+                // incumbent protection, which left
+                // slots 2-3 and clause context
+                // ungated (garbage head slots,
+                // 2026-12-19 log).
+                let gated = CandidatePipeline
+                    .gatedGroupOrder(ranked: rankedTop) {
+                        challenger, incumbent in
+                        let lead: Double? =
+                            if let c = effectiveScores[challenger],
+                               let i = effectiveScores[incumbent] {
+                                c - i
+                            } else { nil }
+                        return CandidatePipeline.flipAllowed(
                             contextCount: context.count,
-                            modelLead: lead,
+                            engineGap: head[incumbent].score
+                                - head[challenger].score,
                             blendMargin: blend(challenger)
-                                - blend(incumbent))
+                                - blend(incumbent),
+                            modelLead: lead,
+                            challengerLowEvidence:
+                                head[challenger].lowEvidence,
+                            challengerWordCount:
+                                head[challenger].wordCount,
+                            incumbentWordCount:
+                                head[incumbent].wordCount)
+                    }
+                rankedTop = gated.order
+                if gated.blocked > 0 {
+                    PerfLog.recordCounter(
+                        "rerankFlipBlocked",
+                        by: gated.blocked)
                 }
                 for (slot, source) in zip(
                     slots.filter { $0 < 10 }, rankedTop) {
@@ -820,6 +835,9 @@ extension KeyboardViewController {
             }
             if let boost = boosts[candidate.text], boost > 0 {
                 line += " L=\(boost)"
+            }
+            if candidate.lowEvidence {
+                line += " le=1"
             }
             lines.append(line)
         }

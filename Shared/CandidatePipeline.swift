@@ -41,56 +41,10 @@ enum CandidatePipeline {
         _ list: [Candidate], bufferCount: Int
     ) {
         #if DEBUG
-        var seenPartial = false
-        for c in list {
-            if c.consumed == bufferCount
-                || (c.source == .cloudDict
-                    && cloudHoldsHeadSlot(
-                        consumed: c.consumed,
-                        bufferCount: bufferCount)) {
-                assert(!seenPartial,
-                       "full \(c.text) behind partial")
-            } else {
-                seenPartial = true
-            }
-        }
+        assert(invariantHolds(list,
+                              bufferCount: bufferCount),
+               "full-coverage behind partial")
         #endif
-    }
-
-    /// Rerank incumbent protection (2026-12-18 device
-    /// log): at empty/short context the model score is
-    /// mostly prior, and beam compositions flipped the
-    /// engine's top choice on near-tie verdicts
-    /// (a sensible composition displaced by a rarer
-    /// same-sound one, twice in one session). The
-    /// engine top slot of a rerank group may only be
-    /// displaced when the challenger beats it by a
-    /// clear model lead AND a clear blend margin;
-    /// otherwise the incumbent keeps first place in
-    /// its group and the rest of the reranked order
-    /// stands. At clause-length context (>= 6 chars)
-    /// the model has real evidence and no protection
-    /// applies. Pure form for tests; slots are head
-    /// indices, ranked is the group's reranked order.
-    static func protectedGroupOrder(
-        ranked: [Int], incumbent: Int,
-        contextCount: Int,
-        modelLead: Double?, blendMargin: Double
-    ) -> [Int] {
-        guard contextCount < 6,
-              let challenger = ranked.first,
-              challenger != incumbent,
-              ranked.contains(incumbent)
-        else { return ranked }
-        let neededLead = contextCount == 0 ? 4.0 : 3.0
-        if let modelLead, modelLead >= neededLead,
-           blendMargin >= 300 {
-            return ranked
-        }
-        var out = ranked
-        out.removeAll { $0 == incumbent }
-        out.insert(incumbent, at: 0)
-        return out
     }
 
     /// Cloud-dictionary quality gate, before any
@@ -220,13 +174,21 @@ enum CandidatePipeline {
     static func invariantHolds(
         _ list: [Candidate], bufferCount: Int
     ) -> Bool {
+        // Cloud partial words follow the same
+        // coverage discipline as local partials;
+        // they hold a head slot only into a coverage
+        // gap (no local full-coverage candidate),
+        // where the yellow word is the segment
+        // reading the user paid traffic for.
+        let hasLocalFull = list.contains {
+            $0.consumed == bufferCount
+                && $0.source != .cloudDict
+        }
         var seenPartial = false
         for c in list {
-            // Cloud-dict words hold a head slot by
-            // gate decision, partial or not (see
-            // CoverageDiscipline).
             if c.consumed == bufferCount
                 || (c.source == .cloudDict
+                    && !hasLocalFull
                     && cloudHoldsHeadSlot(
                         consumed: c.consumed,
                         bufferCount: bufferCount)) {
@@ -236,5 +198,110 @@ enum CandidatePipeline {
             }
         }
         return true
+    }
+
+    /// Rerank flip gate for every visible head
+    /// slot, not only the group leader at short
+    /// context (2026-12-19 log: garbage took slots
+    /// 2-3 by beating only the engine #2/#3 of its
+    /// group on model prior). A challenger may
+    /// overtake an engine-earlier visible incumbent
+    /// only on a clear verdict: blend margin scaled
+    /// by context length and the engine-score gap
+    /// it must overcome, a model lead scaled the
+    /// same way, and extra margin when the
+    /// challenger carries no frequency evidence or
+    /// sums more logp terms than the incumbent.
+    /// Gram-only rerank (no model lead) is judged
+    /// on blend margin alone. Pure form for tests.
+    static func flipAllowed(
+        contextCount: Int, engineGap: Int,
+        blendMargin: Double, modelLead: Double?,
+        challengerLowEvidence: Bool,
+        challengerWordCount: Int,
+        incumbentWordCount: Int
+    ) -> Bool {
+        let base: Double = contextCount == 0 ? 500
+            : contextCount < 6 ? 350 : 150
+        var needed = base + Double(max(0, engineGap))
+            * (contextCount < 6 ? 0.25 : 0.1)
+        if challengerLowEvidence { needed += 300 }
+        needed += Double(max(
+            0, challengerWordCount - incumbentWordCount)) * 50
+        guard blendMargin >= needed else { return false }
+        guard let modelLead else { return true }
+        var neededLead: Double = contextCount == 0 ? 4
+            : contextCount < 6 ? 3 : 1.5
+        if challengerLowEvidence { neededLead += 1 }
+        return modelLead >= neededLead
+    }
+
+    /// Apply the flip gate to a group's reranked
+    /// visible order: stable insertion, a challenger
+    /// lands behind the last engine-earlier
+    /// incumbent it could not clearly beat, ahead
+    /// of the ones it did. Slots are head indices
+    /// (engine order = ascending slot). Returns the
+    /// gated order and how many overtakes were
+    /// blocked, for the log counters.
+    static func gatedGroupOrder(
+        ranked: [Int],
+        flip: (Int, Int) -> Bool
+    ) -> (order: [Int], blocked: Int) {
+        var out: [Int] = []
+        var blocked = 0
+        for challenger in ranked {
+            var insertAt = out.count
+            for (index, incumbent) in out.enumerated()
+            where incumbent < challenger {
+                if !flip(challenger, incumbent) {
+                    blocked += 1
+                    insertAt = max(
+                        insertAt == out.count ? 0 : insertAt,
+                        index + 1)
+                }
+            }
+            // No failed incumbent: insertAt stays at
+            // the end, keeping rerank position.
+            out.insert(challenger, at: insertAt)
+        }
+        return (out, blocked)
+    }
+
+    /// Code-space correction merge, one
+    /// implementation for the strip list and the
+    /// replay harness: priced below the best exact
+    /// full-coverage score so a correction never
+    /// steals top-1 by price, dedup-upgrading a
+    /// beam/partial row of the same text. Returns
+    /// merged / in-head-16 / top-1 counts for the
+    /// log counters.
+    static func mergeCodeCorrections(
+        into list: inout [Candidate],
+        bufferCount: Int, bestExact: Int,
+        words: [(String, Int)]
+    ) -> (merged: Int, inHead: Int, top1: Int) {
+        var merged = 0, inHead = 0, top1 = 0
+        for (word, rawScore) in words {
+            let score = min(rawScore, bestExact > 0
+                ? bestExact - 200 : rawScore)
+            list.removeAll {
+                $0.text == word && $0.source != .exact
+            }
+            if list.contains(where: {
+                $0.text == word
+            }) { continue }
+            let candidate = Candidate(
+                text: word, consumed: bufferCount,
+                score: score, source: .corrected)
+            let at = list.firstIndex {
+                $0.score < score
+            } ?? list.count
+            list.insert(candidate, at: at)
+            merged += 1
+            if at < 16 { inHead += 1 }
+            if at == 0 { top1 += 1 }
+        }
+        return (merged, inHead, top1)
     }
 }
