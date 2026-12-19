@@ -1120,7 +1120,7 @@ final class QuanpinEngine {
         // instead of re-querying -- exactExists
         // limit 1 was re-fetching the pinyin spanWords
         // had just fetched at limit 60, every key.
-        for bigger in [4, 8, 12, 20, 32, 48, 60, 120,
+        for bigger in [4, 8, 12, 20, 24, 32, 48, 60, 120,
                        200, 300, 400, 2000]
         where bigger > limit {
             let key = QueryKey(
@@ -1304,6 +1304,18 @@ final class QuanpinEngine {
                 corrRowCache.touch(key)
                 stat("qpCorrHit")
                 out[pinyin] = cached
+            } else if let cached = [12, 16, 24, 60]
+                .filter({ $0 > limit })
+                .lazy.compactMap({ bigger in
+                    corrRowCache[QueryKey(
+                        kind: 0, arg: pinyin, limit: bigger,
+                        syllables: 0)]
+                        ?? queryCache[QueryKey(
+                            kind: 0, arg: pinyin,
+                            limit: bigger, syllables: 0)]
+                }).first {
+                stat("qpCorrHit")
+                out[pinyin] = Array(cached.prefix(limit))
             } else {
                 stat("qpCorrMiss")
                 missing.append((pinyin, limit))

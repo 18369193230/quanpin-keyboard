@@ -255,9 +255,21 @@ final class EnglishWordList {
     /// Chinese first candidate, so a buffer that is
     /// also a valid code keeps its Chinese behaviour.
     func wholeBufferEnglish(_ buffer: String) -> String? {
-        lookup(buffer.lowercased())
+        if let hit = lookup(buffer.lowercased())
             ?? (Self.commonEnglish.contains(buffer)
-                ? buffer : nil)
+                ? buffer : nil) { return hit }
+        // Repeated admitted word (okok, nono): the
+        // whole string is in no list, but the unit is.
+        for unit in 2...4 where buffer.count > unit
+            && buffer.count % unit == 0 {
+            let head = String(buffer.prefix(unit))
+            if String(repeating: head,
+                      count: buffer.count / unit) == buffer,
+               wholeBufferEnglish(head) != nil {
+                return buffer
+            }
+        }
+        return nil
     }
 
     /// The list's spelling of a word, if the lowercase ASCII string is

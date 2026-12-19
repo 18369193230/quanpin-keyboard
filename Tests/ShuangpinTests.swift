@@ -219,6 +219,15 @@ final class ShuangpinTests: XCTestCase {
                 .wholeBufferEnglish("ok"), "ok")
     }
 
+    func testWholeBufferEnglish_repeatedWord_admitted() {
+        XCTAssertEqual(
+            EnglishWordList.shared
+                .wholeBufferEnglish("okok"), "okok")
+        XCTAssertNil(
+            EnglishWordList.shared
+                .wholeBufferEnglish("nihknihk"))
+    }
+
     func testWholeBufferEnglish_nonWord_rejected() {
         // A shuangpin code that is not an English
         // word must not gain a raw candidate.

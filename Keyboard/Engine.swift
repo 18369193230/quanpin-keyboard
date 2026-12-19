@@ -609,6 +609,18 @@ final class Engine {
             [String: [String: Int]].self, url: bigramCountsURL,
             legacyKey: "bigram_counts")
         bigrams = bigramLoad.value ?? [:]
+        // Old single-key writes keyed whole sentences;
+        // fold them into tail rows once (max = idempotent).
+        for (prev, row) in bigrams where prev.count > 2 {
+            let tail = String(prev.suffix(2))
+            for (next, count) in row {
+                let key = next.count > 4
+                    ? String(next.prefix(4)) : next
+                if count > (bigrams[tail]?[key] ?? 0) {
+                    bigrams[tail, default: [:]][key] = count
+                }
+            }
+        }
         if bigramLoad.needsPersist {
             dirtyTables.insert(.bigrams)
         }
@@ -2752,7 +2764,11 @@ final class Engine {
         registry.register("assoc", owner: self, \.assocCache) { event, engine in
             switch event {
             case .bigram(let previous):
-                engine.assocCache[previous] = nil
+                // Cached long words read the tail row too.
+                engine.assocCache.removeAll(whereKey: {
+                    $0 == previous
+                        || $0.suffix(2) == previous
+                })
             case .prune:
                 engine.assocCache.removeAll()
             case .code, .phrase, .context, .learnedKeys:
@@ -3655,8 +3671,10 @@ final class Engine {
             }
         }
         var singleRests = 0
+        let dictCap = learned.weak.isEmpty
+            ? 14 : max(result.count, 6)
         for item in evidence.sorted(by: { $0.score > $1.score }) {
-            if result.count >= 14 { break }
+            if result.count >= dictCap { break }
             if item.rest.count == 1 {
                 if singleRests >= 2 { continue }
                 singleRests += 1

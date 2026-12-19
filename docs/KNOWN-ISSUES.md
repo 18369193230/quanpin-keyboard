@@ -32,7 +32,7 @@
 - 证据：1.0.17 双拼 compute-sp p95 19.60→19.19、beam p95 16.92→15.87、span p95 13.11→11.11、max 31.76；全拼长句 beam 离线仍百毫秒级。
 - 归属机制：beam 枚举与 span 取词的剩余固定成本（每段取词/纠错变体/搭配查询）；尖峰两轮修已压 max，p95 差一截。
 - 修复状态：离线回放按类定位枚举/查询大头，统一机制修（剪枝/索引/缓存/批量查询复用），双路径计时对照硬门；全拼长句 beam 同批评估。
-- 验收法：离线双拼+全拼两路径计时对照、parity/typo 不回退；真机 compute-sp p95 ≤18、beam/span p95 同步下降。
+- 验收法：离线双拼+全拼两路径计时对照、parity/typo 不回退；真机 compute-sp p95 ≤18、beam/span p95 同步下降。beam 双跑已测不改，见文末决策记录。
 
 ## D5 frag/arena 平台长期高（allocated 与 inUse 差约 60MB）
 
@@ -89,3 +89,11 @@
 - 归属机制：prefill 缓存单入口全等命中，上下文追加即未命中；无小宽度函数、无增量续算。
 - 修复状态：先补 rerankPrefillHit/Miss 计数实测命中率（本地已改）；根治为模型包加 prefix_t8/score_t4 小宽度函数或增量 prefill，需模型重导出+发包，单独排期。
 - 验收法：下一份日志 prefill 命中率可读；小宽度函数落地后 rerank-prefill/score p95 对照下降、排序不变。
+
+## 已测不改（决策记录）
+
+### beam 双跑（clean 首跑 + 弱时 corrected 重跑）不改
+
+- 证据：1.0.53 日志 qpBeamRerun 12 / qp-beam-clean n=169，重跑率 7.1%；beam-clean p95 15.89，beam-corr n=12 p95 26.28。
+- 结论：永远单跑 corrected 的净收益负/微小，不改。全额省下 12 次 clean 首跑摊到每次 beam 不过约 1ms 上限，且 corrected 第二跑吃首跑的 edge/query 缓存，单独跑要自付冷 span 查询；预判门控误判的代价是纠错可见性（1.0.44 教训），不为个位数百分比冒这个险。
+- 复审触发：后续日志重跑率升至约 20% 以上，或 beam-clean 成为 compute p95 主项时重测；每份日志看 qpBeamRerun/qp-beam-clean n 比即可。

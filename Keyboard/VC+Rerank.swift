@@ -540,20 +540,26 @@ extension KeyboardViewController {
                             && !$0.source.isCorrection
                     } ?? false
             }
-            for word in pinned.reversed() {
-                guard let at = order.firstIndex(of: word),
-                      at >= 3 else { continue }
-                let pinConsumed = head.first(
-                    where: { $0.text == word })?.consumed
-                    ?? snapshot.count
-                var target = 2
-                if pinConsumed < snapshot.count,
-                   let bestFullAt, bestFullAt >= target {
-                    target = bestFullAt + 1
+            // Move as one block: sequential inserts
+            // left later pins outside the top 3.
+            let movable = pinned.filter {
+                (order.firstIndex(of: $0) ?? 0) >= 3
+            }
+            if !movable.isEmpty {
+                let partial = movable.contains { word in
+                    (head.first(where: { $0.text == word })?
+                        .consumed ?? snapshot.count)
+                        < snapshot.count
                 }
-                guard at > target else { continue }
-                order.remove(at: at)
-                order.insert(word, at: target)
+                let bestFull = bestFullAt.map { order[$0] }
+                order.removeAll { movable.contains($0) }
+                var target = pinned.count > 1 ? 1 : 2
+                if partial, let bestFull,
+                   let at = order.firstIndex(of: bestFull) {
+                    target = max(target, at + 1)
+                }
+                order.insert(contentsOf: movable,
+                             at: min(target, order.count))
             }
             // Final-order coverage discipline (see
             // CoverageDiscipline): rerank slot
@@ -1231,6 +1237,7 @@ extension KeyboardViewController {
                 // Association bigrams are hanzi pairs in
                 // the shared Engine store; quanpin commits
                 // teach them exactly like shuangpin ones.
+                Engine.shared.learnSentence(candidate.text)
                 Engine.shared.learnBigram(
                     previous: lastCommittedWord,
                     next: candidate.text)

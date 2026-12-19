@@ -948,6 +948,8 @@ extension KeyboardViewController {
         refreshExpandOverlay()
         if wasExpanded {
             PerfLog.recordStage("strip-expand", expandT0)
+        } else {
+            PerfLog.recordStage("strip-chrome", expandT0)
         }
         // Expanded grid covers the strip; don't rebuild hidden buttons.
         if candidateExpanded, !buffer.isEmpty, !candidates.isEmpty { return }
