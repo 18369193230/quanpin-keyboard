@@ -231,12 +231,15 @@ def blend_scores(entry, weight_for, gram_w=SHIPPED_GRAM_W):
 
 
 def flip_allowed(ctx, engine_gap, blend_margin, model_lead,
-                 low_evidence, challenger_len, incumbent_len):
+                 low_evidence, challenger_len, incumbent_len,
+                 incumbent_pinned=False):
     """CandidatePipeline.flipAllowed, mirrored."""
     base = 500 if ctx == 0 else 350 if ctx < 6 else 150
     needed = base + max(0, engine_gap) * (0.25 if ctx < 6 else 0.1)
     if low_evidence:
         needed += 300
+    if incumbent_pinned:
+        needed += 1000
     needed += max(0, challenger_len - incumbent_len) * 50
     if blend_margin < needed:
         return False
@@ -245,6 +248,8 @@ def flip_allowed(ctx, engine_gap, blend_margin, model_lead,
     needed_lead = 4 if ctx == 0 else 3 if ctx < 6 else 1.5
     if low_evidence:
         needed_lead += 1
+    if incumbent_pinned:
+        needed_lead += 2
     return model_lead >= needed_lead
 
 
@@ -269,7 +274,9 @@ def gated_order(entry, ranked, blends):
                     lead,
                     cands[challenger]["low_evidence"],
                     len(cands[challenger]["text"]),
-                    len(cands[incumbent]["text"])):
+                    len(cands[incumbent]["text"]),
+                    cands[incumbent]["text"]
+                    in entry["pinned"]):
                 blocked_by.setdefault(challenger, set()).add(incumbent)
     out, remaining = [], list(ranked)
     while remaining:
@@ -338,6 +345,7 @@ def replay_order(entry, weight_for, gate=True,
     if texts:
         top = by_text[texts[0]]
         if (top["source"] == "exact" and top["e"] < 100000
+                and len(texts[0]) >= 3
                 and texts[0] not in entry["pinned"]
                 and top["g"] is not None and top["m"] is not None):
             beam = [i for i, c in enumerate(cands)
@@ -352,25 +360,23 @@ def replay_order(entry, weight_for, gate=True,
                         and cands[best]["m"] - top["m"] >= 3.0
                         and at > 0):
                     texts.insert(0, texts.pop(at))
-    # Learned pins into the top 3 (coverage-guarded).
+    # Learned pins hold first place (coverage-guarded).
     best_full_at = next(
         (i for i, t in enumerate(texts)
          if by_text[t]["consumed"] == buffer_count
          and by_text[t]["source"] not in CORRECTION_SOURCES),
         None)
-    for word in reversed(entry["pinned"]):
-        if word not in texts:
-            continue
-        at = texts.index(word)
-        if at < 3:
-            continue
-        target = 2
-        if by_text[word]["consumed"] < buffer_count \
-                and best_full_at is not None \
-                and best_full_at >= target:
-            target = best_full_at + 1
-        if at > target:
-            texts.insert(target, texts.pop(at))
+    movable = [t for t in texts if t in entry["pinned"]]
+    if movable:
+        partial = any(by_text[w]["consumed"] < buffer_count
+                      for w in movable)
+        best_full = (texts[best_full_at]
+                     if best_full_at is not None else None)
+        texts = [t for t in texts if t not in movable]
+        target = 0
+        if partial and best_full in texts:
+            target = texts.index(best_full) + 1
+        texts[target:target] = movable
     # Coverage finalize; cloud partial holds a head
     # slot only into a coverage gap.
     has_local_full = any(

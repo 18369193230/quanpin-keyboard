@@ -112,7 +112,7 @@ extension KeyboardViewController {
         lastRerankSignature = signature
         lastRerankAt = Date()
         // Learned words the user picks repeatedly under this
-        // code are pinned into the top 3 after reranking: the
+        // code are pinned to first place after reranking: the
         // model knows general Chinese, not this user's habits,
         // and must not bury a strongly learned word. One locked
         // batch lookup, not one Engine call per candidate on
@@ -336,7 +336,7 @@ extension KeyboardViewController {
                     // handled at the source below: the
                     // boost half of the engine score is
                     // discounted in the blend, pins
-                    // (>= 1000) still protect the top 3.
+                    // (>= 1000) still hold first place.
                     key -= Double(boosts[head[slot].text]
                         ?? 0) / 2
                     return key
@@ -359,8 +359,8 @@ extension KeyboardViewController {
                 // incumbent only gets stronger). Unscored
                 // slots are not in the group and can neither
                 // promote nor be displaced. The learned pin
-                // below may still pull a tail candidate into
-                // the top 3: strong personal learning
+                // below may still pull a tail candidate to
+                // first place: strong personal learning
                 // outranks the gate, as it outranked the
                 // blend before.
                 var topMembers = slots.filter { $0 < 10 }
@@ -406,7 +406,10 @@ extension KeyboardViewController {
                             challengerWordCount:
                                 head[challenger].wordCount,
                             incumbentWordCount:
-                                head[incumbent].wordCount)
+                                head[incumbent].wordCount,
+                            incumbentPinned: pinned
+                                .contains(
+                                    head[incumbent].text))
                     }
                 rankedTop = gated.order
                 if gated.blocked > 0 {
@@ -504,6 +507,12 @@ extension KeyboardViewController {
                let topSlot = head.firstIndex(where: {
                    $0.text == topText
                }), head[topSlot].source == .exact,
+               // Scope: long-phrase exact tail garbage
+               // only. A 2-char exact whole word is a
+               // real word; beam fragments must win it
+               // through the flip gate, not around it
+               // (liyn: 里因 over 李因, gate said no).
+               topText.count >= 3,
                head[topSlot].score < 100_000,
                !pinned.contains(topText),
                topSlot < gram.count,
@@ -527,12 +536,15 @@ extension KeyboardViewController {
                     order.insert(head[best].text, at: 0)
                 }
             }
-            // Pin learned words into the top 3, keeping their
-            // relative reranked order. Coverage
-            // discipline: a partial-coverage pin never
-            // jumps over the best full-coverage exact /
-            // clean candidate -- typing a whole phrase
-            // must not surface a single char first.
+            // Pins hold first place (2026-12-20 user
+            // decision: a word taught by repeated picks
+            // is what space commits), keeping their
+            // relative reranked order as one block.
+            // Coverage discipline: a partial-coverage
+            // pin never jumps over the best
+            // full-coverage exact / clean candidate --
+            // typing a whole phrase must not surface a
+            // single char first.
             let bestFullAt = order.firstIndex { text in
                 head.first(where: { $0.text == text })
                     .map {
@@ -540,10 +552,9 @@ extension KeyboardViewController {
                             && !$0.source.isCorrection
                     } ?? false
             }
-            // Move as one block: sequential inserts
-            // left later pins outside the top 3.
-            let movable = pinned.filter {
-                (order.firstIndex(of: $0) ?? 0) >= 3
+            // Move as one block in reranked order.
+            let movable = order.filter {
+                pinned.contains($0)
             }
             if !movable.isEmpty {
                 let partial = movable.contains { word in
@@ -553,10 +564,10 @@ extension KeyboardViewController {
                 }
                 let bestFull = bestFullAt.map { order[$0] }
                 order.removeAll { movable.contains($0) }
-                var target = pinned.count > 1 ? 1 : 2
+                var target = 0
                 if partial, let bestFull,
                    let at = order.firstIndex(of: bestFull) {
-                    target = max(target, at + 1)
+                    target = at + 1
                 }
                 order.insert(contentsOf: movable,
                              at: min(target, order.count))

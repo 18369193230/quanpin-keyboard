@@ -233,13 +233,18 @@ enum CandidatePipeline {
         blendMargin: Double, modelLead: Double?,
         challengerLowEvidence: Bool,
         challengerWordCount: Int,
-        incumbentWordCount: Int
+        incumbentWordCount: Int,
+        incumbentPinned: Bool = false
     ) -> Bool {
         let base: Double = contextCount == 0 ? 500
             : contextCount < 6 ? 350 : 150
         var needed = base + Double(max(0, engineGap))
             * (contextCount < 6 ? 0.25 : 0.1)
         if challengerLowEvidence { needed += 300 }
+        // A pinned incumbent is the user's own taught
+        // word: near challengers do not displace it;
+        // a decisive context verdict still can.
+        if incumbentPinned { needed += 1000 }
         needed += Double(max(
             0, challengerWordCount - incumbentWordCount)) * 50
         guard blendMargin >= needed else { return false }
@@ -247,6 +252,7 @@ enum CandidatePipeline {
         var neededLead: Double = contextCount == 0 ? 4
             : contextCount < 6 ? 3 : 1.5
         if challengerLowEvidence { neededLead += 1 }
+        if incumbentPinned { neededLead += 2 }
         return modelLead >= neededLead
     }
 

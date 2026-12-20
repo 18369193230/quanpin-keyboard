@@ -225,6 +225,7 @@ final class ClipboardStore {
         PerfLog.clipboardCount = items.count
         PerfLog.clipboardTextBytes = totalTextBytes
         PerfLog.clipboardLoaded = isLoaded
+        PerfLog.clipboardTombstones = tombstones.count
     }
 
     /// Persist the in-memory history (streaming write on
@@ -280,6 +281,8 @@ final class ClipboardStore {
             $0.hasPrefix(tombstone + ":")
         }) {
             if tombstones[at] == "\(tombstone):\(count)" {
+                PerfLog.recordCounter(
+                    "clipboardTombstoneBlocked")
                 defaults.set(count,
                              forKey: "clipboard_last_change_count")
                 return

@@ -224,6 +224,26 @@ final class PipelineTests: XCTestCase {
             incumbentWordCount: 2))
     }
 
+    func testFlipGate_pinnedIncumbent_needsDecisiveVerdict() {
+        // Near challenger that flips an unpinned
+        // incumbent cannot displace the user's taught
+        // word; a decisive margin + lead still can.
+        XCTAssertFalse(CandidatePipeline.flipAllowed(
+            contextCount: 8, engineGap: 0,
+            blendMargin: 900, modelLead: 4.0,
+            challengerLowEvidence: false,
+            challengerWordCount: 2,
+            incumbentWordCount: 2,
+            incumbentPinned: true))
+        XCTAssertTrue(CandidatePipeline.flipAllowed(
+            contextCount: 8, engineGap: 0,
+            blendMargin: 4037, modelLead: 4.26,
+            challengerLowEvidence: false,
+            challengerWordCount: 3,
+            incumbentWordCount: 3,
+            incumbentPinned: true))
+    }
+
     func testGatedGroupOrder_blockedChallenger_slotsBehind() {
         // Ranked [2,0,1]: 2 may pass 1 but not the
         // engine leader 0, so it lands behind 0;

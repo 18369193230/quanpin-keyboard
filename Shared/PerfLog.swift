@@ -108,6 +108,11 @@ enum PerfLog {
         get { lock.lock(); defer { lock.unlock() }; return _clipboardLoaded }
         set { lock.lock(); _clipboardLoaded = newValue; lock.unlock() }
     }
+    private static var _clipboardTombstones: Int = 0
+    static var clipboardTombstones: Int {
+        get { lock.lock(); defer { lock.unlock() }; return _clipboardTombstones }
+        set { lock.lock(); _clipboardTombstones = newValue; lock.unlock() }
+    }
     // Engine cache occupancy, published by the gear panel
     // right before summary() (Engine is keyboard/app only).
     static var cacheLine = ""
@@ -737,11 +742,12 @@ enum PerfLog {
         var lines: [String] = [appGroupLine, modeLine, memLine,
                 mallocLine, liveObjectsLine, stageLine,
                 String(format: "clipboard: items=%d textKB=%.0f "
-                    + "fileKB=%.0f loaded=%d",
+                    + "fileKB=%.0f loaded=%d tombstones=%d",
                     clipboardCount,
                     Double(clipboardTextBytes) / 1024,
                     clipboardFileKB,
-                    clipboardLoaded ? 1 : 0),
+                    clipboardLoaded ? 1 : 0,
+                    clipboardTombstones),
                 cacheLine.isEmpty ? "caches: n/a" : cacheLine,
                 subsystemLine.isEmpty
                     ? "subsys: n/a" : subsystemLine,

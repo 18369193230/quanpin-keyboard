@@ -632,6 +632,11 @@ extension KeyboardViewController {
         PerfLog.recordStage("expand-prep", expandPrepT0)
         let expandCellsT0 = CFAbsoluteTimeGetCurrent()
         let expandPoolBefore = expandButtonPool.count
+        PerfLog.recordCounter(
+            "expandPoolBefore", by: expandPoolBefore)
+        if expandPoolBefore == 0 {
+            PerfLog.recordCounter("expandColdPool")
+        }
         // First chunk = visible rows; rest is
         // scroll/idle driven.
         var cellBudget = resetExpandScroll
@@ -642,7 +647,13 @@ extension KeyboardViewController {
         var buildExpandChunk: (() -> Void)!
         buildExpandChunk = { [weak self] in
         guard let self else { return }
+        let chunkStart = shownIndex
         let chunkEnd = min(shownCount, shownIndex + 30)
+        defer {
+            PerfLog.recordCounter(
+                "expandCellsBuilt",
+                by: shownIndex - chunkStart)
+        }
         while shownIndex < chunkEnd {
             let (offset, candidate) = expandSingleOnly
                 ? shown[shownIndex]

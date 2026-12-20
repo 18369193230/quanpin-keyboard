@@ -1066,6 +1066,9 @@ final class QuanpinEngine {
                  && shared.path == url.path
                  && shared.stamp == stamp)
         if reopened {
+            // INDEXED BY lanes require the pinyin index;
+            // same guarantee Engine's open path makes.
+            Engine.ensureWordIndex(atPath: url.path)
             guard shared.open(path: url.path) else {
                 dbStamp = nil
                 cacheRegistry.clearAll()
@@ -1196,7 +1199,7 @@ final class QuanpinEngine {
         condition: String, binds: [DictionaryDB.Bind],
         limit: Int, kindDaily: UInt8, kindAddon: UInt8,
         arg: String, keySyllables: Int,
-        lowBandLimit: Int = 0,
+        lowBandLimit: Int = 0, from: String = "entries",
         _ body: (Row) -> Bool
     ) {
         let ceiling = EngineConstants.dailyScoreCeiling
@@ -1206,7 +1209,7 @@ final class QuanpinEngine {
             binds: binds, limit: limit,
             cacheKey: QueryKey(
                 kind: kindDaily, arg: arg, limit: limit,
-                syllables: keySyllables))
+                syllables: keySyllables), from: from)
         where !body(row) { return }
         for row in query(
             condition: condition
@@ -1214,7 +1217,7 @@ final class QuanpinEngine {
             binds: binds, limit: 20,
             cacheKey: QueryKey(
                 kind: kindAddon, arg: arg, limit: 20,
-                syllables: keySyllables))
+                syllables: keySyllables), from: from)
         where !body(row) { return }
         // Banded low page (two-letter initials keys):
         // the score-ordered daily page never reaches
@@ -1266,7 +1269,7 @@ final class QuanpinEngine {
     /// the window.
     private func windowFloor(initials: String, band: String,
                              window: Int) -> Int {
-        let key = "floor:" + initials
+        let key = "floor:\(window):" + band + initials
         if let cached = initialsCountCache[key] {
             initialsCountCache.touch(key)
             return cached
@@ -1473,9 +1476,45 @@ final class QuanpinEngine {
         // the count filter when want == token count.
         let tokens = prefix.split(separator: " ")
         let initials = String(tokens.compactMap(\.first))
+        var rows: [Row] = []
+        // Multi-token prefixes (the dangling-tail lane)
+        // drive from the pinyin index like mixedWords:
+        // the range is narrow, and the daily bucket's
+        // 1200-row score floor caps table lookups to
+        // matches (addon rows pass it by construction).
+        // Merged-pack offline: avg 0.41 -> 0.11ms, set
+        // diff is limit-boundary ties only. A bare
+        // single-token prefix keeps the initials drive:
+        // its pinyin range is the whole syllable family
+        // (sh = 160k rows) and matches are dense in
+        // bucket score order.
+        if tokens.count >= 2 {
+            let ceiling =
+                EngineConstants.dailyScoreCeiling
+            forEachBandedRow(
+                condition: "pinyin >= ?"
+                    + " AND pinyin < ? AND score >= ?"
+                    + " AND length(pinyin)"
+                    + " - length(replace(pinyin,"
+                    + " ' ', '')) = ?",
+                binds: [.text(prefix),
+                        .text(prefix + "\u{FFFD}"),
+                        .int(windowFloor(
+                            initials: initials,
+                            band: "score <= \(ceiling)",
+                            window: 1200)),
+                        .int(want - 1)],
+                limit: limit, kindDaily: 3, kindAddon: 4,
+                arg: prefix, keySyllables: want,
+                from: "entries INDEXED BY"
+                    + " idx_qp_pinyin") {
+                rows.append($0)
+                return true
+            }
+            return rows
+        }
         let filter = syllableCondition(
             want, initialsKeyLength: tokens.count)
-        var rows: [Row] = []
         forEachBandedRow(
             condition: "initials = ?"
                 + " AND pinyin >= ? AND pinyin < ?"
@@ -2430,12 +2469,15 @@ final class QuanpinEngine {
             }.joined(separator: " ")
             // Dangling shape (full syllables + bare initial
             // tail, the shuangpin span-dangling cohort): the
-            // GLOB window scans 300 bucket rows with table
-            // lookups per row. The same set is a pinyin
-            // prefix range; capping the scan at the window's
-            // score floor keeps recall identical (ties at
-            // the floor may add rows, never drop) while the
-            // (initials, score) index stops at LIMIT matches.
+            // same set is a pinyin prefix range at a fixed
+            // syllable count. Driving it from the pinyin
+            // index with the window's score floor as cap
+            // keeps recall identical (floor ties may add
+            // rows, never drop; limit-boundary ties may
+            // swap an equal-score row) while table lookups
+            // fall from the whole 300/20-row bucket window
+            // to the matches alone (merged-pack offline:
+            // avg 0.36 -> 0.07ms, set diff ties only).
             let danglingPrefix: String? =
                 tokens.count >= 2
                 && !tokens[tokens.count - 1].isFullSyllable
@@ -2452,22 +2494,27 @@ final class QuanpinEngine {
                 (UInt8(6), "score <= \(ceiling)", 300),
                 (UInt8(7), "score > \(ceiling)", 20),
             ] {
-                if kind == 6, let prefix = danglingPrefix {
+                if let prefix = danglingPrefix {
                     for row in query(
-                        condition: "initials = ? AND \(band)"
+                        condition: "pinyin >= ?"
+                            + " AND pinyin < ? AND \(band)"
                             + " AND score >= ?"
-                            + " AND pinyin >= ? AND pinyin < ?",
-                        binds: [.text(initials),
+                            + " AND length(pinyin)"
+                            + " - length(replace(pinyin,"
+                            + " ' ', '')) = ?",
+                        binds: [.text(prefix),
+                                .text(prefix + "\u{FFFD}"),
                                 .int(windowFloor(
                                     initials: initials,
                                     band: band, window: window)),
-                                .text(prefix),
-                                .text(prefix + "\u{FFFD}")],
+                                .int(tokens.count - 1)],
                         limit: limit,
                         cacheKey: QueryKey(
                             kind: kind, arg: pattern,
                             limit: limit,
-                            syllables: tokens.count)) {
+                            syllables: tokens.count),
+                        from: "entries INDEXED BY"
+                            + " idx_qp_pinyin") {
                         out.append(SpanWord(
                             word: row.word, score: row.freq,
                             syllables: tokens.count))
@@ -4845,6 +4892,14 @@ final class QuanpinEngine {
                     boundaries: boundaries)
                 PerfLog.recordStage(
                     "qp-beam-clean", beamCleanT0)
+                let spanMsClean =
+                    (statMs["qp-span-legal"] ?? 0)
+                    + (statMs["qp-span-dangling"] ?? 0)
+                PerfLog.recordStageMs(
+                    "qp-beam-dp-clean",
+                    max(0, (CFAbsoluteTimeGetCurrent()
+                            - beamCleanT0) * 1000
+                        - (spanMsClean - spanMsBefore)))
                 // Skip only when the clean reading is
                 // both strong and coherent (two-word
                 // composition at the top): that is
@@ -4877,6 +4932,15 @@ final class QuanpinEngine {
                         boundaries: boundaries)
                     PerfLog.recordStage(
                         "qp-beam-corr", beamCorrT0)
+                    PerfLog.recordStageMs(
+                        "qp-beam-dp-corr",
+                        max(0, (CFAbsoluteTimeGetCurrent()
+                                - beamCorrT0) * 1000
+                            - ((statMs["qp-span-legal"]
+                                ?? 0)
+                               + (statMs[
+                                   "qp-span-dangling"]
+                                  ?? 0) - spanMsClean)))
                 }
                 // DP share of beam time: total minus the
                 // span misses nested inside it.
@@ -5077,6 +5141,8 @@ final class QuanpinEngine {
             typoRun = false
         }
         if n >= 5, typoRun, coverage * 2 >= n {
+            stat(deadEnd ? "qpTypoDeadEnd"
+                 : "qpTypoIllegalSeg")
             // Exact-word correction via the probe
             // mechanism (segmentable region variants,
             // indexed byPinyin, scored sort) plus the
@@ -5746,8 +5812,8 @@ final class QuanpinEngine {
 
     /// Learned boosts for the shared model rerank's
     /// pinning, same scale contract as
-    /// Engine.learnedBoosts: >= 1000 pins into the top
-    /// 3. Quanpin's own boost caps at 900 in ranking;
+    /// Engine.learnedBoosts: >= 1000 pins to first
+    /// place. Quanpin's own boost caps at 900 in ranking;
     /// three or more picks under this code is the
     /// strong-habit signal that earns the pin.
     func learnedBoosts(code: String,
