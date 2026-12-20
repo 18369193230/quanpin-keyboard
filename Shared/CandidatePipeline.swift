@@ -245,6 +245,57 @@ enum CandidatePipeline {
             + min(6, max(-6, logp - groupMedian))
     }
 
+    /// Derived strip/expand title width for titles
+    /// made only of fullwidth scalars (CJK, fullwidth
+    /// forms/punctuation): at the fixed 20pt strip
+    /// font each such scalar advances exactly 1em, so
+    /// width is count x fontSize with no NSString
+    /// measurement. Candidate titles are new words
+    /// almost every keystroke, so the measured-width
+    /// cache missed 7839 times in the 1.0.58 log
+    /// (633 rebuilds) and its half-evictions landed
+    /// on the strip p95. nil = not derivable (ASCII,
+    /// symbols, mixed): caller measures and caches as
+    /// before, so a whitelist miss only loses the
+    /// saving, never mis-sizes a button. The unit
+    /// test pins the 1em claim against NSString.size
+    /// for both strip weights.
+    static func fullwidthTitleWidth(
+        _ title: String, fontSize: Double
+    ) -> Double? {
+        var count = 0
+        for scalar in title.unicodeScalars {
+            switch scalar.value {
+            case 0x3000...0x303F, 0x3400...0x4DBF,
+                 0x4E00...0x9FFF, 0xF900...0xFAFF,
+                 0xFF00...0xFF60, 0x20000...0x2FA1F:
+                count += 1
+            default:
+                return nil
+            }
+        }
+        return count > 0 ? Double(count) * fontSize : nil
+    }
+
+    /// A learned phrase may pin as full coverage only
+    /// when its glyph count reaches the buffer's
+    /// syllable count (symbol picks exempt: one glyph
+    /// under a multi-syllable name). Same rule the
+    /// quanpin engine applies to its learned lane;
+    /// the shuangpin VC pin lacked it, so a legacy
+    /// single-char phrase row could be manufactured
+    /// into a consumed=bufferCount candidate and
+    /// stand over every longer reading.
+    static func phrasePinAllowed(
+        text: String, syllableCount: Int
+    ) -> Bool {
+        text.count >= syllableCount
+            || (!text.isEmpty
+                && !text.unicodeScalars.contains {
+                    (0x3400...0x9FFF).contains($0.value)
+                })
+    }
+
     /// Flip gate: a challenger overtakes an
     /// engine-earlier visible incumbent only on
     /// a clear verdict (margin/lead scaled by

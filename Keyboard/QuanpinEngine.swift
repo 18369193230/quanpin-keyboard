@@ -1267,23 +1267,36 @@ final class QuanpinEngine {
     /// initials count cache under a prefixed key. Bucket
     /// smaller than the window: floor 0, whole bucket is
     /// the window.
+    /// Score floor of the top-`window` initials rows
+    /// in one band; nil when the bucket holds no row
+    /// in that band at all. The nil is an exact gate:
+    /// an exact-pinyin set under this initials key
+    /// cannot return band rows either, so callers
+    /// skip that band's probe entirely (addon band
+    /// is empty for ~98% of 3+-syllable dangling
+    /// spans -- 2133 addon rows in the whole pack --
+    /// yet every span paid the 37-probe SQL for it,
+    /// 1.0.58 log). Cached as -1 in the same cache.
     private func windowFloor(initials: String, band: String,
-                             window: Int) -> Int {
+                             window: Int) -> Int? {
         let key = "floor:\(window):" + band + initials
         if let cached = initialsCountCache[key] {
             initialsCountCache.touch(key)
-            return cached
+            return cached < 0 ? nil : cached
         }
         if !dbChecked { openDictionaryIfNeededLocked() }
-        let floors: [Int] = DictionaryDB.shared.query(
+        let scores: [Int] = DictionaryDB.shared.query(
             sql: "SELECT score FROM entries"
                 + " WHERE initials = ? AND \(band)"
-                + " ORDER BY score DESC LIMIT 1 OFFSET ?",
-            binds: [.text(initials), .int(window - 1)]) {
+                + " ORDER BY score DESC LIMIT ?",
+            binds: [.text(initials), .int(window)]) {
             Int(sqlite3_column_int($0, 0))
         }
-        let floor = floors.first ?? 0
-        if !cacheBypass { initialsCountCache[key] = floor }
+        let floor: Int? = scores.isEmpty ? nil
+            : (scores.count == window ? scores.last! : 0)
+        if !cacheBypass {
+            initialsCountCache[key] = floor ?? -1
+        }
         return floor
     }
 
@@ -1571,12 +1584,23 @@ final class QuanpinEngine {
                 cacheKey: QueryKey(
                     kind: 3, arg: prefix, limit: limit,
                     syllables: want))
-            rows += queryExactPinyins(
-                exacts, band: "score > \(ceiling)",
-                floor: 0, limit: 20,
-                cacheKey: QueryKey(
-                    kind: 4, arg: prefix, limit: 20,
-                    syllables: want))
+            // Addon probe gated on the initials bucket
+            // holding any addon row (windowFloor nil):
+            // same exact gate as mixedWords, shared
+            // floor cache entry (window 20).
+            if windowFloor(
+                initials: initials,
+                band: "score > \(ceiling)",
+                window: 20) != nil {
+                rows += queryExactPinyins(
+                    exacts, band: "score > \(ceiling)",
+                    floor: 0, limit: 20,
+                    cacheKey: QueryKey(
+                        kind: 4, arg: prefix, limit: 20,
+                        syllables: want))
+            } else {
+                stat("qpExactBandEmpty")
+            }
             return rows
         }
         let filter = syllableCondition(
@@ -2558,21 +2582,54 @@ final class QuanpinEngine {
             let filter = syllableCondition(
                 tokens.count,
                 initialsKeyLength: initials.count)
+            // Partial-last is the dangling-tail shape:
+            // the tail lane probes the identical exact
+            // set later in the same keystroke (kind
+            // 3/4, arg = tokens joined, daily limit 48
+            // floor 0). Fetch that shared shape here
+            // and apply the window floor in Swift --
+            // rows passing the floor are a prefix of
+            // the score order, so the top-`limit`
+            // passing rows sit inside the shared fetch
+            // (daily 48 >= limit, addon 24 >= limit)
+            // and recall is unchanged; the tail lane
+            // then cache-hits instead of re-probing
+            // (qp-tail p95 2.48 of pure repeat SQL in
+            // the 1.0.58 log). Partial elsewhere keeps
+            // the floored probe under its own kinds.
+            let sharedTail = partials.count == 1
+                && partials[0] == tokens.count - 1
             for (kind, band, window) in [
                 (UInt8(6), "score <= \(ceiling)", 300),
                 (UInt8(7), "score > \(ceiling)", 20),
             ] {
                 if let exacts {
+                    guard let floor = windowFloor(
+                        initials: initials,
+                        band: band, window: window)
+                    else {
+                        stat("qpExactBandEmpty")
+                        continue
+                    }
+                    let fetchLimit = sharedTail
+                        ? (window == 300
+                            ? Self.tailFetchLimit : 24)
+                        : limit
                     for row in queryExactPinyins(
                         exacts, band: band,
-                        floor: windowFloor(
-                            initials: initials,
-                            band: band, window: window),
-                        limit: limit,
+                        floor: sharedTail ? 0 : floor,
+                        limit: fetchLimit,
                         cacheKey: QueryKey(
-                            kind: kind, arg: pattern,
-                            limit: limit,
-                            syllables: tokens.count)) {
+                            kind: sharedTail
+                                ? (window == 300 ? 3 : 4)
+                                : kind,
+                            arg: sharedTail
+                                ? tokens.map(\.text)
+                                    .joined(separator: " ")
+                                : pattern,
+                            limit: fetchLimit,
+                            syllables: tokens.count))
+                    where row.score >= floor {
                         out.append(SpanWord(
                             word: row.word, score: row.freq,
                             syllables: tokens.count))

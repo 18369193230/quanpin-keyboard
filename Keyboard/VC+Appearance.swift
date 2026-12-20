@@ -215,8 +215,8 @@ extension KeyboardViewController {
         applyKeyStyleToTree()
         // Candidate colours may have changed under an
         // unchanged visible list; force one rebuild.
-        lastVisibleSignature = ""
-        stripSignature = ""
+        lastVisible = []
+        stripTitles = []
         refreshTopBar()
     }
 }

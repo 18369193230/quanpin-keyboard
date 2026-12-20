@@ -140,6 +140,26 @@ extension KeyboardViewController {
 
     /// Expanded candidate grid (下拉选词): all candidates laid out in
     /// rows over the keyboard area instead of one long horizontal strip.
+    /// Detach every arranged row/button/separator
+    /// (pools keep the objects). Reverse order:
+    /// arrangedSubviews removal shifts the array, so
+    /// front-to-back detach is quadratic in rows and
+    /// cells on top of the stack's own constraint
+    /// teardown (~55us/cell in the 1.0.58 log).
+    /// One helper for close + rebuild so both paths
+    /// share the cost shape and the stage sample.
+    private func detachExpandGrid() {
+        let t0 = CFAbsoluteTimeGetCurrent()
+        for arranged in expandStack.arrangedSubviews
+            .reversed() {
+            (arranged as? UIStackView)?.arrangedSubviews
+                .reversed()
+                .forEach { $0.removeFromSuperview() }
+            arranged.removeFromSuperview()
+        }
+        PerfLog.recordStage("expand-detach", t0)
+    }
+
     func refreshExpandOverlay() {
         let show = candidateExpanded && !buffer.isEmpty && !candidates.isEmpty
         // Guard every assignment: this runs on each keystroke, and
@@ -243,12 +263,8 @@ extension KeyboardViewController {
             expandPendingBuild = nil
             expandPendingSignature = ""
             if !expandSignature.isEmpty {
-                for arranged in expandStack.arrangedSubviews {
-                    (arranged as? UIStackView)?.arrangedSubviews
-                        .forEach { $0.removeFromSuperview() }
-                    arranged.removeFromSuperview()
-                }
-                expandSidebar.subviews.forEach {
+                detachExpandGrid()
+                expandSidebar.subviews.reversed().forEach {
                     $0.removeFromSuperview()
                 }
                 trimExpandPoolsToQuota()
@@ -325,11 +341,7 @@ extension KeyboardViewController {
         // are never still arranged in a previous row when
         // handed out again; rows/separators/buttons all
         // stay in their pools.
-        for arranged in expandStack.arrangedSubviews {
-            (arranged as? UIStackView)?.arrangedSubviews
-                .forEach { $0.removeFromSuperview() }
-            arranged.removeFromSuperview()
-        }
+        detachExpandGrid()
         PerfLog.recordCounter(
             "expandTeardownCells", by: expandButtonCursor)
         expandButtonCursor = 0
@@ -341,7 +353,8 @@ extension KeyboardViewController {
         let expandPrepT0 = CFAbsoluteTimeGetCurrent()
         // Left sidebar: 全部 + one entry per syllable; tapping a syllable
         // filters to candidates covering up to that syllable.
-        expandSidebar.subviews.forEach { $0.removeFromSuperview() }
+        expandSidebar.subviews.reversed()
+            .forEach { $0.removeFromSuperview() }
         // Jianpin buffers do not segment into syllables,
         // so segmentBoundaries is empty. Sidebar entries
         // are cumulative typed prefixes (r/rs/rsh,
@@ -952,7 +965,7 @@ extension KeyboardViewController {
         let perfT0 = CFAbsoluteTimeGetCurrent()
         defer { PerfLog.record(&PerfLog.strip, perfT0) }
         if buffer.isEmpty {
-            lastVisibleSignature = ""
+            lastVisible = []
             candidateExpanded = false
             if !previewLabel.isHidden { previewLabel.isHidden = true }
         }
@@ -1125,16 +1138,24 @@ extension KeyboardViewController {
         // consumed = same tap behaviour, skip the rebuild.
         let candT0 = CFAbsoluteTimeGetCurrent()
         defer { PerfLog.recordStage("strip-cand", candT0) }
-        let visibleSignature = candidates.prefix(20)
-            .map { "\($0.text)\u{2}\($0.consumed)\u{2}\($0.source)\u{2}\($0.cloudConfirmed)" }
-            .joined(separator: "\u{1}")
-        if visibleSignature == lastVisibleSignature,
+        let visible = candidates.prefix(20)
+        if visible.count == lastVisible.count,
+           zip(visible, lastVisible).allSatisfy({
+               $0.text == $1.text
+                   && $0.consumed == $1.consumed
+                   && $0.source == $1.source
+                   && $0.cloudConfirmed
+                       == $1.cloudConfirmed
+           }),
            !candidateScroll.isHidden {
             PerfLog.recordCounter("stripSigSkip")
             return
         }
         PerfLog.recordCounter("stripRebuild")
-        lastVisibleSignature = visibleSignature
+        lastVisible = visible.map {
+            ($0.text, $0.consumed, $0.source,
+             $0.cloudConfirmed)
+        }
         setStrip(count: min(candidates.count, 20)) { button, index in
             let candidate = candidates[index]
             styleStripButton(button, title: candidate.text,
@@ -1296,12 +1317,11 @@ extension KeyboardViewController {
         // refresh (LLM streaming, pasteboard timer) and never while
         // the user is sliding the strip: resetting on every refresh
         // snapped the strip back and read as "cannot slide".
-        let signature = stripButtons.prefix(count)
+        let titles = stripButtons.prefix(count)
             .map { $0.currentAttributedTitle?.string
                 ?? $0.currentTitle ?? "" }
-            .joined(separator: "\u{1}")
-        if signature != stripSignature {
-            stripSignature = signature
+        if titles != stripTitles {
+            stripTitles = titles
             stripResetWork?.cancel()
             stripResetWork = nil
             if candidateScroll.contentOffset != .zero {
@@ -1403,13 +1423,32 @@ extension KeyboardViewController {
         return NSAttributedString(attachment: attachment)
     }()
 
+    private static let cloudMarkerWidth =
+        ceil(cloudDictMarker.size().width)
+
     /// Cached strip/expand title width (text + 24):
     /// both rebuild paths measured and capped the same
     /// cache with duplicated code before.
     private func cachedTitleWidth(
         _ title: String, semibold: Bool) -> CGFloat {
+        // Fullwidth titles derive (1em per scalar at
+        // the fixed 20pt strip font): no measurement,
+        // no cache insert, no eviction spike. A
+        // trailing object-replacement char is the
+        // cloud marker attachment; its advance is the
+        // marker's own size, added back exactly.
+        let marker = title.hasSuffix("\u{FFFC}")
+        let bare = marker ? String(title.dropLast()) : title
+        if let derived = CandidatePipeline
+            .fullwidthTitleWidth(bare, fontSize: 20) {
+            return CGFloat(derived) + 24
+                + (marker ? Self.cloudMarkerWidth : 0)
+        }
         let key = title + (semibold ? "\u{2}b" : "\u{2}r")
-        if let cached = stripWidthCache[key] { return cached }
+        if let cached = stripWidthCache[key] {
+            stripWidthCache.touch(key)
+            return cached
+        }
         PerfLog.recordCounter("stripWidthMiss")
         let font = semibold ? Self.stripFontSemibold
             : Self.stripFont
@@ -1425,7 +1464,10 @@ extension KeyboardViewController {
         let key = title + (font == Self.stripFontSemibold
             ? "\u{2}b" : "\u{2}r")
             + "\u{2}" + (KeyboardColorHex.hex(color) ?? "sys")
-        if let cached = cloudTitleCache[key] { return cached }
+        if let cached = cloudTitleCache[key] {
+            cloudTitleCache.touch(key)
+            return cached
+        }
         let text = NSMutableAttributedString(
             string: title,
             attributes: [.font: font,

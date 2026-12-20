@@ -379,6 +379,55 @@ final class PipelineTests: XCTestCase {
             ["什么", "甚么", "神"])
     }
 
+    func testFullwidthTitleWidth_cjk_derivesOneEmPerScalar() {
+        XCTAssertEqual(
+            CandidatePipeline.fullwidthTitleWidth(
+                "李白", fontSize: 20), 40)
+        XCTAssertEqual(
+            CandidatePipeline.fullwidthTitleWidth(
+                "上京广场。", fontSize: 20), 100)
+        // The 1em claim against real measurement, both
+        // strip weights, sample across the whitelist.
+        for weight in [UIFont.Weight.regular, .semibold] {
+            let font = UIFont.systemFont(
+                ofSize: 20, weight: weight)
+            for title in ["李白", "龘", "ＡＢ", "、"] {
+                let measured = ceil(
+                    (title as NSString).size(
+                        withAttributes: [.font: font]).width)
+                XCTAssertEqual(
+                    CandidatePipeline.fullwidthTitleWidth(
+                        title, fontSize: 20),
+                    Double(measured), title)
+            }
+        }
+    }
+
+    func testFullwidthTitleWidth_mixedOrAscii_fallsBack() {
+        XCTAssertNil(CandidatePipeline
+            .fullwidthTitleWidth("hello", fontSize: 20))
+        XCTAssertNil(CandidatePipeline
+            .fullwidthTitleWidth("神像LCD", fontSize: 20))
+        XCTAssertNil(CandidatePipeline
+            .fullwidthTitleWidth("", fontSize: 20))
+        XCTAssertNil(CandidatePipeline
+            .fullwidthTitleWidth("℃", fontSize: 20))
+    }
+
+    func testPhrasePin_shorterThanSyllables_rejected() {
+        // Single char under a 3-syllable code is a
+        // partial pick, never a full-coverage pin.
+        XCTAssertFalse(CandidatePipeline.phrasePinAllowed(
+            text: "看", syllableCount: 3))
+        XCTAssertTrue(CandidatePipeline.phrasePinAllowed(
+            text: "李白", syllableCount: 2))
+        XCTAssertTrue(CandidatePipeline.phrasePinAllowed(
+            text: "看", syllableCount: 1))
+        // Symbol pick under its multi-syllable name.
+        XCTAssertTrue(CandidatePipeline.phrasePinAllowed(
+            text: "℃", syllableCount: 3))
+    }
+
     // Rerank KV-prefix reuse boundaries.
     func testPrefillReuse_boundaries() {
         func reuse(_ cached: [Int32],

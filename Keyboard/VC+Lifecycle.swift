@@ -223,8 +223,8 @@ extension KeyboardViewController {
         stripResetWork = nil
         idleReliefWork?.cancel()
         idleReliefWork = nil
-        stripSignature = ""
-        lastVisibleSignature = ""
+        stripTitles = []
+        lastVisible = []
         dismissResetPopup()
         leavesView.stop()
         releaseBackgroundImage()

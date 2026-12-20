@@ -579,7 +579,7 @@ extension KeyboardViewController {
     /// first" nor "candidates.first before the flush
     /// was already cloud" is proof the user saw them:
     /// seen-ness is judged against the rendered strip
-    /// (lastVisibleSignature, the exact list setStrip
+    /// (lastVisible, the exact list setStrip
     /// last drew; the open grid renders the candidate
     /// head instead). Cloud words that were rendered
     /// keep their place; other flush callers (tap
@@ -594,7 +594,7 @@ extension KeyboardViewController {
             guard let self else { return }
             // Rendered identities, captured before the
             // merge: text + consumed + source, the same
-            // triple lastVisibleSignature entries carry.
+            // triple lastVisible entries carry.
             let rendered: Set<String> =
                 self.candidateExpanded
                     && self.expandFilterConsumed == 0
@@ -603,9 +603,10 @@ extension KeyboardViewController {
                     "\($0.text)\u{2}\($0.consumed)"
                         + "\u{2}\($0.source)"
                 })
-                : Set(self.lastVisibleSignature
-                    .split(separator: "\u{1}")
-                    .map(String.init))
+                : Set(self.lastVisible.map {
+                    "\($0.text)\u{2}\($0.consumed)"
+                        + "\u{2}\($0.source)"
+                })
             self.mergeCloudDictCandidates(refresh: false)
             guard protectTopFromCloudMerge,
                   let anchor = self.candidates.firstIndex(

@@ -592,8 +592,19 @@ var rerankWork: DispatchWorkItem?
     var stripTrailingToExpand: NSLayoutConstraint?
     var stripTrailingToClear: NSLayoutConstraint?
     var stripTrailingToEdge: NSLayoutConstraint?
-    var stripSignature = ""
-    var lastVisibleSignature = ""
+    var stripTitles: [String] = []
+    /// Visible strip identity as values, not a joined
+    /// string: building 20 interpolations + join per
+    /// refresh (before the skip check) was pure
+    /// allocation churn, and the string form's
+    /// 4-field entries never matched the 3-field
+    /// identity flushCandidateRefresh compared
+    /// against, so rendered cloud words read as
+    /// unseen. Element compare early-exits on the
+    /// first changed candidate while typing.
+    var lastVisible: [(text: String, consumed: Int,
+                       source: Candidate.Source,
+                       cloudConfirmed: Bool)] = []
     var stripResetWork: DispatchWorkItem?
     var chevronDownImage: UIImage?
     var chevronUpImage: UIImage?

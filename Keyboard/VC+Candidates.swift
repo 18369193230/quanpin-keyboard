@@ -202,6 +202,16 @@ extension KeyboardViewController {
             // word the user typed whole. A phrase the
             // engine does not rank at all is a personal
             // full-code phrase and pins as before.
+            // Same syllable-count rule as the quanpin
+            // learned lane: a phrase shorter than the
+            // code's syllable count (shuangpin: one
+            // pair per syllable) is a partial pick, not
+            // a full-code phrase, and must not be
+            // manufactured into consumed=bufferCount.
+            guard CandidatePipeline.phrasePinAllowed(
+                text: phrase.text,
+                syllableCount: (buffer.count + 1) / 2)
+            else { continue }
             if let existing = result.first(where: {
                 $0.text == phrase.text
             }), existing.consumed < buffer.count,
