@@ -197,4 +197,13 @@ final class EngineInvariantTests: XCTestCase {
             id: "natural-expand", version: "",
             baseVersion: "2026.12.18.1"))
     }
+
+    func testUnionBranches_chunkSize_picksClass() {
+        XCTAssertEqual(QuanpinEngine.unionBranches(1), 16)
+        XCTAssertEqual(QuanpinEngine.unionBranches(16), 16)
+        XCTAssertEqual(QuanpinEngine.unionBranches(17), 32)
+        XCTAssertEqual(QuanpinEngine.unionBranches(32), 32)
+        XCTAssertEqual(QuanpinEngine.unionBranches(33), 64)
+        XCTAssertEqual(QuanpinEngine.unionBranches(64), 64)
+    }
 }

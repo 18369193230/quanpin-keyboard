@@ -1285,19 +1285,49 @@ final class QuanpinEngine {
             return cached < 0 ? nil : cached
         }
         if !dbChecked { openDictionaryIfNeededLocked() }
-        let scores: [Int] = DictionaryDB.shared.query(
-            sql: "SELECT score FROM entries"
+        // Offset probe, one row materialised: the
+        // LIMIT-window form built a 300-element array
+        // per cold initials key to read its last
+        // element (offline merged pack, 600 dangling
+        // shapes: floor pair avg 0.055 -> 0.036ms,
+        // p95 0.129 -> 0.042, floors identical).
+        // EXISTS separates empty band (nil gate) from
+        // bucket-smaller-than-window (floor 0).
+        let probe: [(Int?, Bool)] =
+            DictionaryDB.shared.query(
+            sql: "SELECT (SELECT score FROM entries"
                 + " WHERE initials = ? AND \(band)"
-                + " ORDER BY score DESC LIMIT ?",
-            binds: [.text(initials), .int(window)]) {
-            Int(sqlite3_column_int($0, 0))
+                + " ORDER BY score DESC"
+                + " LIMIT 1 OFFSET ?),"
+                + " EXISTS(SELECT 1 FROM entries"
+                + " WHERE initials = ? AND \(band))",
+            binds: [.text(initials), .int(window - 1),
+                    .text(initials)]) { stmt in
+            (sqlite3_column_type(stmt, 0) == SQLITE_NULL
+                ? nil
+                : Int(sqlite3_column_int(stmt, 0)),
+             sqlite3_column_int(stmt, 1) != 0)
         }
-        let floor: Int? = scores.isEmpty ? nil
-            : (scores.count == window ? scores.last! : 0)
+        let floor: Int? = probe.first.flatMap {
+            $0.1 ? ($0.0 ?? 0) : nil
+        }
         if !cacheBypass {
             initialsCountCache[key] = floor ?? -1
         }
         return floor
+    }
+
+    /// UNION ALL branch count class for a chunk:
+    /// padding branches each pay an index seek on
+    /// the empty key, and the typical chunk is
+    /// ~15 keys, so fixed 64 branches wasted ~half
+    /// the prefetch (offline: 15 chars, 64 -> 16
+    /// branches 0.136 -> 0.072ms). Three statement
+    /// shapes keep the statement cache bounded.
+    static func unionBranches(
+        _ count: Int
+    ) -> Int {
+        count <= 16 ? 16 : count <= 32 ? 32 : 64
     }
 
     private func byPinyin(_ pinyin: String, limit: Int) -> [Row] {
@@ -1374,9 +1404,10 @@ final class QuanpinEngine {
             + " pinyin, word, score FROM entries"
             + " WHERE pinyin = ?"
             + " ORDER BY score DESC LIMIT ?)"
-        let unionSQL = Array(
-            repeating: branch, count: 64
-        ).joined(separator: " UNION ALL ")
+        func unionSQL(_ branches: Int) -> String {
+            Array(repeating: branch, count: branches)
+                .joined(separator: " UNION ALL ")
+        }
         // Chunk within one limit class: a mixed
         // chunk capped the window at the largest
         // limit (60) and materialised up to 5x rows
@@ -1394,15 +1425,16 @@ final class QuanpinEngine {
             let chunk = Array(missing[start..<end])
             start = end
             let cap = chunk[0].1
+            let branches = Self.unionBranches(chunk.count)
             var binds: [DictionaryDB.Bind] = []
-            for index in 0..<64 {
+            for index in 0..<branches {
                 binds.append(.text(
                     index < chunk.count
                         ? chunk[index].0 : ""))
                 binds.append(.int(cap))
             }
             let rows: [Row] = DictionaryDB.shared.query(
-                sql: unionSQL,
+                sql: unionSQL(branches),
                 binds: binds) { stmt in
                 guard let cCode = sqlite3_column_text(
                         stmt, 0),
@@ -1710,24 +1742,24 @@ final class QuanpinEngine {
             + " pinyin, word, score FROM entries"
             + " WHERE word = ?"
             + " ORDER BY score DESC LIMIT 4)"
-        let unionSQL = Array(
-            repeating: branch, count: 64
-        ).joined(separator: " UNION ALL ")
         var start = 0
         while start < missing.count {
             let chunk = Array(
                 missing[start..<min(
                     start + 64, missing.count)])
             start += chunk.count
+            let branches = Self.unionBranches(chunk.count)
             var binds: [DictionaryDB.Bind] = chunk.map {
                 .text(String($0))
             }
-            while binds.count < 64 {
+            while binds.count < branches {
                 binds.append(.text(""))
             }
             var best: [Character: Int] = [:]
             let rows: [Row] = DictionaryDB.shared.query(
-                sql: unionSQL,
+                sql: Array(
+                    repeating: branch, count: branches
+                ).joined(separator: " UNION ALL "),
                 binds: binds) { stmt in
                 guard let cCode = sqlite3_column_text(
                         stmt, 0),
@@ -2610,9 +2642,21 @@ final class QuanpinEngine {
                 (UInt8(7), "score > \(ceiling)", 20),
             ] {
                 if let exacts {
-                    guard let floor = windowFloor(
+                    // Dangling attribution (1.0.60 log:
+                    // avg 7.89 three batches unmoved
+                    // while warm offline SQL sums
+                    // ~0.5ms): split floor / exact
+                    // probe / char prefetch so the
+                    // next log shows where device
+                    // time actually sits.
+                    let floorT0 = CFAbsoluteTimeGetCurrent()
+                    let floorOpt = windowFloor(
                         initials: initials,
                         band: band, window: window)
+                    statMs["qp-dangle-floor", default: 0]
+                        += (CFAbsoluteTimeGetCurrent()
+                            - floorT0) * 1000
+                    guard let floor = floorOpt
                     else {
                         stat("qpExactBandEmpty")
                         continue
@@ -2621,7 +2665,8 @@ final class QuanpinEngine {
                         ? (window == 300
                             ? Self.tailFetchLimit : 24)
                         : limit
-                    for row in queryExactPinyins(
+                    let exactT0 = CFAbsoluteTimeGetCurrent()
+                    let exactRows = queryExactPinyins(
                         exacts, band: band,
                         floor: sharedTail ? 0 : floor,
                         limit: fetchLimit,
@@ -2635,6 +2680,10 @@ final class QuanpinEngine {
                                 : pattern,
                             limit: fetchLimit,
                             syllables: tokens.count))
+                    statMs["qp-dangle-exact", default: 0]
+                        += (CFAbsoluteTimeGetCurrent()
+                            - exactT0) * 1000
+                    for row in exactRows
                     where row.score >= floor {
                         out.append(SpanWord(
                             word: row.word, score: row.freq,
@@ -2978,8 +3027,12 @@ final class QuanpinEngine {
                         (word, fullLetters, guessPenalty))
                 }
             }
+            let charT0 = CFAbsoluteTimeGetCurrent()
             prefetchCharScores(
                 forWords: mixedOffers.map { $0.0.word })
+            statMs["qp-dangle-char", default: 0]
+                += (CFAbsoluteTimeGetCurrent()
+                    - charT0) * 1000
             for (word, fullLetters, guessPenalty)
                 in mixedOffers {
                 offer(word.word, word.score

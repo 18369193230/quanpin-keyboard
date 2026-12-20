@@ -874,6 +874,15 @@ extension KeyboardViewController {
             by: expandButtonPool.count - expandPoolBefore)
         PerfLog.recordStage(
             "expand-cells", expandCellsT0)
+        // Cold-pool split (1.0.60: cells avg 3.01
+        // but p95 = max = 11.04 single spike):
+        // confirm whether the spike is first-open
+        // button allocation before touching chunk
+        // budget.
+        if expandPoolBefore == 0 {
+            PerfLog.recordStage(
+                "expand-cells-cold", expandCellsT0)
+        }
     }
 
     /// Flat monochrome toolbar icon (SF Symbol), no emoji.
