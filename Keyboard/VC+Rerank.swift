@@ -139,9 +139,19 @@ extension KeyboardViewController {
         // on the 13 Pro Max it is the cheaper signal.
         var gramScores: [Double]?
         var modelResult: ([Double?]?, String)?
+        let dispatchedAt = CFAbsoluteTimeGetCurrent()
         let applyRerank = { [weak self] (
             scores: [Double?]?, meta: String
         ) in
+            // Landing latency (dispatch -> apply entry:
+            // queue wait + inference + gram join + main
+            // queue) and apply本体, both invisible in
+            // the model-queue `rerank` stage.
+            PerfLog.recordStage("rerank-land", dispatchedAt)
+            let applyT0 = CFAbsoluteTimeGetCurrent()
+            defer {
+                PerfLog.recordStage("rerank-apply", applyT0)
+            }
             guard let self, generation == self.rerankGeneration,
                   self.viewTreeBuilt, self.isOnScreen,
                   self.buffer == snapshot,
@@ -256,8 +266,18 @@ extension KeyboardViewController {
                     ? 0
                     : exactLogps.reduce(0, +)
                         / Double(exactLogps.count)
+                let groupLogps = slots.compactMap {
+                    effectiveScores[$0]
+                }.sorted()
+                let groupMedianLogp = groupLogps.isEmpty
+                    ? 0
+                    : groupLogps[groupLogps.count / 2]
                 func blend(_ slot: Int) -> Double {
-                    let model = effectiveScores[slot] ?? 0
+                    let model = effectiveScores[slot].map {
+                        CandidatePipeline.boundedLogp(
+                            $0,
+                            groupMedian: groupMedianLogp)
+                    } ?? 0
                     // Context-length tiering (2026-12-17
                     // audit of 15 device rerank samples):
                     // every harmful top-1 flip was at empty
@@ -413,9 +433,21 @@ extension KeyboardViewController {
                     }
                 rankedTop = gated.order
                 if gated.blocked > 0 {
+                    // Pairs, events and leader pairs
+                    // separately: the pair count alone
+                    // (513 in the 1.0.57 log) reads as
+                    // blocked flips but counts every
+                    // churn pair in the group.
                     PerfLog.recordCounter(
                         "rerankFlipBlocked",
                         by: gated.blocked)
+                    PerfLog.recordCounter(
+                        "rerankFlipBlockedEvents")
+                    if gated.blockedTop1 > 0 {
+                        PerfLog.recordCounter(
+                            "rerankFlipBlockedTop1",
+                            by: gated.blockedTop1)
+                    }
                 }
                 for (slot, source) in zip(
                     slots.filter { $0 < 10 }, rankedTop) {

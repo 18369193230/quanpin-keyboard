@@ -469,6 +469,7 @@ extension KeyboardViewController {
     }
 
     private func endCursorDragCache() {
+        updateEnglishSuggestions()
         cursorDragText = nil
         cursorDragBeforeCount = nil
         cursorDragAfterCount = nil
@@ -1004,7 +1005,11 @@ extension KeyboardViewController {
         left.firesOnTouchDown = true
         left.widthAnchor.constraint(equalToConstant: 72).isActive = true
 
-        let comma = KeyButton(title: "，", alternate: "。", fontSize: 20)
+        let comma = KeyButton(
+            title: chineseMode ? "，" : ",",
+            alternate: chineseMode ? "。" : ".",
+            fontSize: 20)
+        commaButton = comma
         comma.keyBackground = keyColor
         comma.setTitleColor(KeyStyle.keyColor ?? .label)
         comma.widthAnchor.constraint(equalToConstant: 46).isActive = true
@@ -1021,12 +1026,14 @@ extension KeyboardViewController {
             self.commitBuffer()
             let inserted = self.chineseMode ? "，" : ","
             self.textDocumentProxy.insertText(inserted)
+            self.updateEnglishSuggestions()
             commaUndo = { [weak self] in
                 guard let self,
                       (self.textDocumentProxy
                         .documentContextBeforeInput ?? "")
                         .hasSuffix(inserted) else { return }
                 self.textDocumentProxy.deleteBackward()
+                self.updateEnglishSuggestions()
             }
         }
         comma.onUndoTouchDown = {
@@ -1037,7 +1044,9 @@ extension KeyboardViewController {
             guard let self else { return }
             self.feedback()
             self.commitBuffer()
-            self.textDocumentProxy.insertText("。")
+            self.textDocumentProxy.insertText(
+                self.chineseMode ? "。" : ".")
+            self.updateEnglishSuggestions()
         }
         comma.onLongPress = { [weak self] in
             self?.punctuationBarVisible = true
@@ -1056,6 +1065,7 @@ extension KeyboardViewController {
             self.commitBuffer()
             self.chineseMode.toggle()
             self.updateToggleTitles()
+            self.updateEnglishSuggestions()
         }
         // Touch-down (rollover order); a cursor drag toggles the
         // mode back -- the commitBuffer pick stands, as drag-begin
@@ -1073,6 +1083,7 @@ extension KeyboardViewController {
                 else { return }
                 self.chineseMode = modeBefore
                 self.updateToggleTitles()
+                self.updateEnglishSuggestions()
             }
         }
         toggle.onUndoTouchDown = {

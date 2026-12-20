@@ -1295,21 +1295,21 @@ final class QuanpinEngine {
     }
 
     /// Batch-fetch exact rows for (pinyin, limit)
-    /// needs in chunked IN queries, returned as a
-    /// local dict (corrected-edge variants: ~100
-    /// one-off exact lookups per cold key, half of
-    /// them empty -- the qp-beam spike cohort on
+    /// needs in chunked UNION ALL queries, returned
+    /// as a local dict (corrected-edge variants:
+    /// ~100 one-off exact lookups per cold key, half
+    /// of them empty -- the qp-beam spike cohort on
     /// segmentable buffers with no exact whole
     /// word). Local, not query-cache writes:
     /// variant strings are one-off and caching them
     /// flushed the typing working set (cacheBypass
     /// discipline). Cache reads still hit. Same
-    /// rows per key as byPinyin (window row_number
-    /// caps each pinyin at its limit inside SQL, so
-    /// a crowded key cannot starve the others).
-    /// Fixed 64-key chunks (padded by repeating the
-    /// last key) keep one statement-cache shape and
-    /// bound binds/materialised rows (64 x 60).
+    /// rows per key as byPinyin (each branch caps
+    /// its pinyin at the limit inside SQL, so a
+    /// crowded key cannot starve the others).
+    /// Fixed 64-key chunks (padded with empty keys)
+    /// keep one statement-cache shape and bound
+    /// binds/materialised rows (64 x 60).
     private func prefetchByPinyin(
         _ needs: [(String, Int)],
         writeCorrCache: Bool = true
@@ -1351,9 +1351,19 @@ final class QuanpinEngine {
         }
         if missing.isEmpty { return out }
         if !dbChecked { openDictionaryIfNeededLocked() }
-        let marks = Array(
-            repeating: "?", count: 64
-        ).joined(separator: ",")
+        // One UNION ALL branch per key, each with
+        // its own ORDER BY/LIMIT early exit on the
+        // pinyin index: the ROW_NUMBER window form
+        // scanned and table-looked-up every row of
+        // every group before rn truncated (64 keys
+        // cap16 offline 7.17 -> 1.91ms, same rows).
+        let branch = "SELECT * FROM (SELECT code,"
+            + " pinyin, word, score FROM entries"
+            + " WHERE pinyin = ?"
+            + " ORDER BY score DESC LIMIT ?)"
+        let unionSQL = Array(
+            repeating: branch, count: 64
+        ).joined(separator: " UNION ALL ")
         // Chunk within one limit class: a mixed
         // chunk capped the window at the largest
         // limit (60) and materialised up to 5x rows
@@ -1371,23 +1381,15 @@ final class QuanpinEngine {
             let chunk = Array(missing[start..<end])
             start = end
             let cap = chunk[0].1
-            var binds: [DictionaryDB.Bind] = chunk.map {
-                .text($0.0)
+            var binds: [DictionaryDB.Bind] = []
+            for index in 0..<64 {
+                binds.append(.text(
+                    index < chunk.count
+                        ? chunk[index].0 : ""))
+                binds.append(.int(cap))
             }
-            while binds.count < 64 {
-                binds.append(.text(chunk[0].0))
-            }
-            binds.append(.int(cap))
-            binds.append(.int(64 * cap))
             let rows: [Row] = DictionaryDB.shared.query(
-                sql: "SELECT code, pinyin, word, score"
-                    + " FROM (SELECT code, pinyin, word,"
-                    + " score, ROW_NUMBER() OVER"
-                    + " (PARTITION BY pinyin"
-                    + " ORDER BY score DESC) rn"
-                    + " FROM entries WHERE pinyin IN ("
-                    + marks + ")) WHERE rn <= ?"
-                    + " ORDER BY score DESC LIMIT ?",
+                sql: unionSQL,
                 binds: binds) { stmt in
                 guard let cCode = sqlite3_column_text(
                         stmt, 0),
@@ -1455,6 +1457,70 @@ final class QuanpinEngine {
         return rows
     }
 
+    /// Exact pinyin strings for a token list with one
+    /// partial token: enumerate the syllables that
+    /// partial can complete to (<= 37, the z family).
+    /// The dictionary writes \u{fc} as "ue" after l/n in
+    /// some sources where the inventory has lve/nve,
+    /// so those two spellings enumerate too.
+    private static func exactPinyins(
+        _ tokens: [String], partialAt index: Int
+    ) -> [String] {
+        let partial = tokens[index]
+        var out: [String] = []
+        for syllable in syllables
+        where syllable.hasPrefix(partial) {
+            var exact = tokens
+            exact[index] = syllable
+            out.append(exact.joined(separator: " "))
+        }
+        for variant in ["lue", "nue"]
+        where variant.hasPrefix(partial) {
+            var exact = tokens
+            exact[index] = variant
+            out.append(exact.joined(separator: " "))
+        }
+        return out
+    }
+
+    /// Top rows for an exact-pinyin set, one band.
+    /// The inner query is index-only on
+    /// idx_qp_pinyin (pinyin, score, rowid) with its
+    /// own LIMIT, so table lookups happen only for
+    /// the <= limit rows that survive; the pinyin
+    /// range form this replaces scanned the whole
+    /// prefix range (2-token avg 282 rows, max
+    /// 6087) plus length/replace per row and a temp
+    /// sort, with LIMIT unable to stop the scan
+    /// (span-dangling p95 16.16 in the 1.0.57 log).
+    /// Fixed 37 placeholders keep one statement
+    /// shape per band. Same query cache and keys as
+    /// every other lane; limit-boundary ties may
+    /// swap an equal-score row, as before.
+    private func queryExactPinyins(
+        _ exacts: [String], band: String, floor: Int,
+        limit: Int, cacheKey: QueryKey
+    ) -> [Row] {
+        let padded = exacts
+            + Array(repeating: "",
+                    count: max(0, 37 - exacts.count))
+        let marks = Array(repeating: "?",
+                          count: padded.count)
+            .joined(separator: ",")
+        return query(
+            condition: "1 = 1",
+            binds: padded.map { .text($0) }
+                + [.int(floor), .int(limit)],
+            limit: limit, cacheKey: cacheKey,
+            from: "entries JOIN (SELECT rowid AS rid,"
+                + " score AS s FROM entries INDEXED BY"
+                + " idx_qp_pinyin WHERE pinyin IN ("
+                + marks + ") AND \(band)"
+                + " AND score >= ?"
+                + " ORDER BY score DESC LIMIT ?)"
+                + " ON entries.rowid = rid")
+    }
+
     private func byPinyinPrefix(
         _ prefix: String, limit: Int, want: Int
     ) -> [Row] {
@@ -1477,40 +1543,40 @@ final class QuanpinEngine {
         let tokens = prefix.split(separator: " ")
         let initials = String(tokens.compactMap(\.first))
         var rows: [Row] = []
-        // Multi-token prefixes (the dangling-tail lane)
-        // drive from the pinyin index like mixedWords:
-        // the range is narrow, and the daily bucket's
-        // 1200-row score floor caps table lookups to
-        // matches (addon rows pass it by construction).
-        // Merged-pack offline: avg 0.41 -> 0.11ms, set
-        // diff is limit-boundary ties only. A bare
+        // Multi-token prefixes (the dangling-tail
+        // lane) enumerate exact pinyins like
+        // mixedWords. A bare
         // single-token prefix keeps the initials drive:
         // its pinyin range is the whole syllable family
         // (sh = 160k rows) and matches are dense in
         // bucket score order.
         if tokens.count >= 2 {
+            // Enumerate the tail syllable instead of
+            // scanning the prefix range (see
+            // queryExactPinyins). No score floor: the
+            // old 1200-row floor almost never bound
+            // (11 of 526 two-letter buckets reach it)
+            // and where it did it dropped rows the
+            // initials drive returned (86 of 8867
+            // prefixes offline); exact-set probing
+            // costs the same without it.
+            let exacts = Self.exactPinyins(
+                tokens.map(String.init),
+                partialAt: tokens.count - 1)
             let ceiling =
                 EngineConstants.dailyScoreCeiling
-            forEachBandedRow(
-                condition: "pinyin >= ?"
-                    + " AND pinyin < ? AND score >= ?"
-                    + " AND length(pinyin)"
-                    + " - length(replace(pinyin,"
-                    + " ' ', '')) = ?",
-                binds: [.text(prefix),
-                        .text(prefix + "\u{FFFD}"),
-                        .int(windowFloor(
-                            initials: initials,
-                            band: "score <= \(ceiling)",
-                            window: 1200)),
-                        .int(want - 1)],
-                limit: limit, kindDaily: 3, kindAddon: 4,
-                arg: prefix, keySyllables: want,
-                from: "entries INDEXED BY"
-                    + " idx_qp_pinyin") {
-                rows.append($0)
-                return true
-            }
+            rows += queryExactPinyins(
+                exacts, band: "score <= \(ceiling)",
+                floor: 0, limit: limit,
+                cacheKey: QueryKey(
+                    kind: 3, arg: prefix, limit: limit,
+                    syllables: want))
+            rows += queryExactPinyins(
+                exacts, band: "score > \(ceiling)",
+                floor: 0, limit: 20,
+                cacheKey: QueryKey(
+                    kind: 4, arg: prefix, limit: 20,
+                    syllables: want))
             return rows
         }
         let filter = syllableCondition(
@@ -2467,23 +2533,25 @@ final class QuanpinEngine {
             let pattern = tokens.map {
                 $0.isFullSyllable ? $0.text : $0.text + "[^ ]*"
             }.joined(separator: " ")
-            // Dangling shape (full syllables + bare initial
-            // tail, the shuangpin span-dangling cohort): the
-            // same set is a pinyin prefix range at a fixed
-            // syllable count. Driving it from the pinyin
-            // index with the window's score floor as cap
-            // keeps recall identical (floor ties may add
+            // One partial token (the dangling shape is
+            // the common case): enumerate its syllable
+            // completions and probe exact pinyins with
+            // the window's score floor as cap, keeping
+            // recall identical (floor ties may add
             // rows, never drop; limit-boundary ties may
-            // swap an equal-score row) while table lookups
-            // fall from the whole 300/20-row bucket window
-            // to the matches alone (merged-pack offline:
-            // avg 0.36 -> 0.07ms, set diff ties only).
-            let danglingPrefix: String? =
-                tokens.count >= 2
-                && !tokens[tokens.count - 1].isFullSyllable
-                && tokens.dropLast().allSatisfy(
-                    \.isFullSyllable)
-                ? tokens.map(\.text).joined(separator: " ")
+            // swap an equal-score row). The pinyin
+            // range form scanned the whole prefix
+            // range per cold key (see
+            // queryExactPinyins); the GLOB window below
+            // remains for multi-partial parses.
+            let partials = tokens.indices.filter {
+                !tokens[$0].isFullSyllable
+            }
+            let exacts: [String]? =
+                tokens.count >= 2 && partials.count == 1
+                ? Self.exactPinyins(
+                    tokens.map(\.text),
+                    partialAt: partials[0])
                 : nil
             var out: [SpanWord] = []
             let ceiling = EngineConstants.dailyScoreCeiling
@@ -2494,27 +2562,17 @@ final class QuanpinEngine {
                 (UInt8(6), "score <= \(ceiling)", 300),
                 (UInt8(7), "score > \(ceiling)", 20),
             ] {
-                if let prefix = danglingPrefix {
-                    for row in query(
-                        condition: "pinyin >= ?"
-                            + " AND pinyin < ? AND \(band)"
-                            + " AND score >= ?"
-                            + " AND length(pinyin)"
-                            + " - length(replace(pinyin,"
-                            + " ' ', '')) = ?",
-                        binds: [.text(prefix),
-                                .text(prefix + "\u{FFFD}"),
-                                .int(windowFloor(
-                                    initials: initials,
-                                    band: band, window: window)),
-                                .int(tokens.count - 1)],
+                if let exacts {
+                    for row in queryExactPinyins(
+                        exacts, band: band,
+                        floor: windowFloor(
+                            initials: initials,
+                            band: band, window: window),
                         limit: limit,
                         cacheKey: QueryKey(
                             kind: kind, arg: pattern,
                             limit: limit,
-                            syllables: tokens.count),
-                        from: "entries INDEXED BY"
-                            + " idx_qp_pinyin") {
+                            syllables: tokens.count)) {
                         out.append(SpanWord(
                             word: row.word, score: row.freq,
                             syllables: tokens.count))

@@ -224,6 +224,27 @@ enum CandidatePipeline {
         return true
     }
 
+    /// Bounded model evidence for the rerank
+    /// blend: logp centred on the group median and
+    /// clipped to +/-6 nats. Raw logp is unbounded
+    /// below, so a register outlier (adult or
+    /// domain-mismatched word the model assigns
+    /// -20 nats against its group) took a -4000
+    /// blend penalty at weight 200 and buried the
+    /// engine leader several slots down; the flip
+    /// gate cannot stop that, since stronger model
+    /// aversion passes it more easily. 6 nats is
+    /// beyond the gate's decisive-lead tiers
+    /// (1.5-4), so near-tie and clear-verdict
+    /// reordering is unchanged; only the outlier
+    /// tail is bounded.
+    static func boundedLogp(
+        _ logp: Double, groupMedian: Double
+    ) -> Double {
+        groupMedian
+            + min(6, max(-6, logp - groupMedian))
+    }
+
     /// Flip gate: a challenger overtakes an
     /// engine-earlier visible incumbent only on
     /// a clear verdict (margin/lead scaled by
@@ -260,9 +281,12 @@ enum CandidatePipeline {
     static func gatedGroupOrder(
         ranked: [Int],
         flip: (Int, Int) -> Bool
-    ) -> (order: [Int], blocked: Int) {
+    ) -> (order: [Int], blocked: Int,
+          blockedTop1: Int) {
         var blockedBy: [Int: Set<Int>] = [:]
         var blocked = 0
+        var blockedTop1 = 0
+        let leader = ranked.min()
         for (position, challenger) in ranked.enumerated() {
             for incumbent in ranked[(position + 1)...]
             where incumbent < challenger {
@@ -270,6 +294,9 @@ enum CandidatePipeline {
                     blockedBy[challenger, default: []]
                         .insert(incumbent)
                     blocked += 1
+                    if incumbent == leader {
+                        blockedTop1 += 1
+                    }
                 }
             }
         }
@@ -281,7 +308,7 @@ enum CandidatePipeline {
             } ?? 0
             out.append(remaining.remove(at: at))
         }
-        return (out, blocked)
+        return (out, blocked, blockedTop1)
     }
 
     static func mergeCodeCorrections(
@@ -302,13 +329,24 @@ enum CandidatePipeline {
             let candidate = Candidate(
                 text: word, consumed: bufferCount,
                 score: score, source: .corrected)
-            // Ahead of beam stitchings (their score
-            // scale carries the composition
-            // intercept), priced among exact rows.
+            // Ahead of beam stitchings only within
+            // an evidence window: beam scores carry
+            // a composition intercept (up to 3400)
+            // the correction price does not, so raw
+            // score comparison alone would bury
+            // every correction -- but the old rule
+            // jumped ALL beam rows unconditionally,
+            // putting a 2902 floor-band correction
+            // over a 4650 clean composition. Within
+            // 1000 points the intercept explains the
+            // gap and the correction goes first;
+            // beyond it the clean reading stands and
+            // gram/rerank evidence must promote.
             let at = list.firstIndex {
                 $0.score < score
                     || ($0.source == .beamClean
-                        && $0.consumed == bufferCount)
+                        && $0.consumed == bufferCount
+                        && $0.score < score + 1000)
             } ?? list.count
             list.insert(candidate, at: at)
             merged += 1

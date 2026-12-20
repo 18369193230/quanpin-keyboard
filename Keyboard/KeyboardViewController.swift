@@ -218,6 +218,13 @@ final class KeyboardViewController: UIInputViewController {
     var calcBuffer = ""
     /// Large-model next-word suggestions shown after a word is committed.
     var assocSuggestions: [String] = []
+    /// English-mode completions for the partial word
+    /// before the cursor (`englishPrefix`, as typed in
+    /// the host). Separate from assocSuggestions: space
+    /// must stay a literal space in English mode, never
+    /// commit the first completion.
+    var englishSuggestions: [String] = []
+    var englishPrefix = ""
     var lastCommittedWord = ""
     var llmMarkedWords: Set<String> = []
     /// Learned-bigram head of the association bar; cloud
@@ -476,6 +483,7 @@ var rerankWork: DispatchWorkItem?
     weak var shiftButton: KeyButton?
     weak var toggleButton: KeyButton?
     weak var spaceButton: KeyButton?
+    weak var commaButton: KeyButton?
     weak var returnButton: KeyButton?
     weak var clipboardPanel: ClipboardPanelView?
     /// F3 panel reuse: letters/numbers are built once per

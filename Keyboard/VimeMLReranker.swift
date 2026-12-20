@@ -388,6 +388,7 @@ final class VimeMLReranker {
     private struct ScoreRequest {
         let context: String
         let candidates: [String]
+        let enqueuedAt: CFAbsoluteTime
         let completion: ([Double?]?, String) -> Void
     }
     private let scoreGate = LatestOnlyGate<ScoreRequest>()
@@ -402,6 +403,7 @@ final class VimeMLReranker {
         // visible buffer on the serial queue.
         let request = ScoreRequest(
             context: context, candidates: candidates,
+            enqueuedAt: CFAbsoluteTimeGetCurrent(),
             completion: completion)
         let (startNow, superseded) =
             scoreGate.submit(request)
@@ -417,6 +419,12 @@ final class VimeMLReranker {
     private func enqueueScore(_ request: ScoreRequest) {
         queue.async { [weak self] in
             guard let self else { return }
+            // Gate wait + work queued ahead on the
+            // serial queue (incl. last rerank's
+            // bookkeeping): invisible in `rerank`,
+            // which starts inside scoreLocked.
+            PerfLog.recordStage(
+                "rerank-queuewait", request.enqueuedAt)
             // Inference builds many autoreleased ObjC
             // objects (feature providers, NSNumbers,
             // prediction outputs, KV arrays). Drain them
@@ -1425,6 +1433,8 @@ final class VimeMLReranker {
     private func ensureANETier(
         small: Bool
     ) -> ANETierResult {
+        let tierT0 = CFAbsoluteTimeGetCurrent()
+        defer { PerfLog.recordStage("rerank-tier", tierT0) }
         let small = true
         if aneTierSmall == true {
             return aneModels.isEmpty ? .loadFailed : .ready

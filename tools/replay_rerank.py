@@ -19,7 +19,8 @@ What it parses (Shared/PerfLog.swift + rerankDetailText):
   #<seq> <buffer> scores=nil <meta>     (counted, skipped)
 
 Replay mirrors runRerank as shipped (2026-12-19):
-group-local reorder, blend e+200m+300g-L/2, exact
+group-local reorder, blend e+200m+300g-L/2 with m
+bounded to group median +/-6 nats, exact
 extra 234 centred at ctx>=6, exact model dropped
 and beam half-weight at ctx 0, promotion margin
 300, flip gate on visible slots, gram/beam
@@ -212,9 +213,18 @@ def blend_scores(entry, weight_for, gram_w=SHIPPED_GRAM_W):
                        and cands[i]["m"] is not None]
         exact_mean = (sum(exact_logps) / len(exact_logps)
                       if exact_logps else 0.0)
+        group_logps = sorted(cands[i]["m"] for i in idxs
+                             if cands[i]["m"] is not None)
+        group_median = (group_logps[len(group_logps) // 2]
+                        if group_logps else 0.0)
         for i in idxs:
             c = cands[i]
-            model = c["m"] or 0.0
+            # Bounded logp (CandidatePipeline
+            # .boundedLogp): centred on the group
+            # median, clipped to +/-6 nats.
+            model = (group_median + min(
+                6.0, max(-6.0, c["m"] - group_median))
+                if c["m"] is not None else 0.0)
             factor = 0.5 if (ctx == 0
                              and c["source"] == "beam") else 1.0
             key = (model * weight_for(c["source"]) * factor

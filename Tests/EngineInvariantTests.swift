@@ -133,6 +133,27 @@ final class EngineInvariantTests: XCTestCase {
                    "jyjifavj", "womfdajw"])
     }
 
+    func testExactEnumeration_danglingTail_candidatesPresent() {
+        // One partial token (shi + j) enumerates its
+        // syllable completions and probes exact
+        // pinyins; the high-frequency completions
+        // must still surface, full coverage first.
+        let list = QuanpinEngine.shared
+            .candidates(for: "shij")
+        XCTAssertTrue(
+            list.contains { $0.text == "世界" },
+            "shij: \(list.prefix(8).map(\.text))")
+        XCTAssertEqual(
+            list.first?.consumed, 4,
+            "shij top not full: \(list.prefix(5).map(\.text))")
+        // Multi-token tail (na ge + sh) same lane.
+        let tail = QuanpinEngine.shared
+            .candidates(for: "nagesh")
+        XCTAssertEqual(
+            tail.first?.consumed, 6,
+            "nagesh top not full: \(tail.prefix(5).map(\.text))")
+    }
+
     // Overlay retirement gate. Version comparison is
     // lexicographic, which is chronological only for
     // the zero-padded date format packs ship in;

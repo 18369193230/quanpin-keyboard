@@ -176,6 +176,9 @@ final class KeyButton: UIControl {
     deinit { PerfLog.liveKeys -= 1 }
 
     func setTitle(_ title: String) { mainLabel.text = title }
+    func setAlternate(_ alternate: String) {
+        altLabel.text = alternate
+    }
 
     /// Quanpin mode hides the shuangpin final hints; the
     /// letter recentres as if no hint were set.

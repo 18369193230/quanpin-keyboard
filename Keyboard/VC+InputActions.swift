@@ -55,7 +55,91 @@ extension KeyboardViewController {
                 shiftOn = false
                 shiftButton?.setTitle("⇧")
             }
+            updateEnglishSuggestions()
         }
+    }
+
+    /// Recompute English completions from the partial
+    /// word before the cursor. Direct-insert typing is
+    /// unchanged; this only drives the strip. Any
+    /// non-letter before the cursor (space, punctuation,
+    /// Han) means no partial word and no strip.
+    func updateEnglishSuggestions() {
+        guard !chineseMode, panel == .letters,
+              buffer.isEmpty else {
+            // Chinese paths call this too (delete, space
+            // undo): only touch the strip when English
+            // completions were actually showing.
+            if !englishSuggestions.isEmpty {
+                englishSuggestions = []
+                englishPrefix = ""
+                refreshTopBar()
+            }
+            return
+        }
+        let before = textDocumentProxy
+            .documentContextBeforeInput ?? ""
+        var prefix = ""
+        for character in before.reversed() {
+            guard character.isASCII, character.isLetter,
+                  prefix.count < 32 else { break }
+            prefix.insert(character, at: prefix.startIndex)
+        }
+        // A longer run is not a completable word:
+        // replacing only its last 32 letters would
+        // corrupt it, so offer nothing.
+        if prefix.count == 32,
+           let earlier = before.dropLast(32).last,
+           earlier.isASCII, earlier.isLetter {
+            prefix = ""
+        }
+        englishPrefix = prefix
+        // Chinese association must not resurface
+        // under English typing once completions
+        // clear (space/punctuation).
+        if !assocSuggestions.isEmpty {
+            assocSuggestions = []
+        }
+        englishSuggestions = prefix.isEmpty ? []
+            : EnglishWordList.shared
+                .completions(prefix: prefix)
+                .map {
+                    EnglishWordList.cased(
+                        $0, typedPrefix: prefix,
+                        capsLock: capsLock)
+                }
+        refreshTopBar()
+    }
+
+    /// Pick a completion: replace the partial word and
+    /// add a trailing space (system/WeChat habit),
+    /// unless the following text already starts with
+    /// space, punctuation or a letter (mid-word cursor).
+    func selectEnglishSuggestion(_ title: String) {
+        let before = textDocumentProxy
+            .documentContextBeforeInput ?? ""
+        guard !englishPrefix.isEmpty,
+              before.hasSuffix(englishPrefix) else {
+            englishSuggestions = []
+            englishPrefix = ""
+            refreshTopBar()
+            return
+        }
+        for _ in englishPrefix {
+            textDocumentProxy.deleteBackward()
+        }
+        let after = textDocumentProxy
+            .documentContextAfterInput ?? ""
+        let needsSpace = after.first.map {
+            !$0.isWhitespace && !$0.isPunctuation
+                && !($0.isASCII && $0.isLetter)
+        } ?? true
+        textDocumentProxy.insertText(
+            title + (needsSpace ? " " : ""))
+        englishSuggestions = []
+        englishPrefix = ""
+        lastKeyAt = Date()
+        refreshTopBar()
     }
 
     func shiftTapped() {
@@ -175,7 +259,7 @@ extension KeyboardViewController {
                 textDocumentProxy.insertText(inserted)
                 lastSpaceTapAt = now
             }
-            refreshTopBar()
+            updateEnglishSuggestions()
             let undo: () -> Void = { [weak self] in
                 guard let self, self.buffer.isEmpty,
                       (self.textDocumentProxy
@@ -189,7 +273,7 @@ extension KeyboardViewController {
                 }
                 self.calcBuffer = calcBefore
                 self.lastSpaceTapAt = lastTapBefore
-                self.refreshTopBar()
+                self.updateEnglishSuggestions()
             }
             return (undo, nil)
         }
@@ -206,9 +290,9 @@ extension KeyboardViewController {
         }
         commitBuffer()
         calcBuffer = ""
-        clearLLMSuggestions()
+        clearLLMSuggestions(refresh: false)
         textDocumentProxy.insertText("\n")
-        refreshTopBar()
+        updateEnglishSuggestions()
     }
 
     /// Long press is newline.
@@ -221,7 +305,7 @@ extension KeyboardViewController {
         commitBuffer()
         calcBuffer = ""
         textDocumentProxy.insertText("\n")
-        refreshTopBar()
+        updateEnglishSuggestions()
     }
 
     /// Candidate computation used to run synchronously inside

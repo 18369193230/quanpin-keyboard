@@ -254,6 +254,7 @@ final class PipelineTests: XCTestCase {
         }
         XCTAssertEqual(result.order, [0, 2, 1])
         XCTAssertEqual(result.blocked, 1)
+        XCTAssertEqual(result.blockedTop1, 1)
     }
 
     func testGatedGroupOrder_allClear_keepsRanked() {
@@ -261,6 +262,44 @@ final class PipelineTests: XCTestCase {
             ranked: [2, 1, 0]) { _, _ in true }
         XCTAssertEqual(result.order, [2, 1, 0])
         XCTAssertEqual(result.blocked, 0)
+    }
+
+    func testBoundedLogp_outlier_clippedAtSixNats() {
+        // Register outlier 20 nats under the group
+        // median keeps only a 6-nat deficit; a clear
+        // verdict inside the bound is untouched.
+        XCTAssertEqual(
+            CandidatePipeline.boundedLogp(
+                -30, groupMedian: -10), -16)
+        XCTAssertEqual(
+            CandidatePipeline.boundedLogp(
+                5, groupMedian: -10), -4)
+        XCTAssertEqual(
+            CandidatePipeline.boundedLogp(
+                -13, groupMedian: -10), -13)
+    }
+
+    func testMergeCodeCorrections_beamWindow_placement() {
+        // Correction far below a clean composition
+        // stays behind it; within the intercept
+        // window it goes first.
+        let beam = Candidate(
+            text: "阵地有", consumed: 6, score: 4650,
+            source: .beamClean)
+        var list = [beam]
+        _ = CandidatePipeline.mergeCodeCorrections(
+            into: &list, bufferCount: 6, bestExact: 0,
+            words: [("本地游", 2902)])
+        XCTAssertEqual(list.map(\.text),
+                       ["阵地有", "本地游"])
+        var near = [Candidate(
+            text: "阵地有", consumed: 6, score: 3500,
+            source: .beamClean)]
+        _ = CandidatePipeline.mergeCodeCorrections(
+            into: &near, bufferCount: 6, bestExact: 0,
+            words: [("本地游", 2902)])
+        XCTAssertEqual(near.map(\.text),
+                       ["本地游", "阵地有"])
     }
 
     func testMergeCodeCorrections_capAndDedupe() {

@@ -74,6 +74,52 @@ final class EnglishWordsTests: XCTestCase {
             "WiFi")
     }
 
+    func testEnglishCompletions_prefix_commonFirst() {
+        let hel = EnglishWordList.shared
+            .completions(prefix: "hel")
+        XCTAssertEqual(hel.first, "hello")
+        let tha = EnglishWordList.shared
+            .completions(prefix: "tha")
+        XCTAssertTrue(tha.prefix(2).contains("thank"))
+        // Exact word heads its own completions.
+        XCTAssertEqual(
+            EnglishWordList.shared
+                .completions(prefix: "app").first, "app")
+        // List casing survives (ios -> iOS).
+        XCTAssertEqual(
+            EnglishWordList.shared
+                .completions(prefix: "ios"), ["iOS"])
+    }
+
+    func testEnglishCompletions_emptyAndNoMatch_noCrash() {
+        XCTAssertTrue(EnglishWordList.shared
+            .completions(prefix: "").isEmpty)
+        XCTAssertTrue(EnglishWordList.shared
+            .completions(prefix: "zzqqx").isEmpty)
+        XCTAssertTrue(EnglishWordList.shared
+            .completions(prefix: "he1").isEmpty)
+    }
+
+    func testEnglishCompletions_casing_typedPrefix() {
+        XCTAssertEqual(
+            EnglishWordList.cased(
+                "hello", typedPrefix: "Hel",
+                capsLock: false), "Hello")
+        XCTAssertEqual(
+            EnglishWordList.cased(
+                "hello", typedPrefix: "hel",
+                capsLock: true), "HELLO")
+        // Internal capitals in list spelling stay.
+        XCTAssertEqual(
+            EnglishWordList.cased(
+                "iOS", typedPrefix: "Io",
+                capsLock: false), "iOS")
+        XCTAssertEqual(
+            EnglishWordList.cased(
+                "WiFi", typedPrefix: "Wi",
+                capsLock: false), "WiFi")
+    }
+
     func testEnWords_kindRouting() {
         let dictionary = CloudDictionary(
             id: "natural-english", name: "英文词库",

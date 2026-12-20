@@ -314,4 +314,160 @@ final class EnglishWordList {
             return nil
         }
     }
+
+    /// Prefix completions for English mode, in list
+    /// casing. The list is alphabetical with no
+    /// frequency, so ranking is one uniform rule:
+    /// exact word first, then commonEnglish, then
+    /// shorter, then alphabetical. Binary-search lower
+    /// bound + bounded scan of the matching range
+    /// (worst case one letter, ~2.4k lines in the
+    /// bundled list; scan capped so a bigger pack
+    /// cannot make a keystroke unbounded). Only the
+    /// best few line ranges are kept, so a keystroke
+    /// materialises at most `limit` strings.
+    func completions(prefix: String, limit: Int = 8)
+        -> [String] {
+        let key = Array(prefix.lowercased().utf8)
+        guard !key.isEmpty, key.count <= 32,
+              key.allSatisfy({ $0 >= 97 && $0 <= 122 })
+        else { return [] }
+        // Common completions the list may lack (ok,
+        // iphone), in list casing when it has them.
+        var extras: [String] = []
+        for word in Self.commonEnglish
+        where word.hasPrefix(prefix.lowercased()) {
+            extras.append(lookup(word) ?? word)
+        }
+        let loaded = Self.loaded
+        guard let data = loaded.data,
+              !loaded.lineStarts.isEmpty else {
+            return Self.ranked(extras, key: key,
+                               limit: limit)
+        }
+        let starts = loaded.lineStarts
+        let found: [String] = data.withUnsafeBytes {
+            (raw: UnsafeRawBufferPointer) -> [String] in
+            func lineEnd(_ start: Int) -> Int {
+                var end = start
+                while end < raw.count, raw[end] != 10 {
+                    end += 1
+                }
+                return end
+            }
+            func lowered(_ byte: UInt8) -> UInt8 {
+                byte >= 65 && byte <= 90 ? byte + 32 : byte
+            }
+            // Lower bound: first line >= prefix.
+            var low = 0
+            var high = starts.count
+            while low < high {
+                let mid = (low + high) / 2
+                let start = Int(starts[mid])
+                let end = lineEnd(start)
+                var order = 0
+                var i = 0
+                while start + i < end, i < key.count {
+                    let byte = lowered(raw[start + i])
+                    if byte != key[i] {
+                        order = byte < key[i] ? -1 : 1
+                        break
+                    }
+                    i += 1
+                }
+                if order == 0 {
+                    order = end - start < key.count
+                        ? -1 : 0
+                }
+                if order < 0 { low = mid + 1 }
+                else { high = mid }
+            }
+            // Keep the best 32 ranges by the ranking
+            // rule; common membership is only checked
+            // for short lines (common words are <= 8).
+            typealias Ranked = (rank: (Int, Int, Int),
+                                start: Int, end: Int)
+            var best: [Ranked] = []
+            var index = low
+            var scanned = 0
+            while index < starts.count, scanned < 4096 {
+                let start = Int(starts[index])
+                let end = lineEnd(start)
+                guard end - start >= key.count else { break }
+                var matches = true
+                for i in key.indices
+                where lowered(raw[start + i]) != key[i] {
+                    matches = false
+                    break
+                }
+                guard matches else { break }
+                scanned += 1
+                index += 1
+                let length = end - start
+                let exact = length == key.count ? 0 : 1
+                var common = 1
+                if length <= 8 {
+                    let word = String(
+                        decoding: raw[start..<end],
+                        as: UTF8.self).lowercased()
+                    if Self.commonEnglish.contains(word) {
+                        common = 0
+                    }
+                }
+                let rank = (exact, common, length)
+                if best.count < 32 {
+                    best.append((rank, start, end))
+                } else if let worst = best.indices.max(
+                    by: { best[$0].rank < best[$1].rank }),
+                    rank < best[worst].rank {
+                    best[worst] = (rank, start, end)
+                }
+            }
+            return best.map {
+                String(decoding: raw[$0.start..<$0.end],
+                       as: UTF8.self)
+            }
+        }
+        return Self.ranked(found + extras, key: key,
+                           limit: limit)
+    }
+
+    private static func ranked(_ words: [String],
+                               key: [UInt8],
+                               limit: Int) -> [String] {
+        var seen = Set<String>()
+        let unique = words.filter {
+            seen.insert($0.lowercased()).inserted
+        }
+        let prefix = String(decoding: key, as: UTF8.self)
+        return Array(unique.sorted {
+            let a = $0.lowercased()
+            let b = $1.lowercased()
+            let rankA = (a == prefix ? 0 : 1,
+                         commonEnglish.contains(a) ? 0 : 1,
+                         a.count, a)
+            let rankB = (b == prefix ? 0 : 1,
+                         commonEnglish.contains(b) ? 0 : 1,
+                         b.count, b)
+            return rankA < rankB
+        }.prefix(limit))
+    }
+
+    /// Candidate casing for the typed prefix: caps
+    /// lock uppercases all; a capitalised prefix
+    /// capitalises the candidate unless the list
+    /// spelling carries its own internal capitals
+    /// (iOS/WiFi stay as listed).
+    static func cased(_ word: String,
+                      typedPrefix: String,
+                      capsLock: Bool) -> String {
+        if capsLock { return word.uppercased() }
+        guard let first = typedPrefix.first,
+              first.isUppercase,
+              !word.dropFirst().contains(where: {
+                  $0.isUppercase
+              }),
+              let head = word.first else { return word }
+        return head.uppercased() + word.dropFirst()
+    }
 }

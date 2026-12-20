@@ -968,10 +968,28 @@ extension KeyboardViewController {
         } else {
             PerfLog.recordStage("strip-chrome", expandT0)
         }
+        // Body after the overlay pass: strip avg was
+        // 92% unattributed (chrome only covers the
+        // overlay), so time the rest as one stage.
+        let bodyT0 = CFAbsoluteTimeGetCurrent()
+        defer { PerfLog.recordStage("strip-body", bodyT0) }
         // Expanded grid covers the strip; don't rebuild hidden buttons.
         if candidateExpanded, !buffer.isEmpty, !candidates.isEmpty { return }
+        // English completions die with their partial
+        // word: mode/panel switch, punctuation, cursor
+        // move or host clear all break the suffix match.
+        if !englishSuggestions.isEmpty,
+           chineseMode || panel != .letters
+            || !buffer.isEmpty
+            || !(textDocumentProxy
+                .documentContextBeforeInput ?? "")
+                .hasSuffix(englishPrefix) {
+            englishSuggestions = []
+            englishPrefix = ""
+        }
         let composing = !buffer.isEmpty || !calcCandidates.isEmpty
             || !assocSuggestions.isEmpty || pendingPaste != nil
+            || !englishSuggestions.isEmpty
         let toolbarHidden = composing || punctuationBarVisible
             || panel == .numbers
         let punctHidden = !(panel == .numbers && !composing
@@ -1023,6 +1041,22 @@ extension KeyboardViewController {
                     self.pendingPaste = nil
                     self.textDocumentProxy.insertText(paste)
                     self.refreshTopBar()
+                }
+            }
+            return
+        }
+        if buffer.isEmpty, !englishSuggestions.isEmpty {
+            setStrip(count: englishSuggestions.count) {
+                button, index in
+                let title = englishSuggestions[index]
+                styleStripButton(button, title: title,
+                                 green: index == 0,
+                                 semibold: index == 0)
+                button.tag = index
+                button.onTap = { [weak self] in
+                    guard let self else { return }
+                    self.feedback()
+                    self.selectEnglishSuggestion(title)
                 }
             }
             return
@@ -1089,13 +1123,17 @@ extension KeyboardViewController {
         // visible candidates; rebuilding 20 buttons then is pure
         // main-thread cost (strip p95 spike source). Same text +
         // consumed = same tap behaviour, skip the rebuild.
+        let candT0 = CFAbsoluteTimeGetCurrent()
+        defer { PerfLog.recordStage("strip-cand", candT0) }
         let visibleSignature = candidates.prefix(20)
             .map { "\($0.text)\u{2}\($0.consumed)\u{2}\($0.source)\u{2}\($0.cloudConfirmed)" }
             .joined(separator: "\u{1}")
         if visibleSignature == lastVisibleSignature,
            !candidateScroll.isHidden {
+            PerfLog.recordCounter("stripSigSkip")
             return
         }
+        PerfLog.recordCounter("stripRebuild")
         lastVisibleSignature = visibleSignature
         setStrip(count: min(candidates.count, 20)) { button, index in
             let candidate = candidates[index]
@@ -1372,6 +1410,7 @@ extension KeyboardViewController {
         _ title: String, semibold: Bool) -> CGFloat {
         let key = title + (semibold ? "\u{2}b" : "\u{2}r")
         if let cached = stripWidthCache[key] { return cached }
+        PerfLog.recordCounter("stripWidthMiss")
         let font = semibold ? Self.stripFontSemibold
             : Self.stripFont
         let width = ceil((title as NSString).size(

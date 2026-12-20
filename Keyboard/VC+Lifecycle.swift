@@ -178,6 +178,8 @@ extension KeyboardViewController {
         cloudDictCandidates = []
         cloudDictBuffer = nil
         assocSuggestions = []
+        englishSuggestions = []
+        englishPrefix = ""
         // Clipboard poll/observer and the paste offer
         // are on-screen state: viewWillDisappear cleared
         // them, but the shedOther/pressure paths reached
@@ -243,6 +245,7 @@ extension KeyboardViewController {
         shiftButton = nil
         toggleButton = nil
         spaceButton = nil
+        commaButton = nil
         returnButton = nil
         lettersShiftButton = nil
         lettersToggleButton = nil
@@ -886,6 +889,13 @@ extension KeyboardViewController {
             lastCommittedWord = ""
             invalidateLLMPrediction()
             if viewTreeBuilt { refreshTopBar() }
+        }
+        if viewTreeBuilt, !englishSuggestions.isEmpty,
+           chineseMode
+            || !(textDocumentProxy
+                .documentContextBeforeInput ?? "")
+                .hasSuffix(englishPrefix) {
+            updateEnglishSuggestions()
         }
         // May fire before first appear (tree not built);
         // returnButton is nil then, title set on appear.

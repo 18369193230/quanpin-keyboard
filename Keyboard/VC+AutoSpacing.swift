@@ -408,27 +408,29 @@ extension KeyboardViewController {
             calcBuffer = ""
             textDocumentProxy.deleteBackward()
             deleteRestoreStack.append(.text(selected))
-            refreshTopBar()
+            updateEnglishSuggestions()
             return selected
         }
         if let last = calcBuffer.last {
             calcBuffer.removeLast()
             textDocumentProxy.deleteBackward()
             deleteRestoreStack.append(.calcChar(last))
-            refreshTopBar()
+            updateEnglishSuggestions()
             return String(last)
         }
-        clearLLMSuggestions()
+        clearLLMSuggestions(refresh: false)
         if let before = textDocumentProxy.documentContextBeforeInput,
            let last = before.last {
             noteAutoSpaceDeletion(before)
             textDocumentProxy.deleteBackward()
             deleteRestoreStack.append(.text(String(last)))
+            updateEnglishSuggestions()
             return String(last)
         }
         // No context available (some apps hide it): delete anyway,
         // but this unit cannot be restored.
         textDocumentProxy.deleteBackward()
+        updateEnglishSuggestions()
         return nil
     }
 
@@ -450,15 +452,18 @@ extension KeyboardViewController {
         case .calcChar(let character):
             textDocumentProxy.insertText(String(character))
             calcBuffer.append(character)
-            refreshTopBar()
+            updateEnglishSuggestions()
         case .text(let text):
             textDocumentProxy.insertText(text)
+            updateEnglishSuggestions()
         }
     }
 
     func updateToggleTitles() {
         toggleButton?.setTitle(
             chineseMode ? (isQuanpin ? "拼" : "双") : "英")
+        commaButton?.setTitle(chineseMode ? "，" : ",")
+        commaButton?.setAlternate(chineseMode ? "。" : ".")
         if panel == .letters || panel == .numbers {
             spaceButton?.setTitle(
                 chineseMode ? (isQuanpin ? "拼音" : "双拼")
