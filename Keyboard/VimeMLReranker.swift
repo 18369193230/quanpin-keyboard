@@ -64,6 +64,11 @@ final class VimeMLReranker {
     /// paths republish after every residency change;
     /// the main thread only copies the string out.
     private var debugStateValue = "unloaded"
+    /// Published with debugStateValue: a scoring
+    /// model is resident right now. score() reads
+    /// this instead of queueing behind a cold load.
+    private var scoreReadyValue = false
+    private var lastLoadTriggerAt: CFAbsoluteTime = 0
     /// Queue-confined: a model load is in flight.
     /// Without this the log read "ane-ready" during
     /// the whole prewarm load (aneModels is assigned
@@ -87,6 +92,9 @@ final class VimeMLReranker {
         }
         stateLock.lock()
         debugStateValue = value
+        scoreReadyValue = !aneLoading
+            && ((aneMode && !aneModels.isEmpty)
+                || model != nil)
         stateLock.unlock()
     }
 
@@ -273,10 +281,14 @@ final class VimeMLReranker {
                 return
             }
             switch self.ensureANETier(small: true) {
-            case .ready:
+            case .ready, .memoryTight, .backoff:
                 break
-            case .memoryTight, .loadFailed, .backoff:
-                break
+            case .loadFailed:
+                // Same legacy fallback scoreLocked
+                // used to run inline; it belongs on
+                // this load path now that scoring
+                // never blocks on a load.
+                _ = self.loadLegacyFallback()
             }
             self.publishDebugState()
         }
@@ -395,6 +407,39 @@ final class VimeMLReranker {
 
     func score(context: String, candidates: [String],
                completion: @escaping ([Double?]?, String) -> Void) {
+        // Cold load never blocks scoring: the ANE
+        // tier load (~4.9s) used to run inside
+        // scoreLocked on this serial queue, so the
+        // first rerank landed seconds late (buffer
+        // long moved on, generation guard dropped
+        // it) and the next request queued behind
+        // the load (queuewait max 2471ms, 1.0.59
+        // log) -- while the gram join waited on the
+        // model completion too. Now: trigger the
+        // existing prewarm load path (throttled)
+        // and complete nil at once; engine + gram
+        // order stands until the tier is resident,
+        // then scoring resumes with no queue debt.
+        stateLock.lock()
+        let ready = scoreReadyValue
+        let now = CFAbsoluteTimeGetCurrent()
+        let trigger = !ready
+            && now - lastLoadTriggerAt >= 5
+        if trigger { lastLoadTriggerAt = now }
+        stateLock.unlock()
+        if !ready {
+            if trigger, Settings.localRerank,
+               isInstalled {
+                schedulePrewarm(
+                    generation:
+                        currentPrewarmGeneration(),
+                    delay: 0, attempt: 0)
+            }
+            DispatchQueue.main.async {
+                completion(nil, "model-loading")
+            }
+            return
+        }
         // Latest-only: a request still waiting when a
         // newer buffer arrives is dropped (completed
         // nil so the gram join never hangs; the
@@ -773,32 +818,7 @@ final class VimeMLReranker {
                 // can retry. Engine order stands.
                 return nil
             case .loadFailed:
-                // ANE load failed: fall back to the legacy
-                // CPU package in the same call when it
-                // exists. With no legacy files, keep
-                // aneMode and let the backoff in
-                // ensureANETier stop per-rerank retries.
-                let legacyExists = FileManager.default
-                    .fileExists(atPath: cacheDirectory
-                        .appendingPathComponent(
-                            "model.mlmodelc").path)
-                guard legacyExists else { return nil }
-                aneMode = false
-                aneModels = [:]
-                aneTierSmall = nil
-                do {
-                    guard #available(iOS 18, *) else {
-                        return nil
-                    }
-                    try loadLegacy(
-                        dir: cacheDirectory,
-                        vocab: cacheDirectory
-                            .appendingPathComponent(
-                                "vimeml-vocab.txt"))
-                } catch {
-                    PerfLog.recordRerankError(error)
-                    loadFailedUntil = Date()
-                        .addingTimeInterval(300)
+                guard loadLegacyFallback() else {
                     return nil
                 }
             }
@@ -1430,6 +1450,36 @@ final class VimeMLReranker {
     /// resident by an older build in the same process
     /// is released and replaced with small here, so
     /// residency always comes back down.
+    /// Legacy CPU package fallback after an ANE
+    /// tier load failure. Queue only. No legacy
+    /// files: keep aneMode and let the backoff in
+    /// ensureANETier stop retries.
+    private func loadLegacyFallback() -> Bool {
+        let legacyExists = FileManager.default
+            .fileExists(atPath: cacheDirectory
+                .appendingPathComponent(
+                    "model.mlmodelc").path)
+        guard legacyExists, #available(iOS 18, *)
+        else { return false }
+        aneMode = false
+        aneModels = [:]
+        aneTierSmall = nil
+        do {
+            try loadLegacy(
+                dir: cacheDirectory,
+                vocab: cacheDirectory
+                    .appendingPathComponent(
+                        "vimeml-vocab.txt"))
+            return true
+        } catch {
+            PerfLog.recordRerankError(error)
+            loadFailedUntil = Date()
+                .addingTimeInterval(300)
+            publishDebugState()
+            return false
+        }
+    }
+
     private func ensureANETier(
         small: Bool
     ) -> ANETierResult {

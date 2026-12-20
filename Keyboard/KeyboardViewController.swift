@@ -9,12 +9,6 @@ final class CandidateButton: UIButton {
     /// Word whose personal frequency a long press resets. Nil for
     /// punctuation/calc/paste buttons sharing the strip.
     var resetWord: String?
-    /// Expand-grid pooled buttons only: the width
-    /// constraint created on first use, whose constant
-    /// is updated on reuse. Adding a fresh width/height
-    /// pair per rebuild (the old code, on fresh buttons)
-    /// would accumulate constraints on a pooled button.
-    var expandWidthConstraint: NSLayoutConstraint?
     /// Set when long-press reset fired, so the expanded grid's
     /// touchUpInside action does not also select the word on release.
     var didLongPressReset = false
@@ -392,9 +386,20 @@ var rerankWork: DispatchWorkItem?
     /// Candidate search runs here. The main thread only updates
     /// the buffer and the preview. Generation drops a result that
     /// a newer keystroke has already superseded.
-    let candidateQueue = DispatchQueue(
-        label: "shuangpin.candidates", qos: .userInteractive,
-        autoreleaseFrequency: .workItem)
+    /// Shared across controllers: the system retains
+    /// ~7 VCs (1.0.59 log vc=7), and a queue per VC
+    /// meant up to 7 GCD worker threads each growing
+    /// its own malloc arena segment under typing
+    /// load. One keyboard types at a time and the
+    /// engine lock serialises compute anyway.
+    private static let sharedCandidateQueue =
+        DispatchQueue(
+            label: "shuangpin.candidates",
+            qos: .userInteractive,
+            autoreleaseFrequency: .workItem)
+    var candidateQueue: DispatchQueue {
+        Self.sharedCandidateQueue
+    }
     let candidateStateLock = NSLock()
     var candidateGeneration = 0
     var heightConstraint: NSLayoutConstraint?
@@ -453,7 +458,10 @@ var rerankWork: DispatchWorkItem?
     let clearAssocButton = UIButton(type: .system)
     let expandOverlay = UIView()
     let expandScroll = UIScrollView()
-    let expandStack = UIStackView()
+    /// Manual-frame grid content (like the strip):
+    /// pooled cells/separators live here permanently,
+    /// hidden when unused; no stack arrange/detach.
+    let expandStack = UIView()
     let expandCodeLabel = UILabel()
     let expandSegment = UISegmentedControl(items: ["词频", "单字"])
     let expandSidebar = UIScrollView()
@@ -520,11 +528,9 @@ var rerankWork: DispatchWorkItem?
     /// a full memory trim (grid closed) drop them, so a
     /// retained idle controller holds none of this.
     var expandButtonPool: [CandidateButton] = []
-    var expandRowPool: [UIStackView] = []
     var expandSeparatorPool: [UIView] = []
     var expandSidebarPool: [UIButton] = []
     var expandButtonCursor = 0
-    var expandRowCursor = 0
     var expandSeparatorCursor = 0
     var expandSidebarCursor = 0
     var stripPanStartOffset: CGFloat = 0

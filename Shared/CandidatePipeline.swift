@@ -277,6 +277,33 @@ enum CandidatePipeline {
         return count > 0 ? Double(count) * fontSize : nil
     }
 
+    /// Expand-grid manual-frame packing (the strip's
+    /// mechanism): greedy rows of 50pt cells separated
+    /// by 0.5pt rules, wrapping only when a cell
+    /// genuinely does not fit. Pure so the packing
+    /// order is unit-tested without UIKit; the VC
+    /// chunk builder feeds cell widths 30 at a time
+    /// and carries (endX, endY) across chunks.
+    static func expandGridPlacements(
+        cellWidths: [Double], gridWidth: Double,
+        startX: Double = 0, startY: Double = 0
+    ) -> (placements: [(x: Double, y: Double)],
+          endX: Double, endY: Double) {
+        var x = startX
+        var y = startY
+        var placements: [(x: Double, y: Double)] = []
+        placements.reserveCapacity(cellWidths.count)
+        for width in cellWidths {
+            if x > 0, x + width > gridWidth {
+                x = 0
+                y += 50.5
+            }
+            placements.append((x, y))
+            x += width
+        }
+        return (placements, x, y)
+    }
+
     /// A learned phrase may pin as full coverage only
     /// when its glyph count reaches the buffer's
     /// syllable count (symbol picks exempt: one glyph

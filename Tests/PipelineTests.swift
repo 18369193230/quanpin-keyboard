@@ -422,6 +422,42 @@ final class PipelineTests: XCTestCase {
             .fullwidthTitleWidth("℃", fontSize: 20))
     }
 
+    func testExpandGridPlacements_greedyWrap_packsRows() {
+        // 100+100 fits 250, third wraps to row 2
+        // (50pt cell + 0.5 separator pitch).
+        let layout = CandidatePipeline
+            .expandGridPlacements(
+                cellWidths: [100, 100, 100, 52],
+                gridWidth: 250)
+        XCTAssertEqual(layout.placements.map(\.x),
+                       [0, 100, 0, 100])
+        XCTAssertEqual(layout.placements.map(\.y),
+                       [0, 0, 50.5, 50.5])
+        XCTAssertEqual(layout.endX, 152)
+        XCTAssertEqual(layout.endY, 50.5)
+        // Exact fit does not wrap; a full-width cell
+        // after a partial row wraps and sits alone.
+        let exact = CandidatePipeline
+            .expandGridPlacements(
+                cellWidths: [125, 125, 250],
+                gridWidth: 250)
+        XCTAssertEqual(exact.placements.map(\.y),
+                       [0, 0, 50.5])
+        // Chunk carry: startX/startY continue the
+        // row the previous chunk ended in.
+        let carried = CandidatePipeline
+            .expandGridPlacements(
+                cellWidths: [100], gridWidth: 250,
+                startX: layout.endX,
+                startY: layout.endY)
+        XCTAssertEqual(carried.placements.first?.x, 0)
+        XCTAssertEqual(carried.placements.first?.y, 101)
+        XCTAssertTrue(CandidatePipeline
+            .expandGridPlacements(
+                cellWidths: [], gridWidth: 250)
+            .placements.isEmpty)
+    }
+
     func testPhrasePin_shorterThanSyllables_rejected() {
         // Single char under a 3-syllable code is a
         // partial pick, never a full-coverage pin.

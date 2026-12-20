@@ -406,23 +406,9 @@ extension KeyboardViewController {
                 equalTo: expandOverlay.leadingAnchor, constant: 64),
             expandScroll.trailingAnchor.constraint(equalTo: expandOverlay.trailingAnchor)
         ])
-        expandStack.axis = .vertical
-        expandStack.spacing = 0
-        expandStack.alignment = .leading
-        expandStack.translatesAutoresizingMaskIntoConstraints = false
+        // Manual-frame grid content, strip-style: the
+        // rebuild sets frame + contentSize explicitly.
         expandScroll.addSubview(expandStack)
-        NSLayoutConstraint.activate([
-            expandStack.topAnchor.constraint(
-                equalTo: expandScroll.contentLayoutGuide.topAnchor, constant: 6),
-            expandStack.bottomAnchor.constraint(
-                equalTo: expandScroll.contentLayoutGuide.bottomAnchor, constant: -6),
-            expandStack.leadingAnchor.constraint(
-                equalTo: expandScroll.contentLayoutGuide.leadingAnchor),
-            expandStack.trailingAnchor.constraint(
-                equalTo: expandScroll.contentLayoutGuide.trailingAnchor),
-            expandStack.widthAnchor.constraint(
-                equalTo: expandScroll.frameLayoutGuide.widthAnchor)
-        ])
     }
 
 

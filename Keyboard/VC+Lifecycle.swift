@@ -264,7 +264,7 @@ extension KeyboardViewController {
         // popup, constraints) alive off-screen, pinning
         // arena pages (keys 111-137 at vc 4-5).
         letterKeyButtons = []
-        expandStack.arrangedSubviews.forEach {
+        expandStack.subviews.forEach {
             $0.removeFromSuperview()
         }
         expandSidebar.subviews.forEach { $0.removeFromSuperview() }
@@ -272,7 +272,6 @@ extension KeyboardViewController {
         // a retained controller must not keep ~200 pooled
         // candidate buttons alive off-screen.
         expandButtonPool = []
-        expandRowPool = []
         expandSeparatorPool = []
         expandSidebarPool = []
         // Toolbar / punctuation children (recreated by
@@ -324,6 +323,17 @@ extension KeyboardViewController {
         stripTrailingToClear = nil
         stripTrailingToEdge = nil
         contentTopConstraint = nil
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // Manual-frame expand grid: a width change
+        // (rotation/resize) repacks via the width in
+        // the expand signature; same-width layouts
+        // hit the signature guard and cost nothing.
+        if viewTreeBuilt, candidateExpanded {
+            refreshTopBar()
+        }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -608,8 +618,10 @@ extension KeyboardViewController {
             // Rebuilt (re-pooled) on next expansion.
             if !candidateExpanded {
                 cacheRegistry.clear(group: "expandFull")
+                expandStack.subviews.forEach {
+                    $0.removeFromSuperview()
+                }
                 expandButtonPool = []
-                expandRowPool = []
                 expandSeparatorPool = []
                 expandSidebarPool = []
             }
@@ -683,21 +695,30 @@ extension KeyboardViewController {
         buttonCap: Int = 96
     ) {
         guard !candidateExpanded else { return }
+        // Pooled cells/separators are hidden subviews
+        // of expandStack (manual frames): trimming
+        // the pool array alone would leave the trimmed
+        // views retained by the tree, defeating quota.
         if expandButtonPool.count > buttonCap {
-            expandButtonPool.removeLast(
-                expandButtonPool.count - buttonCap)
-        }
-        if expandRowPool.count > 32 {
-            expandRowPool.removeLast(
-                expandRowPool.count - 32)
+            let excess = expandButtonPool.count - buttonCap
+            expandButtonPool.suffix(excess).forEach {
+                $0.removeFromSuperview()
+            }
+            expandButtonPool.removeLast(excess)
         }
         if expandSeparatorPool.count > 32 {
-            expandSeparatorPool.removeLast(
-                expandSeparatorPool.count - 32)
+            let excess = expandSeparatorPool.count - 32
+            expandSeparatorPool.suffix(excess).forEach {
+                $0.removeFromSuperview()
+            }
+            expandSeparatorPool.removeLast(excess)
         }
         if expandSidebarPool.count > 16 {
-            expandSidebarPool.removeLast(
-                expandSidebarPool.count - 16)
+            let excess = expandSidebarPool.count - 16
+            expandSidebarPool.suffix(excess).forEach {
+                $0.removeFromSuperview()
+            }
+            expandSidebarPool.removeLast(excess)
         }
     }
 
@@ -728,7 +749,6 @@ extension KeyboardViewController {
                 .filter { $0.vc?.viewTreeBuilt == true }
                 .count,
             poolButtons: expandButtonPool.count
-                + expandRowPool.count
                 + expandSeparatorPool.count
                 + expandSidebarPool.count,
             stripButtons: stripButtons.count)

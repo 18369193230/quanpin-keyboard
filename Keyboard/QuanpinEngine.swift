@@ -1666,8 +1666,9 @@ final class QuanpinEngine {
     }
 
     /// Batch-fill charScoreCache for every character
-    /// in `words` with one chunked IN query instead
-    /// of one byWord SQL per uncached character.
+    /// in `words` with one chunked UNION ALL query
+    /// instead of one byWord SQL per uncached
+    /// character.
     /// Cold span stage (2026-12-17 log qp-span avg
     /// 4.14 p95 14.09, compute-sp cold p95 20.96):
     /// the first dangling-tail key's mixed lane
@@ -1679,9 +1680,8 @@ final class QuanpinEngine {
     /// rows as byWord (top 4 per word by stored
     /// score, window-capped inside SQL), same freq
     /// max, same cache; only the fetch is batched.
-    /// Fixed 64-key chunks padded by repeating the
-    /// last key keep one statement-cache shape,
-    /// same as prefetchByPinyin.
+    /// Fixed 64-key chunks keep one statement-cache
+    /// shape, same as prefetchByPinyin.
     private func prefetchCharScores(
         forWords words: [String]
     ) {
@@ -1696,9 +1696,23 @@ final class QuanpinEngine {
         }
         if missing.isEmpty { return }
         if !dbChecked { openDictionaryIfNeededLocked() }
-        let marks = Array(
-            repeating: "?", count: 64
-        ).joined(separator: ",")
+        // One UNION ALL branch per character, each
+        // with its own ORDER BY/LIMIT early exit on
+        // idx_word -- same shape as prefetchByPinyin.
+        // The IN + ROW_NUMBER window form scanned
+        // every row of every character group before
+        // rn truncated; offline on the merged pack
+        // (200 random 24-word sets): 0.581 -> 0.430
+        // ms/call, row sets identical. Empty-string
+        // padding keeps one statement shape without
+        // duplicating the first character's rows.
+        let branch = "SELECT * FROM (SELECT code,"
+            + " pinyin, word, score FROM entries"
+            + " WHERE word = ?"
+            + " ORDER BY score DESC LIMIT 4)"
+        let unionSQL = Array(
+            repeating: branch, count: 64
+        ).joined(separator: " UNION ALL ")
         var start = 0
         while start < missing.count {
             let chunk = Array(
@@ -1709,19 +1723,11 @@ final class QuanpinEngine {
                 .text(String($0))
             }
             while binds.count < 64 {
-                binds.append(.text(String(chunk[0])))
+                binds.append(.text(""))
             }
-            binds.append(.int(64 * 4))
             var best: [Character: Int] = [:]
             let rows: [Row] = DictionaryDB.shared.query(
-                sql: "SELECT code, pinyin, word, score"
-                    + " FROM (SELECT code, pinyin, word,"
-                    + " score, ROW_NUMBER() OVER"
-                    + " (PARTITION BY word"
-                    + " ORDER BY score DESC) rn"
-                    + " FROM entries WHERE word IN ("
-                    + marks + ")) WHERE rn <= 4"
-                    + " ORDER BY score DESC LIMIT ?",
+                sql: unionSQL,
                 binds: binds) { stmt in
                 guard let cCode = sqlite3_column_text(
                         stmt, 0),

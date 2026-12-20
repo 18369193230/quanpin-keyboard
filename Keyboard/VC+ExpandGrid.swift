@@ -83,44 +83,17 @@ extension KeyboardViewController {
         return button
     }
 
-    private func nextExpandRow() -> UIStackView {
-        if expandRowCursor < expandRowPool.count {
-            let row = expandRowPool[expandRowCursor]
-            expandRowCursor += 1
-            return row
-        }
-        let row = UIStackView()
-        row.axis = .horizontal
-        row.spacing = 0
-        row.alignment = .center
-        expandRowPool.append(row)
-        expandRowCursor += 1
-        return row
-    }
-
-    private func nextExpandSeparator(
-        gridWidth: CGFloat) -> UIView {
-        let separator: UIView
+    private func nextExpandSeparator() -> UIView {
         if expandSeparatorCursor < expandSeparatorPool.count {
-            separator = expandSeparatorPool[expandSeparatorCursor]
-            if let width = separator.constraints.first(
-                where: { $0.firstAttribute == .width }) {
-                if width.constant != gridWidth {
-                    width.constant = gridWidth
-                }
-                expandSeparatorCursor += 1
-                return separator
-            }
-        } else {
-            separator = UIView()
-            separator.backgroundColor = UIColor.separator
-            separator.heightAnchor.constraint(
-                equalToConstant: 0.5).isActive = true
-            expandSeparatorPool.append(separator)
+            let separator =
+                expandSeparatorPool[expandSeparatorCursor]
+            expandSeparatorCursor += 1
+            return separator
         }
+        let separator = UIView()
+        separator.backgroundColor = UIColor.separator
+        expandSeparatorPool.append(separator)
         expandSeparatorCursor += 1
-        separator.widthAnchor.constraint(
-            equalToConstant: gridWidth).isActive = true
         return separator
     }
 
@@ -131,31 +104,33 @@ extension KeyboardViewController {
             return button
         }
         let button = makeCandidateButton()
-        button.heightAnchor.constraint(
-            equalToConstant: 50).isActive = true
         expandButtonPool.append(button)
         expandButtonCursor += 1
         return button
     }
 
-    /// Expanded candidate grid (下拉选词): all candidates laid out in
-    /// rows over the keyboard area instead of one long horizontal strip.
-    /// Detach every arranged row/button/separator
-    /// (pools keep the objects). Reverse order:
-    /// arrangedSubviews removal shifts the array, so
-    /// front-to-back detach is quadratic in rows and
-    /// cells on top of the stack's own constraint
-    /// teardown (~55us/cell in the 1.0.58 log).
-    /// One helper for close + rebuild so both paths
-    /// share the cost shape and the stage sample.
+    /// Expanded candidate grid (下拉选词): all
+    /// candidates laid out in rows over the keyboard
+    /// area instead of one long horizontal strip.
+    /// Manual frames like the strip: pooled cells and
+    /// separators live in expandStack permanently and
+    /// are hidden in place on rebuild/close. The old
+    /// UIStackView arrange/detach churn cost
+    /// expand-detach avg 2.54/p95 5.65ms plus half of
+    /// expand-cells (1.0.59 log); hiding is a flag
+    /// write per pooled view. Tap closures drop with
+    /// the hide so a hidden cell retains no candidate.
+    /// Stage name kept for log comparability.
     private func detachExpandGrid() {
         let t0 = CFAbsoluteTimeGetCurrent()
-        for arranged in expandStack.arrangedSubviews
-            .reversed() {
-            (arranged as? UIStackView)?.arrangedSubviews
-                .reversed()
-                .forEach { $0.removeFromSuperview() }
-            arranged.removeFromSuperview()
+        for button in expandButtonPool where !button.isHidden {
+            button.isHidden = true
+            button.onTap = nil
+            button.resetWord = nil
+        }
+        for separator in expandSeparatorPool
+        where !separator.isHidden {
+            separator.isHidden = true
         }
         PerfLog.recordStage("expand-detach", t0)
     }
@@ -289,7 +264,11 @@ extension KeyboardViewController {
         // inside it too.
         let headSignature = candidates.prefix(16)
             .map(\.text).joined(separator: "\u{2}")
-        let signature = "\(buffer)|\(expandSingleOnly)|\(expandFilterConsumed)|\(candidates.count)|\(headSignature)|\(expandFullCacheKey)"
+        // Grid width in the signature: manual frames
+        // do not reflow on rotation/resize by
+        // themselves (the stack did); a width change
+        // must rebuild the packing.
+        let signature = "\(buffer)|\(expandSingleOnly)|\(expandFilterConsumed)|\(candidates.count)|\(headSignature)|\(expandFullCacheKey)|\(Int(view.bounds.width))"
         guard signature != expandSignature else { return }
         // Scroll policy for the rebuild below: a fresh expansion
         // (signature was cleared while hidden), a syllable-filter
@@ -345,7 +324,6 @@ extension KeyboardViewController {
         PerfLog.recordCounter(
             "expandTeardownCells", by: expandButtonCursor)
         expandButtonCursor = 0
-        expandRowCursor = 0
         expandSeparatorCursor = 0
         expandSidebarCursor = 0
         PerfLog.recordStage(
@@ -591,17 +569,43 @@ extension KeyboardViewController {
         // wrap alone). Cells are packed greedily and wrap to the
         // next row only when they genuinely do not fit.
         let gridWidth = max(view.bounds.width - 64, 200)
-        var currentRow: UIStackView?
         var usedWidth: CGFloat = 0
+        var rowY: CGFloat = 0
         var rowCount = 0
+        var rowHasCells = false
+        // Manual-frame content sizing, strip-style:
+        // explicit frame + contentSize, never Auto
+        // Layout. 6pt top/bottom padding as before.
+        func syncExpandContentSize() {
+            let rows = rowCount + (rowHasCells ? 1 : 0)
+            let height = CGFloat(rows) * 50.5
+            let frame = CGRect(
+                x: 0, y: 6, width: gridWidth,
+                height: height)
+            if self.expandStack.frame != frame {
+                self.expandStack.frame = frame
+            }
+            let size = CGSize(
+                width: gridWidth, height: height + 12)
+            if self.expandScroll.contentSize != size {
+                self.expandScroll.contentSize = size
+            }
+        }
         func flushRow() {
-            guard let row = currentRow else { return }
+            guard rowHasCells else { return }
             rowCount += 1
-            self.expandStack.addArrangedSubview(row)
-            self.expandStack.addArrangedSubview(
-                self.nextExpandSeparator(gridWidth: gridWidth))
-            currentRow = nil
+            let separator = self.nextExpandSeparator()
+            separator.frame = CGRect(
+                x: 0, y: rowY + 50, width: gridWidth,
+                height: 0.5)
+            if separator.superview == nil {
+                self.expandStack.addSubview(separator)
+            }
+            separator.isHidden = false
+            rowY += 50.5
             usedWidth = 0
+            rowHasCells = false
+            syncExpandContentSize()
         }
         // Build the grid in chunks of 30 cells (60 made
         // the synchronous first chunk the strip max,
@@ -667,17 +671,19 @@ extension KeyboardViewController {
                 "expandCellsBuilt",
                 by: shownIndex - chunkStart)
         }
+        // Pack the chunk with the pure layout first
+        // (widths via the strip width derivation/cache),
+        // then configure pooled buttons at their frames.
+        var chunkItems: [(offset: Int, candidate: Candidate,
+                          textWidth: CGFloat,
+                          cellWidth: CGFloat)] = []
+        chunkItems.reserveCapacity(chunkEnd - chunkStart)
         while shownIndex < chunkEnd {
             let (offset, candidate) = expandSingleOnly
                 ? shown[shownIndex]
                 : (shownIndex, baseCandidates[shownIndex])
             shownIndex += 1
             let semibold = offset == 0 && !expandSingleOnly
-            let font = semibold ? Self.stripFontSemibold
-                : Self.stripFont
-            // Reuse the strip width cache (title+weight):
-            // measuring every grid cell uncached on each
-            // rebuild was a main-thread spike cohort.
             let textWidth = cachedTitleWidth(
                 candidate.text, semibold: semibold) - 24
             // 14pt padding each side; a small minimum keeps
@@ -686,11 +692,26 @@ extension KeyboardViewController {
                 gridWidth, max(52, ceil(textWidth) + 28
                     + (candidate.showsCloudMarker
                         ? 14 : 0)))
-            if currentRow != nil, usedWidth + cellWidth > gridWidth {
+            chunkItems.append(
+                (offset, candidate, textWidth, cellWidth))
+        }
+        let layout = CandidatePipeline
+            .expandGridPlacements(
+                cellWidths: chunkItems.map {
+                    Double($0.cellWidth)
+                },
+                gridWidth: Double(gridWidth),
+                startX: Double(usedWidth),
+                startY: Double(rowY))
+        for (item, placement) in zip(
+            chunkItems, layout.placements) {
+            let (offset, candidate, textWidth, cellWidth) =
+                item
+            let semibold = offset == 0 && !expandSingleOnly
+            let font = semibold ? Self.stripFontSemibold
+                : Self.stripFont
+            if CGFloat(placement.y) != rowY {
                 flushRow()
-            }
-            if currentRow == nil {
-                currentRow = nextExpandRow()
             }
             // Pooled button, reconfigured in full: every
             // property a previous grid cell mutated
@@ -767,21 +788,22 @@ extension KeyboardViewController {
                     self.selectCandidate(candidate)
                 }
             }
-            if let width = button.expandWidthConstraint {
-                if width.constant != cellWidth {
-                    width.constant = cellWidth
-                }
-            } else {
-                let width = button.widthAnchor.constraint(
-                    equalToConstant: cellWidth)
-                width.isActive = true
-                button.expandWidthConstraint = width
+            let frame = CGRect(
+                x: CGFloat(placement.x),
+                y: CGFloat(placement.y),
+                width: cellWidth, height: 50)
+            if button.frame != frame {
+                button.frame = frame
             }
-            // Height constraint installed once at pool
-            // creation (nextExpandButton).
-            currentRow?.addArrangedSubview(button)
-            usedWidth += cellWidth
+            if button.superview == nil {
+                self.expandStack.addSubview(button)
+            }
+            button.isHidden = false
+            rowHasCells = true
         }
+        usedWidth = CGFloat(layout.endX)
+        rowY = CGFloat(layout.endY)
+        syncExpandContentSize()
         if shownIndex < shownCount {
             if shownIndex < cellBudget {
                 // Idle drive: next chunk on a later
@@ -796,7 +818,7 @@ extension KeyboardViewController {
                 }
             } else {
                 // Pause: flush the partial row so the
-                // stack is valid, and park the
+                // content size is valid, and park the
                 // continuation for the scroll handler.
                 flushRow()
                 self.expandPendingSignature = signature
