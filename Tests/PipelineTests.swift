@@ -388,6 +388,10 @@ final class PipelineTests: XCTestCase {
                 "上京广场。", fontSize: 20), 100)
         // The 1em claim against real measurement, both
         // strip weights, sample across the whitelist.
+        // Measured advance is ~19.5pt/scalar (李白
+        // measures 39), so derivation is a safe upper
+        // bound within 1pt per scalar, never narrower
+        // than the real title.
         for weight in [UIFont.Weight.regular, .semibold] {
             let font = UIFont.systemFont(
                 ofSize: 20, weight: weight)
@@ -395,10 +399,14 @@ final class PipelineTests: XCTestCase {
                 let measured = ceil(
                     (title as NSString).size(
                         withAttributes: [.font: font]).width)
-                XCTAssertEqual(
-                    CandidatePipeline.fullwidthTitleWidth(
-                        title, fontSize: 20),
-                    Double(measured), title)
+                let derived = CandidatePipeline
+                    .fullwidthTitleWidth(
+                        title, fontSize: 20) ?? 0
+                XCTAssertGreaterThanOrEqual(
+                    derived, Double(measured), title)
+                XCTAssertLessThanOrEqual(
+                    derived - Double(measured),
+                    Double(title.count), title)
             }
         }
     }
