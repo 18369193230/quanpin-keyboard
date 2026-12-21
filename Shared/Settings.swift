@@ -41,7 +41,7 @@ enum Settings {
     private static let migratedKeys = [
         "cloud_candidates", "local_rerank",
         "falling_leaves", "falling_leaves_style",
-        "cat_paw", "cat_paw_style",
+        "cat_paw", "cat_paw_style", "cat_paw_mode",
         "kb_height", "haptic_intensity",
         "color_primary", "color_candidate", "color_key",
         "kb_bg_enabled", "kb_bg_dim",
@@ -104,7 +104,7 @@ enum Settings {
         "input_mode", "shuangpin_scheme", "fuzzy_pinyin",
         "cloud_candidates", "local_rerank",
         "falling_leaves", "falling_leaves_style",
-        "cat_paw", "cat_paw_style",
+        "cat_paw", "cat_paw_style", "cat_paw_mode",
         "kb_height", "haptic_intensity",
         "color_primary", "color_candidate", "color_key",
         "kb_bg_enabled", "kb_bg_dim",
