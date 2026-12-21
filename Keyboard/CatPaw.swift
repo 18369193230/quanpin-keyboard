@@ -169,11 +169,10 @@ final class CatPawView: UIView {
     /// text layer, resident while running, only the
     /// string changes per press. It sits topmost in
     /// the view layer, outside armContainer: sign
-    /// mode restacks the arms behind the body (user
-    /// 2026-12-21: arms in front of the face read
-    /// wrong), and the board must stay fully visible
-    /// above the head while only the paw tips emerge
-    /// past the silhouette to grip its bottom edge.
+    /// mode restacks the arms in FRONT of the head
+    /// (user 2026-12-21: raised arms must cross in
+    /// front of the face, not hide behind the body),
+    /// and the board stays fully visible above them.
     /// Outside every rotating/flipping container, so
     /// it stays upright and readable. No sink
     /// needed: the board fades out with the raise
@@ -228,7 +227,9 @@ final class CatPawView: UIView {
     private let signFadeAnimation =
         CAKeyframeAnimation(keyPath: "opacity")
 
-    private var gazeOffset: CGPoint = .zero
+    // Internal read so tests can assert gaze
+    // direction per mode (pat: at the key, sign: up).
+    private(set) var gazeOffset: CGPoint = .zero
     private var restoreWork: DispatchWorkItem?
     private var idleWork: DispatchWorkItem?
     private var isDucked = false
@@ -524,16 +525,15 @@ final class CatPawView: UIView {
             headSinkLayer.addSublayer(headFlipLayer)
             headClipView.layer.addSublayer(headSinkLayer)
             addSubview(headClipView)
-            // Board topmost, above the head (see
-            // signLayer): arms restack behind the
-            // body in sign mode, the board never does.
+            // Board topmost, above everything (see
+            // signLayer).
             layer.addSublayer(signLayer)
         }
         // Restack for the current mode/facing on
         // every appear, so a mode switch restores
         // the pat stack (arms between body and
-        // head) or drops them behind the body for
-        // sign, whichever was left over.
+        // head) or lifts them in front of the head
+        // for sign, whichever was left over.
         applyArtwork()
         if bounds.width > 0 { layoutCat() }
         wake()
@@ -831,13 +831,17 @@ final class CatPawView: UIView {
         // shoulders front-facing. The turn runs
         // alongside the pat, never before it. Sign
         // mode stays front-facing (a turned cat
-        // holding a readable board makes no sense);
-        // gaze and the key flash still track the
-        // pressed key.
+        // holding a readable board makes no sense)
+        // and looks UP at the board, not at the key
+        // (user 2026-12-21); only the key flash
+        // still tracks the pressed key.
         let wantBack = mode != .sign
             && keyTarget.y < shoulderY - 8
         setFacing(back: wantBack)
-        if wantBack {
+        if mode == .sign {
+            moveGaze(to: CGPoint(x: 0, y: -1),
+                     duration: 0.18)
+        } else if wantBack {
             moveGaze(to: .zero, duration: 0.12)
         } else {
             lookAt(keyCenter: keyTarget)
@@ -869,7 +873,10 @@ final class CatPawView: UIView {
         // Head tilts around the neck toward the key,
         // proportional to horizontal distance. Positive
         // rotation.z tips the top of the head right.
-        let tilt = max(-1, min(1,
+        // Sign mode: no sideways tilt -- the board is
+        // centered overhead and the gaze goes straight
+        // up; tilting toward the key would fight both.
+        let tilt = mode == .sign ? 0 : max(-1, min(1,
             (keyTarget.x - centerX)
                 / max(1, max(centerX,
                              bounds.width - centerX))))
@@ -1199,16 +1206,17 @@ final class CatPawView: UIView {
 
     /// Swap body/head/arm contents to the displayed
     /// facing and restack the arms: pat front =
-    /// between body and head; back-facing and sign
-    /// mode = below the body, so body and head
-    /// occlude the arms (far side of the cat) and
-    /// only the paw reaching past the silhouette
-    /// shows -- sign arms rise from behind the
-    /// head to grip the board (user 2026-12-21).
-    /// The back clip mask stays back-facing only:
-    /// sign rest paws hang below the body line onto
-    /// G with nothing occluding them and must show.
-    /// Pupils only exist front-facing.
+    /// between body and head; back-facing = below
+    /// the body, so body and head occlude the arms
+    /// (far side of the cat) and only the paw
+    /// reaching past the silhouette shows; sign
+    /// mode = ABOVE the head, both raised arms
+    /// crossing in front of the face to grip the
+    /// board (user 2026-12-21, correcting the
+    /// behind-the-body stack), board re-asserted
+    /// topmost above them. The back clip mask
+    /// stays back-facing only. Pupils only exist
+    /// front-facing.
     private func applyArtwork() {
         let images = (displayedBack ? backImages
             : frontImages)
@@ -1222,10 +1230,17 @@ final class CatPawView: UIView {
         armContainer.mask = displayedBack
             ? armBackClipLayer : nil
         if armContainer.superlayer != nil {
-            if displayedBack || mode == .sign {
+            if displayedBack {
                 layer.insertSublayer(
                     armContainer,
                     below: bodyClipView.layer)
+            } else if mode == .sign {
+                layer.insertSublayer(
+                    armContainer,
+                    above: headClipView.layer)
+                if signLayer.superlayer != nil {
+                    layer.addSublayer(signLayer)
+                }
             } else {
                 layer.insertSublayer(
                     armContainer,

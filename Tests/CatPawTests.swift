@@ -104,25 +104,31 @@ final class CatPawTests: XCTestCase {
         XCTAssertEqual(cat.mode, .sign)
         XCTAssertEqual(
             cat.signTextLayer.string as? String, "a")
-        // Board topmost in the view layer, arms
-        // behind the body (user 2026-12-21: arms in
-        // front of the face read wrong), no back
-        // clip mask so rest paws still show.
+        // Board topmost in the view layer, arms in
+        // FRONT of the head (user 2026-12-21: raised
+        // arms must cross in front of the face, not
+        // hide behind the body), no back clip mask.
         XCTAssertTrue(
             cat.signLayer.superlayer === cat.layer)
         let order = stackIndices(cat)
         XCTAssertNotNil(order)
         if let order {
-            XCTAssertLessThan(order.arm, order.body)
             XCTAssertLessThan(order.body, order.head)
+            XCTAssertLessThan(order.head, order.arm)
             let sign = cat.layer.sublayers?
                 .firstIndex(of: cat.signLayer)
             XCTAssertNotNil(sign)
             if let sign {
-                XCTAssertLessThan(order.head, sign)
+                XCTAssertLessThan(order.arm, sign)
             }
         }
         XCTAssertNil(cat.armContainer.mask)
+        // Gaze goes UP at the board, not toward the
+        // pressed key (the key above is far left,
+        // which pat mode would look left/down at).
+        XCTAssertEqual(cat.gazeOffset.x, 0,
+                       accuracy: 0.01)
+        XCTAssertLessThan(cat.gazeOffset.y, 0)
         // Both arms raise together (two-paw overhead
         // board, user 2026-12-21); board a size or
         // two down from 68x42, still wider than the
