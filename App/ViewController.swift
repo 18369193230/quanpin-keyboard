@@ -893,11 +893,15 @@ private struct HomeView: View {
             fraction, received, total in
             dictionaryBusy = true
             dictionaryProgress = fraction
-            dictionaryProgressText = String(
-                format: "%.0f%% · %.1f/%.1f MB",
-                fraction * 100,
-                Double(received) / 1_048_576,
-                Double(total) / 1_048_576)
+            dictionaryProgressText = total > 0
+                ? String(
+                    format: "%.0f%% · %.1f/%.1f MB",
+                    fraction * 100,
+                    Double(received) / 1_048_576,
+                    Double(total) / 1_048_576)
+                : String(
+                    format: "下载中 · %.1f MB",
+                    Double(received) / 1_048_576)
             dictionaryPaused =
                 Engine.shared.dictionaryDownloadPaused
             refreshDictionaryPending()
@@ -919,11 +923,15 @@ private struct HomeView: View {
                   Double(info.received) / Double(info.total))
             : 0
         dictionaryProgress = fraction
-        dictionaryProgressText = String(
-            format: "%.0f%% · %.1f/%.1f MB",
-            fraction * 100,
-            Double(info.received) / 1_048_576,
-            Double(info.total) / 1_048_576)
+        dictionaryProgressText = info.total > 0
+            ? String(
+                format: "%.0f%% · %.1f/%.1f MB",
+                fraction * 100,
+                Double(info.received) / 1_048_576,
+                Double(info.total) / 1_048_576)
+            : String(
+                format: "下载中 · %.1f MB",
+                Double(info.received) / 1_048_576)
         dictionaryMessage = info.paused
             ? "下载已暂停，进度已保存"
             : "正在后台下载，退出 App 也会继续"
@@ -1485,18 +1493,22 @@ private struct HomeView: View {
             dictionaryStatus[dictionary.id] = "下载中 0%"
             dictionaryMessage = "正在下载\(dictionary.name)…"
             dictionaryProgress = 0
-            dictionaryProgressText = String(
-                format: "%@ 0%% · 0.0/%.1f MB", dictionary.name,
-                Double(dictionary.bytes) / 1_048_576)
+            dictionaryProgressText =
+                "\(dictionary.name) 0%"
             Engine.shared.importDictionary(
                 dictionary,
                 progress: { fraction, received, total in
                     dictionaryProgress = fraction
-                    dictionaryProgressText = String(
-                        format: "%@ %.0f%% · %.1f/%.1f MB",
-                        dictionary.name, fraction * 100,
-                        Double(received) / 1_048_576,
-                        Double(total) / 1_048_576)
+                    dictionaryProgressText = total > 0
+                        ? String(
+                            format: "%@ %.0f%% · %.1f/%.1f MB",
+                            dictionary.name, fraction * 100,
+                            Double(received) / 1_048_576,
+                            Double(total) / 1_048_576)
+                        : String(
+                            format: "%@ 下载中 · %.1f MB",
+                            dictionary.name,
+                            Double(received) / 1_048_576)
                     dictionaryStatus[dictionary.id] =
                         fraction >= 1 ? "导入中…" : String(
                             format: "下载中 %.0f%%",

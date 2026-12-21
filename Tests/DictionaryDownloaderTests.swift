@@ -58,6 +58,83 @@ final class DictionaryDownloaderTests: XCTestCase {
             DictionaryDownloader.contentRangeTotal("junk"))
     }
 
+    func testContentRange_parse() {
+        let r = DictionaryDownloader.contentRange(
+            "bytes 4194304-8388607/66470280")
+        XCTAssertEqual(r?.start, 4_194_304)
+        XCTAssertEqual(r?.end, 8_388_607)
+        XCTAssertEqual(r?.total, 66_470_280)
+        XCTAssertNil(DictionaryDownloader.contentRange(
+            "bytes 0-1/*"))
+        XCTAssertNil(DictionaryDownloader.contentRange(
+            "junk"))
+    }
+
+    func testChunkVerdict_spliceDiscipline() {
+        typealias V = DictionaryDownloader.ChunkVerdict
+        let range: (start: Int64, end: Int64,
+                    total: Int64) = (4_194_304, 8_388_607,
+                                     66_470_280)
+        // Exact continuation appends.
+        XCTAssertEqual(
+            DictionaryDownloader.chunkVerdict(
+                status: 206, range: range,
+                fileSize: 4_194_304,
+                chunkOffset: 4_194_304,
+                partSize: 4_194_304), V.append)
+        // Duplicate delivery after relaunch: part
+        // already holds this chunk, never append twice.
+        XCTAssertEqual(
+            DictionaryDownloader.chunkVerdict(
+                status: 206, range: range,
+                fileSize: 4_194_304,
+                chunkOffset: 4_194_304,
+                partSize: 8_388_608), V.ignoreDuplicate)
+        // Wrong start / short chunk / missing range:
+        // drop the chunk, keep the part, re-request.
+        XCTAssertEqual(
+            DictionaryDownloader.chunkVerdict(
+                status: 206, range: range,
+                fileSize: 4_194_304, chunkOffset: 0,
+                partSize: 0), V.retry)
+        XCTAssertEqual(
+            DictionaryDownloader.chunkVerdict(
+                status: 206, range: range, fileSize: 100,
+                chunkOffset: 4_194_304,
+                partSize: 4_194_304), V.retry)
+        XCTAssertEqual(
+            DictionaryDownloader.chunkVerdict(
+                status: 206, range: nil,
+                fileSize: 4_194_304,
+                chunkOffset: 4_194_304,
+                partSize: 4_194_304), V.retry)
+        // Whole-file 200 replaces only when complete.
+        XCTAssertEqual(
+            DictionaryDownloader.chunkVerdict(
+                status: 200, range: nil,
+                fileSize: 66_470_280, chunkOffset: 0,
+                partSize: 0), V.replaceWhole)
+    }
+
+    func testTransferTotal_neverMixesGzWithRaw() {
+        var meta = DictionaryDownloader.JobMeta(
+            url: "https://example.com/a.db",
+            expectedBytes: 149_889_024,
+            receivedBytes: 0, paused: false)
+        // .gz size unknown yet: 0, not the raw size.
+        XCTAssertEqual(
+            DictionaryDownloader.transferTotal(meta), 0)
+        meta.totalBytes = 66_470_280
+        XCTAssertEqual(
+            DictionaryDownloader.transferTotal(meta),
+            66_470_280)
+        meta.totalBytes = 0
+        meta.compressedUnavailable = true
+        XCTAssertEqual(
+            DictionaryDownloader.transferTotal(meta),
+            149_889_024)
+    }
+
     func testGzipDecompress_roundTrip() throws {
         // gzip.compress(("自然双拼词库断点续传测试\n" * 200)
         //   .encode(), mtime=0), generated offline.

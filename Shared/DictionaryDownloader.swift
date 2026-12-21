@@ -132,6 +132,9 @@ final class DictionaryDownloader: NSObject,
         var progress: Progress?
         var completion: ((Result<URL, Error>) -> Void)?
         var lastPercent = -1
+        /// One clean re-download after a corrupt
+        /// assembly, so a bad part never wedges updates.
+        var assemblyRetried = false
         var userPaused = false
         init(key: String, meta: JobMeta) {
             self.key = key
@@ -451,10 +454,8 @@ final class DictionaryDownloader: NSObject,
             let key = Self.key(
                 for: URL(string: meta.url)
                     ?? URL(fileURLWithPath: "/"))
-            let total = meta.totalBytes > 0
-                ? meta.totalBytes : meta.expectedBytes
-            return (meta.url, partSize(key), total,
-                    meta.paused)
+            return (meta.url, partSize(key),
+                    Self.transferTotal(meta), meta.paused)
         }
     }
 
@@ -495,11 +496,39 @@ final class DictionaryDownloader: NSObject,
             at: legacyResumeURL(key))
     }
 
+    /// Progress denominator in transfer bytes. While
+    /// the .gz size is still unknown (before the first
+    /// chunk response) report 0 rather than the
+    /// manifest's decompressed size: mixing gz received
+    /// with a 142.9MB decompressed total made progress
+    /// lie for the whole first chunk and beyond.
+    static func transferTotal(_ meta: JobMeta) -> Int64 {
+        if meta.totalBytes > 0 { return meta.totalBytes }
+        return meta.compressed && !meta.compressedUnavailable
+            ? 0 : meta.expectedBytes
+    }
+
+    /// Drop every persisted byte for a URL (part, meta,
+    /// cached payload): verification failed upstream,
+    /// so the next attempt must start from zero, never
+    /// resume into the same corrupt state.
+    func discard(for url: URL) {
+        let key = Self.key(for: url)
+        clearState(key)
+        try? FileManager.default.removeItem(
+            at: payloadURL(key))
+    }
+
     private func reportProgress(_ job: Job) {
         let received = partSize(job.key)
-        let total = job.meta.totalBytes > 0
-            ? job.meta.totalBytes : job.meta.expectedBytes
-        guard total > 0 else { return }
+        let total = Self.transferTotal(job.meta)
+        guard total > 0 else {
+            let handler = job.progress ?? onProgress
+            DispatchQueue.main.async {
+                handler?(0, received, 0)
+            }
+            return
+        }
         let fraction = min(
             0.999, Double(received) / Double(total))
         let handler = job.progress ?? onProgress
@@ -526,10 +555,19 @@ final class DictionaryDownloader: NSObject,
             }
         } catch {
             // Corrupt transfer (bad gzip): drop the part
-            // file so the next attempt starts clean
-            // instead of resuming into the same failure.
+            // and re-download clean once, automatically,
+            // instead of surfacing a verification failure
+            // the user can only retry into the same state.
             clearState(job.key)
-            finish(job.key, .failure(error))
+            if !job.assemblyRetried, !job.userPaused {
+                job.assemblyRetried = true
+                job.meta.totalBytes = 0
+                job.meta.receivedBytes = 0
+                saveMeta(job.key, job.meta)
+                startChunk(job: job)
+            } else {
+                finish(job.key, .failure(error))
+            }
             return
         }
         lock.lock()
@@ -563,8 +601,7 @@ final class DictionaryDownloader: NSObject,
     }
 
     private func reportDone(_ job: Job) {
-        let total = job.meta.totalBytes > 0
-            ? job.meta.totalBytes : job.meta.expectedBytes
+        let total = Self.transferTotal(job.meta)
         let handler = job.progress ?? onProgress
         DispatchQueue.main.async {
             handler?(1, total, total)
@@ -590,8 +627,7 @@ final class DictionaryDownloader: NSObject,
         // chunk bytes. Meta is only rewritten at chunk
         // boundaries; the part file is the truth.
         let received = job.chunkOffset + totalBytesWritten
-        let total = job.meta.totalBytes > 0
-            ? job.meta.totalBytes : job.meta.expectedBytes
+        let total = Self.transferTotal(job.meta)
         guard total > 0 else { return }
         let fraction = min(
             0.999, Double(received) / Double(total))
@@ -660,27 +696,55 @@ final class DictionaryDownloader: NSObject,
                 .badServerResponse)))
             return
         }
-        if let range = http?.value(
-            forHTTPHeaderField: "Content-Range"),
-           let total = Self.contentRangeTotal(range) {
-            job.meta.totalBytes = total
+        let range = http?.value(
+            forHTTPHeaderField: "Content-Range")
+            .flatMap(Self.contentRange)
+        if let range {
+            job.meta.totalBytes = range.total
         } else if status == 200,
                   let length = http?.value(
                       forHTTPHeaderField: "Content-Length"),
                   let total = Int64(length) {
             job.meta.totalBytes = total
         }
-        // Part file must end exactly where this chunk
-        // began; anything else (part deleted/replaced
-        // mid-flight) would splice bytes at the wrong
-        // offset. Restart the chain clean instead.
-        if status == 206, partSize(key) != job.chunkOffset {
-            try? FileManager.default.removeItem(
-                at: partURL(key))
-            job.meta.totalBytes = 0
-            saveMeta(key, job.meta)
-            startChunk(job: job)
+        let downloaded = (try? FileManager.default
+            .attributesOfItem(atPath: location.path))
+            .flatMap { ($0[.size] as? NSNumber)?.int64Value }
+            ?? -1
+        switch Self.chunkVerdict(
+            status: status, range: range,
+            fileSize: downloaded,
+            chunkOffset: job.chunkOffset,
+            partSize: partSize(key)) {
+        case .ignoreDuplicate:
+            // Already appended in a previous life; just
+            // continue the chain from the part's end.
+            if job.meta.totalBytes > 0,
+               partSize(key) >= job.meta.totalBytes {
+                assemble(job: job)
+            } else if !job.userPaused {
+                startChunk(job: job)
+            }
             return
+        case .retry:
+            // Wrong splice point or short chunk: drop
+            // only this chunk, keep the good part, and
+            // re-request from its end (bounded, so a
+            // persistently rewriting proxy fails visibly
+            // instead of looping forever).
+            lock.lock()
+            let retries = (retryCounts[key] ?? 0) + 1
+            retryCounts[key] = retries
+            lock.unlock()
+            if retries <= 5, !job.userPaused {
+                startChunk(job: job)
+            } else {
+                finish(key, .failure(URLError(
+                    .badServerResponse)))
+            }
+            return
+        case .append, .replaceWhole:
+            break
         }
         do {
             if status == 200, job.chunkOffset > 0 {
@@ -720,11 +784,65 @@ final class DictionaryDownloader: NSObject,
     static func contentRangeTotal(
         _ value: String
     ) -> Int64? {
-        guard let slash = value.lastIndex(of: "/")
+        contentRange(value)?.total
+    }
+
+    /// "bytes 4194304-8388607/66393230"
+    /// -> (4194304, 8388607, 66393230).
+    static func contentRange(
+        _ value: String
+    ) -> (start: Int64, end: Int64, total: Int64)? {
+        let parts = value.split(separator: " ")
+        guard parts.count == 2, parts[0] == "bytes"
         else { return nil }
-        let tail = value[value.index(after: slash)...]
-            .trimmingCharacters(in: .whitespaces)
-        return Int64(tail)
+        let rangeTotal = parts[1].split(separator: "/")
+        guard rangeTotal.count == 2,
+              let total = Int64(rangeTotal[1])
+        else { return nil }
+        let bounds = rangeTotal[0].split(separator: "-")
+        guard bounds.count == 2,
+              let start = Int64(bounds[0]),
+              let end = Int64(bounds[1]), end >= start
+        else { return nil }
+        return (start, end, total)
+    }
+
+    enum ChunkVerdict: Equatable {
+        case append, replaceWhole, ignoreDuplicate, retry
+    }
+
+    /// A chunk may only splice into the part file when
+    /// the server's Content-Range starts exactly where
+    /// the part ends and the delivered byte count
+    /// matches the range. Anything else (duplicate
+    /// delegate delivery after a relaunch, a second
+    /// chain racing the same part, a proxy rewriting
+    /// ranges) must never append: that splice is how a
+    /// 66MB pack ends up failing sha256 after an
+    /// overnight download.
+    static func chunkVerdict(
+        status: Int, range: (start: Int64, end: Int64,
+                             total: Int64)?,
+        fileSize: Int64, chunkOffset: Int64,
+        partSize: Int64
+    ) -> ChunkVerdict {
+        if status == 200 {
+            if let range, fileSize != range.total {
+                return .retry
+            }
+            return .replaceWhole
+        }
+        guard status == 206, let range else { return .retry }
+        if partSize > chunkOffset,
+           range.start == chunkOffset,
+           partSize >= range.end + 1 {
+            return .ignoreDuplicate
+        }
+        guard range.start == chunkOffset,
+              partSize == chunkOffset,
+              fileSize == range.end - range.start + 1
+        else { return .retry }
+        return .append
     }
 
     private static func appendFile(

@@ -1752,6 +1752,7 @@ final class Engine {
 
     private func importTextPack(
         _ dictionary: CloudDictionary,
+        retried: Bool = false,
         destination: URL, stagingName: String,
         allocStep: String,
         validate: @escaping (URL) -> Bool,
@@ -1806,7 +1807,26 @@ final class Engine {
                     try? FileManager.default.removeItem(
                         at: sidecarStaging)
                 }
-                finish(.failure(EngineError.badDictionary))
+                // Verification failure: discard every
+                // persisted byte and re-download clean
+                // once, instead of leaving the user to
+                // retry into the same corrupt state.
+                if !retried {
+                    DictionaryDownloader.shared
+                        .discard(for: url)
+                    self.importTextPack(
+                        dictionary, retried: true,
+                        destination: destination,
+                        stagingName: stagingName,
+                        allocStep: allocStep,
+                        validate: validate,
+                        sidecar: sidecar, reload: reload,
+                        progress: progress,
+                        completion: completion)
+                } else {
+                    finish(.failure(
+                        EngineError.badDictionary))
+                }
                 return
             }
             do {
@@ -1898,6 +1918,7 @@ final class Engine {
     /// left pending instead of blocking the base update.
     private func downloadFullDictionary(
         _ dictionary: CloudDictionary,
+        retried: Bool = false,
         progress: DictionaryProgress? = nil,
         completion: @escaping (Result<Void, Error>) -> Void) {
         guard let url = URL(string: dictionary.url) else {
@@ -1929,7 +1950,17 @@ final class Engine {
                   Self.sha256(of: tempURL) == dictionary.sha256.lowercased(),
                   Self.isValidDictionary(at: tempURL)
             else {
-                finish(.failure(EngineError.badDictionary))
+                if !retried {
+                    DictionaryDownloader.shared
+                        .discard(for: url)
+                    self.downloadFullDictionary(
+                        dictionary, retried: true,
+                        progress: progress,
+                        completion: completion)
+                } else {
+                    finish(.failure(
+                        EngineError.badDictionary))
+                }
                 return
             }
             let stagingURL = self.dictsURL
