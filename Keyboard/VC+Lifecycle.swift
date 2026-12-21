@@ -752,7 +752,14 @@ extension KeyboardViewController {
             poolButtons: expandButtonPool.count
                 + expandSeparatorPool.count
                 + expandSidebarPool.count,
-            stripButtons: stripButtons.count)
+            stripButtons: stripButtons.count,
+            skeletonVCs: Self.controllerRegistry
+                .filter { $0.vc != nil
+                    && $0.vc?.viewTreeBuilt != true }
+                .count,
+            dictIndex: QuanpinEngine.shared
+                .indexShapeDebug,
+            rerankThreads: PerfLog.rerankThreadCount)
     }
 
     override func viewWillDisappear(_ animated: Bool) {

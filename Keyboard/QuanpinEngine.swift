@@ -688,6 +688,13 @@ final class QuanpinEngine {
     /// the shared connection generation changes, never per
     /// query.
     private var pinyinIndexCovering = false
+    /// Log-only: which exact-probe shape the installed
+    /// pack uses, so a log can prove the covering pack
+    /// imported instead of inferring from timings.
+    var indexShapeDebug: String {
+        lock.lock(); defer { lock.unlock() }
+        return pinyinIndexCovering ? "covering" : "legacy"
+    }
 
     private struct Row {
         let code: String

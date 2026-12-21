@@ -21,6 +21,19 @@ final class ProbeTests: XCTestCase {
         XCTAssertNotEqual(on, deleted)
     }
 
+    func testOwners_skeletonIndexThreads_shown() {
+        let line = PerfLog.formatOwners(
+            bgOn: false, bgBitmapKB: 0,
+            bgLayerAttached: false, viewCount: 182,
+            modelState: "loaded-ane", treesBuilt: 1,
+            poolButtons: 38, stripButtons: 0,
+            skeletonVCs: 12, dictIndex: "covering",
+            rerankThreads: 7)
+        XCTAssertTrue(line.contains("skel=12"))
+        XCTAssertTrue(line.contains("dictIdx=covering"))
+        XCTAssertTrue(line.contains("rrThreads=7"))
+    }
+
     func testOwners_lineBounded() {
         let line = PerfLog.formatOwners(
             bgOn: true, bgBitmapKB: Int.max / 1024,
@@ -54,7 +67,8 @@ final class ProbeTests: XCTestCase {
                 "owners: bg=off bgBitmap=0KB"
                     + " bgLayer=detached views=42"
                     + " model=unloaded trees=-1"
-                    + " pool=-1 strip=-1"),
+                    + " pool=-1 strip=-1 skel=-1"
+                    + " dictIdx=? rrThreads=-1"),
             "published owners line missing: \(lines)")
     }
 }

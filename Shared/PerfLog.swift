@@ -136,7 +136,8 @@ enum PerfLog {
         bgLayerAttached: Bool, viewCount: Int,
         modelState: String,
         treesBuilt: Int = -1, poolButtons: Int = -1,
-        stripButtons: Int = -1
+        stripButtons: Int = -1, skeletonVCs: Int = -1,
+        dictIndex: String = "?", rerankThreads: Int = -1
     ) -> String {
         // trees/pool/strip (2026-12-17 typing log
         // mem 60.5/frag 71.3/vc=4): vc alone cannot
@@ -152,6 +153,16 @@ enum PerfLog {
             + " trees=\(treesBuilt)"
             + " pool=\(poolButtons)"
             + " strip=\(stripButtons)"
+            // 2026-12-21 long session: vc=13 with
+            // trees=1 -- skeleton count separates iOS
+            // per-host retained controllers (tree shed)
+            // from a tree leak; dictIndex says whether
+            // the covering pack actually imported (exact
+            // avg alone could not); rerankThreads prices
+            // GCD worker churn against arena steps.
+            + " skel=\(skeletonVCs)"
+            + " dictIdx=\(dictIndex)"
+            + " rrThreads=\(rerankThreads)"
         return String(line.prefix(200))
     }
     // Panel open/close footprint snapshots (last 12), so a
@@ -392,6 +403,16 @@ enum PerfLog {
     // events, not per-key noise. First call seeds.
     static var allocStepStamps: [String] = []
     private static var lastAllocStampMB: Double = -1
+    /// Distinct worker threads the rerank queue has run
+    /// on this process (bounded by the GCD pool). Each
+    /// new thread grows its own malloc magazine segment;
+    /// the count beside allocated steps decides whether
+    /// a dedicated rerank thread is worth its risk.
+    private static var rerankThreadIDs: Set<UInt32> = []
+    static var rerankThreadCount: Int {
+        lock.lock(); defer { lock.unlock() }
+        return rerankThreadIDs.count
+    }
     static func recordAllocStep(_ subsystem: String) {
         let allocated = mallocAllocatedMB()
         // 1.0.27 stamps: every subsystem boundary
@@ -406,6 +427,9 @@ enum PerfLog {
         // tid, stable per thread) plus frag.
         let tid = pthread_mach_thread_np(pthread_self())
         lock.lock(); defer { lock.unlock() }
+        if subsystem == "rerank" {
+            rerankThreadIDs.insert(tid)
+        }
         guard lastAllocStampMB >= 0 else {
             lastAllocStampMB = allocated
             return
