@@ -789,8 +789,8 @@ final class QuanpinEngine {
     /// under the engine lock, flushed per call.
     private var statCounts: [String: Int] = [:]
     private var statMs: [String: Double] = [:]
-    private func stat(_ name: String) {
-        statCounts[name, default: 0] += 1
+    private func stat(_ name: String, _ value: Int = 1) {
+        statCounts[name, default: 0] += value
     }
     private func flushStatsLocked() {
         PerfLog.recordCounters(
@@ -1282,8 +1282,10 @@ final class QuanpinEngine {
         let key = "floor:\(window):" + band + initials
         if let cached = initialsCountCache[key] {
             initialsCountCache.touch(key)
+            stat("qpFloorHit")
             return cached < 0 ? nil : cached
         }
+        stat("qpFloorMiss")
         if !dbChecked { openDictionaryIfNeededLocked() }
         // Offset probe, one row materialised: the
         // LIMIT-window form built a 300-element array
@@ -1538,49 +1540,20 @@ final class QuanpinEngine {
     /// 6087) plus length/replace per row and a temp
     /// sort, with LIMIT unable to stop the scan
     /// (span-dangling p95 16.16 in the 1.0.57 log).
+    /// The range form was retried in 1.0.62 on a
+    /// cold-pages-per-seek theory and falsified on
+    /// device (dangle-exact avg 3.25 -> 3.21, range
+    /// scans 5841 index rows for shi j vs 221 exact
+    /// rows offline, 2.44 vs 0.37ms): scan shape is
+    /// not the device cost, cold join pages are.
     /// Fixed 37 placeholders keep one statement
     /// shape per band. Same query cache and keys as
     /// every other lane; limit-boundary ties may
     /// swap an equal-score row, as before.
     private func queryExactPinyins(
         _ exacts: [String], band: String, floor: Int,
-        limit: Int, cacheKey: QueryKey,
-        rangePrefix: String? = nil
+        limit: Int, cacheKey: QueryKey
     ) -> [Row] {
-        // Partial-last shape (dangling/tail, the
-        // measured lane): the exact set is exactly the
-        // pinyin-index range under the typed prefix
-        // with the same space count, contiguous index
-        // pages instead of <= 37 scattered IN seeks
-        // (1.0.61 log dangle-exact avg 3.25/p95 5.78,
-        // the largest dangling segment, while warm
-        // offline both shapes cost ~0.1ms -- the
-        // device cost is cold pages per seek).
-        // Offline set equality on 14 dangling shapes;
-        // the range also reaches lv/nv spellings the
-        // enumeration missed (yue lv), a recall gain
-        // inside the same completions. Partial-middle
-        // keeps the IN probe (no single prefix).
-        if let rangePrefix {
-            let spaces = rangePrefix.filter { $0 == " " }
-                .count
-            return query(
-                condition: "1 = 1",
-                binds: [.text(rangePrefix),
-                        .text(rangePrefix + "\u{FFFD}"),
-                        .int(spaces), .int(floor),
-                        .int(limit)],
-                limit: limit, cacheKey: cacheKey,
-                from: "entries JOIN (SELECT rowid AS rid,"
-                    + " score AS s FROM entries INDEXED BY"
-                    + " idx_qp_pinyin WHERE pinyin >= ?"
-                    + " AND pinyin < ? AND \(band)"
-                    + " AND length(pinyin)"
-                    + " - length(replace(pinyin, ' ', ''))"
-                    + " = ? AND score >= ?"
-                    + " ORDER BY score DESC LIMIT ?)"
-                    + " ON entries.rowid = rid")
-        }
         let padded = exacts
             + Array(repeating: "",
                     count: max(0, 37 - exacts.count))
@@ -1650,8 +1623,7 @@ final class QuanpinEngine {
                 floor: 0, limit: limit,
                 cacheKey: QueryKey(
                     kind: 3, arg: prefix, limit: limit,
-                    syllables: want),
-                rangePrefix: prefix)
+                    syllables: want))
             // Addon probe gated on the initials bucket
             // holding any addon row (windowFloor nil):
             // same exact gate as mixedWords, shared
@@ -1665,8 +1637,7 @@ final class QuanpinEngine {
                     floor: 0, limit: 20,
                     cacheKey: QueryKey(
                         kind: 4, arg: prefix, limit: 20,
-                        syllables: want),
-                    rangePrefix: prefix)
+                        syllables: want))
             } else {
                 stat("qpExactBandEmpty")
             }
@@ -2716,14 +2687,19 @@ final class QuanpinEngine {
                                     .joined(separator: " ")
                                 : pattern,
                             limit: fetchLimit,
-                            syllables: tokens.count),
-                        rangePrefix: sharedTail
-                            ? tokens.map(\.text)
-                                .joined(separator: " ")
-                            : nil)
+                            syllables: tokens.count))
                     statMs["qp-dangle-exact", default: 0]
                         += (CFAbsoluteTimeGetCurrent()
                             - exactT0) * 1000
+                    // Rows materialised per probe: with
+                    // the stage ms this separates scan
+                    // cost from join page touches (the
+                    // range form scanned up to 5841
+                    // index rows for shi j yet device
+                    // avg matched the IN form, so cold
+                    // pages, not scan CPU, dominate).
+                    stat("qpDangleExactRows",
+                         exactRows.count)
                     for row in exactRows
                     where row.score >= floor {
                         out.append(SpanWord(

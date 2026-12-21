@@ -1333,6 +1333,9 @@ final class Engine {
     func frequencyScoreIsNeutral(_ code: String,
                                   _ word: String,
                                   _ stored: Int) -> Bool {
+        if Self.symbolFrequency(word, stored) != nil {
+            return true
+        }
         let hash = rowHash(code, word)
         let overlay = currentOverlay()
         guard overlay.contains(hash) else {
@@ -1370,6 +1373,15 @@ final class Engine {
     }
 
     func frequencyScore(_ code: String, _ word: String, _ stored: Int) -> Int {
+        // Symbol rows never carry frequency evidence,
+        // whatever the code length: the four
+        // single-syllable symbols （· ° ∠ ㇏, stored
+        // 8650) escaped the neutral flattening through
+        // the code.count <= 2 exemption below and the
+        // beam composed ㇏我也 / 问° (2026-12-21 log).
+        if let symbol = Self.symbolFrequency(word, stored) {
+            return symbol
+        }
         let hash = rowHash(code, word)
         let overlay = currentOverlay()
         guard overlay.contains(hash) else {

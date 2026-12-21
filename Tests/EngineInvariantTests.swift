@@ -205,6 +205,27 @@ final class EngineInvariantTests: XCTestCase {
             baseVersion: "2026.12.18.1"))
     }
 
+    func testFrequencyScore_shortCodeSymbol_neutral() {
+        // Single-syllable symbols （· ° ∠ ㇏, stored
+        // 8650) must not carry addon priority as
+        // frequency: the beam composed ㇏我也.
+        for (code, word) in [("na", "㇏"), ("du", "°"),
+                             ("dm", "·"), ("jc", "∠")] {
+            let score = Engine.shared.frequencyScore(
+                code, word, 8650)
+            XCTAssertLessThan(
+                score, 4000, "\(word) freq \(score)")
+            XCTAssertTrue(
+                Engine.shared.frequencyScoreIsNeutral(
+                    code, word, 8650))
+        }
+        // Daily single char above the ceiling keeps
+        // its frequency (Han, not a symbol).
+        XCTAssertEqual(
+            Engine.shared.frequencyScore("de", "的", 7886),
+            7886)
+    }
+
     func testUnionBranches_chunkSize_picksClass() {
         XCTAssertEqual(QuanpinEngine.unionBranches(1), 16)
         XCTAssertEqual(QuanpinEngine.unionBranches(16), 16)
