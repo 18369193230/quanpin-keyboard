@@ -76,4 +76,61 @@ final class CatPawTests: XCTestCase {
             cat.armBackClipLayer.frame.width,
             390, accuracy: 0.01)
     }
+
+    // Sign mode (user 2026-12-21): board shows the
+    // pressed key's face title; titleless keys show
+    // 喵, never a blank board; long titles cap at 3.
+    func testCatPaw_signText_titleCases() {
+        XCTAssertEqual(
+            CatPawView.signText(for: "Q"), "Q")
+        XCTAssertEqual(
+            CatPawView.signText(for: "⌫"), "⌫")
+        XCTAssertEqual(
+            CatPawView.signText(for: nil), "喵")
+        XCTAssertEqual(
+            CatPawView.signText(for: "  "), "喵")
+        XCTAssertEqual(
+            CatPawView.signText(for: "空格键面"), "空格键")
+    }
+
+    func testCatPaw_signMode_boardShowsTitleAndStopCleans() {
+        let cat = CatPawView(
+            frame: CGRect(x: 0, y: 0, width: 390,
+                          height: 260))
+        cat.start(style: .orange, mode: .sign)
+        cat.pat(keyFrame: CGRect(x: 40, y: 160,
+                                 width: 36, height: 44),
+                title: "a")
+        XCTAssertEqual(cat.mode, .sign)
+        XCTAssertEqual(
+            cat.signTextLayer.string as? String, "a")
+        XCTAssertTrue(
+            cat.signLayer.superlayer === cat.armContainer)
+        // Rapid press swaps the letter in place.
+        cat.pat(keyFrame: CGRect(x: 320, y: 160,
+                                 width: 36, height: 44),
+                title: "P")
+        XCTAssertEqual(
+            cat.signTextLayer.string as? String, "P")
+        cat.stop()
+        XCTAssertNil(cat.signLayer.superlayer)
+        XCTAssertNil(cat.signTextLayer.string)
+        XCTAssertEqual(cat.signLayer.opacity, 0)
+    }
+
+    func testCatPaw_patMode_boardStaysHidden() {
+        let cat = CatPawView(
+            frame: CGRect(x: 0, y: 0, width: 390,
+                          height: 260))
+        cat.start(style: .orange)
+        defer { cat.stop() }
+        XCTAssertEqual(cat.mode, .pat)
+        cat.pat(keyFrame: CGRect(x: 40, y: 160,
+                                 width: 36, height: 44),
+                title: "a")
+        XCTAssertNil(cat.signTextLayer.string)
+        XCTAssertEqual(cat.signLayer.opacity, 0)
+        XCTAssertNil(
+            cat.signLayer.animation(forKey: "signPos"))
+    }
 }

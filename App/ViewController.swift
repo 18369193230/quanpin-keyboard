@@ -60,6 +60,7 @@ private struct HomeView: View {
     @State private var leavesStyle = Settings.fallingLeavesStyle
     @State private var catPaw = Settings.catPaw
     @State private var catPawStyle = Settings.catPawStyle
+    @State private var catPawMode = Settings.catPawMode
     @State private var requestStatus = ""
     @State private var dictionaries: [CloudDictionary] = []
     @State private var dictionaryStatus: [String: String] = [:]
@@ -1027,6 +1028,13 @@ private struct HomeView: View {
                     .onChange(of: catPawStyle) { value in
                         Settings.catPawStyle = value
                     }
+                    Picker("小猫动作", selection: $catPawMode) {
+                        Text("伸手拍键").tag("pat")
+                        Text("举牌").tag("sign")
+                    }
+                    .onChange(of: catPawMode) { value in
+                        Settings.catPawMode = value
+                    }
                 }
             } header: {
                 Text("外观")
@@ -1107,6 +1115,7 @@ private struct HomeView: View {
             leavesStyle = Settings.fallingLeavesStyle
             catPaw = Settings.catPaw
             catPawStyle = Settings.catPawStyle
+            catPawMode = Settings.catPawMode
             bgEnabled = Settings.keyboardBackgroundEnabled
                 && KeyboardBackground.exists
             bgDim = Settings.keyboardBackgroundDim

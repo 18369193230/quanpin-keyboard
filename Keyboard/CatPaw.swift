@@ -52,6 +52,24 @@ enum CatPawStyle: String, CaseIterable {
     }
 }
 
+/// What the cat does on a press (user 2026-12-21):
+/// pat = reach out and pat the pressed key (the
+/// original behaviour, default); sign = raise the
+/// nearer arm beside the head holding a sign that
+/// shows the pressed key's face title. Both ride
+/// the same arm swing/length/head-tilt/gaze
+/// machinery -- sign only retargets the paw tip
+/// from the key center to the sign grip and adds
+/// the sign layer itself.
+enum CatPawMode: String {
+    case pat
+    case sign
+
+    static var saved: CatPawMode {
+        CatPawMode(rawValue: Settings.catPawMode) ?? .pat
+    }
+}
+
 /// One cat perched on the keyboard's top edge, both
 /// short front legs resting on the top row. Every key
 /// press swings the nearer arm around its shoulder
@@ -96,6 +114,7 @@ enum CatPawStyle: String, CaseIterable {
 /// pat proceeds in the same beat.
 final class CatPawView: UIView {
     private(set) var style: CatPawStyle = .orange
+    private(set) var mode: CatPawMode = .pat
     private var hasStarted = false
     private var isRunning = false
     private var builtWidth: CGFloat = 0
@@ -142,6 +161,17 @@ final class CatPawView: UIView {
     private let pupilGroup = CALayer()
     private let pupilLayer = CAShapeLayer()
     private let highlightDotLayer = CAShapeLayer()
+    /// Sign mode's board: one rounded layer + one
+    /// text layer, resident while running, only the
+    /// string changes per press. It lives in
+    /// armContainer (so the duck/wake sink carries
+    /// it with the arm) but outside armFlipLayer
+    /// and outside the rotating arm container, so
+    /// it stays upright and readable; its position
+    /// keyframes track the paw tip's arc endpoints.
+    /// Internal so tests can assert text/cleanup.
+    let signLayer = CALayer()
+    let signTextLayer = CATextLayer()
 
     private let armAngleAnimation = CAKeyframeAnimation(
         keyPath: "transform.rotation.z")
@@ -172,6 +202,13 @@ final class CatPawView: UIView {
         keyPath: "transform")
     private let fadeAnimation = CABasicAnimation(
         keyPath: "opacity")
+    /// Sign raise/hold/lower, same keyTimes and
+    /// duration as the arm pat so board and paw
+    /// move in one beat.
+    private let signPositionAnimation =
+        CAKeyframeAnimation(keyPath: "position")
+    private let signFadeAnimation =
+        CAKeyframeAnimation(keyPath: "opacity")
 
     private var gazeOffset: CGPoint = .zero
     private var restoreWork: DispatchWorkItem?
@@ -321,7 +358,9 @@ final class CatPawView: UIView {
                           armLengthAnimation,
                           pawPositionAnimation,
                           pawScaleAnimation,
-                          headAngleAnimation] {
+                          headAngleAnimation,
+                          signPositionAnimation,
+                          signFadeAnimation] {
             animation.keyTimes = keyTimes
             animation.duration = 0.3
             animation.timingFunctions = [
@@ -351,6 +390,26 @@ final class CatPawView: UIView {
         fadeAnimation.duration = 0.6
         fadeAnimation.timingFunction = CAMediaTimingFunction(
             name: .easeInEaseOut)
+        // Board styling once; per press only the
+        // string, font size and animation values
+        // change. White board reads on any keyboard
+        // theme; text layer at screen scale so the
+        // letter stays crisp.
+        signLayer.backgroundColor = UIColor(
+            white: 1, alpha: 0.96).cgColor
+        signLayer.cornerRadius = 6
+        signLayer.borderWidth = 1.5
+        signLayer.borderColor = UIColor(
+            red: 0.85, green: 0.45, blue: 0.35,
+            alpha: 1).cgColor
+        signLayer.opacity = 0
+        signTextLayer.alignmentMode = .center
+        signTextLayer.foregroundColor = UIColor(
+            red: 0.16, green: 0.13, blue: 0.12,
+            alpha: 1).cgColor
+        signTextLayer.contentsScale =
+            UIScreen.main.scale
+        signLayer.addSublayer(signTextLayer)
     }
 
     required init?(coder: NSCoder) {
@@ -366,7 +425,8 @@ final class CatPawView: UIView {
         }
     }
 
-    func start(style newStyle: CatPawStyle) {
+    func start(style newStyle: CatPawStyle,
+               mode newMode: CatPawMode = .pat) {
         // Random resolves here, in the one existing
         // start path applyCatSetting calls on every
         // viewWillAppear: a different cat each appear
@@ -385,6 +445,13 @@ final class CatPawView: UIView {
         }
         let styleChanged = resolved != style
         style = resolved
+        mode = newMode
+        if mode != .sign {
+            // Mode switched away mid-flight: no board
+            // may linger over pat mode.
+            signLayer.removeAllAnimations()
+            signLayer.opacity = 0
+        }
         hasStarted = true
         isRunning = true
         isHidden = false
@@ -418,6 +485,7 @@ final class CatPawView: UIView {
                 armFlipLayer.addSublayer(armContainers[index])
             }
             armContainer.addSublayer(armFlipLayer)
+            armContainer.addSublayer(signLayer)
             layer.addSublayer(armContainer)
             pupilGroup.addSublayer(pupilLayer)
             pupilGroup.addSublayer(highlightDotLayer)
@@ -452,6 +520,10 @@ final class CatPawView: UIView {
         armContainer.transform = CATransform3DIdentity
         armContainer.mask = nil
         armContainer.removeFromSuperlayer()
+        signLayer.removeAllAnimations()
+        signLayer.opacity = 0
+        signLayer.removeFromSuperlayer()
+        signTextLayer.string = nil
         armFlipLayer.removeAllAnimations()
         armFlipLayer.transform = CATransform3DIdentity
         armFlipLayer.removeFromSuperlayer()
@@ -608,6 +680,18 @@ final class CatPawView: UIView {
         highlightLayer.fillColor = UIColor(
             red: 1.0, green: 0.45, blue: 0.62, alpha: 1).cgColor
         highlightLayer.opacity = 0
+        // Board size fixed; only its animated
+        // position moves. Model position/opacity are
+        // the lowered rest state (animations carry
+        // the raise), so relayout mid-raise is safe.
+        signLayer.bounds = CGRect(
+            x: 0, y: 0, width: 30, height: 24)
+        signTextLayer.frame = signLayer.bounds
+        if signLayer.animation(forKey: "signPos") == nil {
+            signLayer.position = signCenter(
+                grip: shoulder(side: 1))
+            signLayer.opacity = 0
+        }
         layoutPupils()
     }
 
@@ -686,7 +770,7 @@ final class CatPawView: UIView {
     /// paw tip itself never stretches or bends. Rapid
     /// presses redirect from the presentation values;
     /// nothing queues.
-    func pat(keyFrame: CGRect) {
+    func pat(keyFrame: CGRect, title: String? = nil) {
         guard isRunning, bounds.width > 0 else { return }
         // Wake first, same beat: the cat rises back
         // through the clip line while the pat proceeds.
@@ -700,19 +784,30 @@ final class CatPawView: UIView {
         let generation = patGeneration
         restoreWork?.cancel()
 
-        let target = CGPoint(x: keyFrame.midX, y: keyFrame.midY)
+        let keyTarget = CGPoint(
+            x: keyFrame.midX, y: keyFrame.midY)
+        let side: CGFloat = keyTarget.x < centerX ? -1 : 1
+        // Sign mode retargets the same swing: the
+        // paw tip goes to the board grip beside the
+        // head instead of the key center, and the
+        // cat stays front-facing (a turned cat
+        // holding a readable sign makes no sense);
+        // gaze and the key flash still track the
+        // pressed key.
+        let target = mode == .sign
+            ? signGrip(side: side) : keyTarget
         // Keys above the cat (top row) are patted
         // back-facing; everything at/below the
         // shoulders front-facing. The turn runs
         // alongside the pat, never before it.
-        let wantBack = target.y < shoulderY - 8
+        let wantBack = mode != .sign
+            && keyTarget.y < shoulderY - 8
         setFacing(back: wantBack)
         if wantBack {
             moveGaze(to: .zero, duration: 0.12)
         } else {
-            lookAt(keyCenter: target)
+            lookAt(keyCenter: keyTarget)
         }
-        let side: CGFloat = target.x < centerX ? -1 : 1
         let armIndex = side < 0 ? 0 : 1
         let container = armContainers[armIndex]
         let shaft = shaftLayers[armIndex]
@@ -854,6 +949,10 @@ final class CatPawView: UIView {
         highlightLayer.removeAnimation(forKey: "flash")
         highlightLayer.add(flashAnimation, forKey: "flash")
 
+        if mode == .sign {
+            showSign(side: side, title: title)
+        }
+
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.patGeneration == generation
             else { return }
@@ -864,6 +963,76 @@ final class CatPawView: UIView {
         restoreWork = work
         DispatchQueue.main.asyncAfter(
             deadline: .now() + 0.3, execute: work)
+    }
+
+    // MARK: - Sign mode board
+
+    /// Paw-tip grip beside the head on the pressed
+    /// key's side: far enough out that the 30pt
+    /// board clears the 48pt head, high enough that
+    /// the arm visibly raises instead of reaching.
+    private func signGrip(side: CGFloat) -> CGPoint {
+        CGPoint(x: centerX + side * 34,
+                y: catYOffset + 14)
+    }
+
+    /// Board center for a grip point: the paw tip
+    /// holds the board's bottom edge.
+    private func signCenter(grip: CGPoint) -> CGPoint {
+        CGPoint(x: grip.x, y: grip.y - 13)
+    }
+
+    /// Board text for a key-face title: the title
+    /// as shown (letters keep their face case,
+    /// function keys show their glyph/word, e.g.
+    /// ⌫ / 123 / 中), capped at 3 characters; a
+    /// titleless key (space) shows 喵 -- never a
+    /// blank board.
+    static func signText(for title: String?) -> String {
+        let trimmed = (title ?? "").trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        return trimmed.isEmpty
+            ? "喵" : String(trimmed.prefix(3))
+    }
+
+    /// Raise the board with the arm: same 0.3s
+    /// keyframe beat as the pat (out, hold, back),
+    /// position tracking the paw tip's endpoints,
+    /// opacity in/out with it. Rapid presses
+    /// redirect from the presentation position and
+    /// swap the letter immediately -- no queue, no
+    /// stale board.
+    private func showSign(side: CGFloat,
+                          title: String?) {
+        let text = Self.signText(for: title)
+        signTextLayer.string = text
+        signTextLayer.fontSize = text.count <= 1
+            ? 16 : (text.count == 2 ? 12 : 9)
+        let raised = signCenter(grip: signGrip(side: side))
+        let rest = signCenter(grip: CGPoint(
+            x: shoulder(side: side).x,
+            y: shoulderY + restLegLength))
+        let current = signLayer.presentation()?.position
+            ?? rest
+        let currentOpacity = signLayer.presentation()?
+            .opacity ?? 0
+        signPositionAnimation.values = [
+            NSValue(cgPoint: current),
+            NSValue(cgPoint: raised),
+            NSValue(cgPoint: raised),
+            NSValue(cgPoint: rest),
+        ]
+        signFadeAnimation.values = [
+            currentOpacity, 1, 1, 0,
+        ]
+        signLayer.position = rest
+        signLayer.opacity = 0
+        signLayer.removeAnimation(forKey: "signPos")
+        signLayer.removeAnimation(forKey: "signFade")
+        signLayer.add(signPositionAnimation,
+                      forKey: "signPos")
+        signLayer.add(signFadeAnimation,
+                      forKey: "signFade")
     }
 
     // MARK: - Turn around (top row = back-facing)

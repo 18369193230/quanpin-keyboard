@@ -26,13 +26,15 @@ extension KeyboardViewController {
                   self.expandOverlay.isHidden
             else { return }
             let frame = key.convert(key.bounds, to: self.view)
-            self.catView.pat(keyFrame: frame)
+            self.catView.pat(
+                keyFrame: frame,
+                title: (key as? KeyButton)?.titleText)
         }
     }
 
     func applyCatSetting() {
         if Settings.catPaw {
-            catView.start(style: .saved)
+            catView.start(style: .saved, mode: .saved)
             registerCatPatHook()
         } else {
             catView.stop()

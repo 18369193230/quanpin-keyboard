@@ -224,6 +224,13 @@ enum Settings {
         set { write(newValue, "cat_paw_style") }
     }
 
+    // "pat" (reach out and pat the key, default) or
+    // "sign" (raise a sign showing the pressed key).
+    static var catPawMode: String {
+        get { cached("cat_paw_mode") as? String ?? "pat" }
+        set { write(newValue, "cat_paw_mode") }
+    }
+
     /// 0 = unset (caller applies its default).
     static var keyboardHeight: Double {
         get { (cached("kb_height") as? NSNumber)?.doubleValue ?? 0 }

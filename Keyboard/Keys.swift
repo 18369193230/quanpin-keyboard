@@ -176,6 +176,9 @@ final class KeyButton: UIControl {
     deinit { PerfLog.liveKeys -= 1 }
 
     func setTitle(_ title: String) { mainLabel.text = title }
+    /// Current key-face title (case follows the face);
+    /// read by the cat sign mode on each press.
+    var titleText: String? { mainLabel.text }
     func setAlternate(_ alternate: String) {
         altLabel.text = alternate
     }
