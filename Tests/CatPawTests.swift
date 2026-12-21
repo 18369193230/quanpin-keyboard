@@ -106,6 +106,17 @@ final class CatPawTests: XCTestCase {
             cat.signTextLayer.string as? String, "a")
         XCTAssertTrue(
             cat.signLayer.superlayer === cat.armContainer)
+        // Both arms raise together (two-paw overhead
+        // board, user 2026-12-21), board bigger than
+        // the 48pt cat.
+        for arm in cat.armContainers {
+            XCTAssertNotNil(
+                arm.animation(forKey: "patSwing"))
+        }
+        XCTAssertGreaterThan(
+            cat.signLayer.bounds.width, 48)
+        XCTAssertGreaterThan(
+            cat.signLayer.bounds.height, 24)
         // Rapid press swaps the letter in place.
         cat.pat(keyFrame: CGRect(x: 320, y: 160,
                                  width: 36, height: 44),

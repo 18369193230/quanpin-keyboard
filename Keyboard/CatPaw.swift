@@ -54,13 +54,15 @@ enum CatPawStyle: String, CaseIterable {
 
 /// What the cat does on a press (user 2026-12-21):
 /// pat = reach out and pat the pressed key (the
-/// original behaviour, default); sign = raise the
-/// nearer arm beside the head holding a sign that
-/// shows the pressed key's face title. Both ride
-/// the same arm swing/length/head-tilt/gaze
-/// machinery -- sign only retargets the paw tip
-/// from the key center to the sign grip and adds
-/// the sign layer itself.
+/// original behaviour, default); sign = both arms
+/// raise overhead holding a big board that shows
+/// the pressed key's face title (user 2026-12-21:
+/// two paws, big board, over the head -- the
+/// one-paw beside-the-head version was too small).
+/// Both ride the same arm swing/length/head-tilt/
+/// gaze machinery -- sign only retargets both paw
+/// tips from the key center to the board grips and
+/// adds the sign layer itself.
 enum CatPawMode: String {
     case pat
     case sign
@@ -147,7 +149,9 @@ final class CatPawView: UIView {
     /// Per arm: a container at the shoulder (rotation),
     /// a shaft layer (length scale) and a paw-tip layer
     /// (position along the arm, shape never stretches).
-    private let armContainers = [CALayer(), CALayer()]
+    // Internal so tests can assert both arms swing
+    // in sign mode.
+    let armContainers = [CALayer(), CALayer()]
     private let shaftLayers = [CALayer(), CALayer()]
     private let pawLayers = [CALayer(), CALayer()]
     let headClipView = UIView()
@@ -173,14 +177,23 @@ final class CatPawView: UIView {
     let signLayer = CALayer()
     let signTextLayer = CATextLayer()
 
-    private let armAngleAnimation = CAKeyframeAnimation(
-        keyPath: "transform.rotation.z")
-    private let armLengthAnimation = CAKeyframeAnimation(
-        keyPath: "transform.scale.y")
-    private let pawPositionAnimation = CAKeyframeAnimation(
-        keyPath: "position.y")
-    private let pawScaleAnimation = CAKeyframeAnimation(
-        keyPath: "transform.scale.y")
+    /// Swing-out/hold/settle animations per arm
+    /// (rotation, shaft scale, paw position, paw
+    /// scale), preallocated like the return sets:
+    /// pat swings one arm, sign swings both at once
+    /// with mirrored values, so each arm needs its
+    /// own objects -- one shared set cannot carry
+    /// two value lists.
+    private let armSwingAnimations: [[CAKeyframeAnimation]] = [
+        [CAKeyframeAnimation(keyPath: "transform.rotation.z"),
+         CAKeyframeAnimation(keyPath: "transform.scale.y"),
+         CAKeyframeAnimation(keyPath: "position.y"),
+         CAKeyframeAnimation(keyPath: "transform.scale.y")],
+        [CAKeyframeAnimation(keyPath: "transform.rotation.z"),
+         CAKeyframeAnimation(keyPath: "transform.scale.y"),
+         CAKeyframeAnimation(keyPath: "position.y"),
+         CAKeyframeAnimation(keyPath: "transform.scale.y")],
+    ]
     /// Return-to-rest animations per arm (rotation,
     /// shaft scale, paw position, paw scale), preallocated
     /// so interrupting the other arm allocates nothing.
@@ -339,6 +352,13 @@ final class CatPawView: UIView {
     /// under the line.
     private let duckSink: CGFloat = 31.75
     private let idleDelay: TimeInterval = 1.2
+    /// Sign board: deliberately bigger than the
+    /// 48pt cat, held overhead with its bottom edge
+    /// just above the ears (catYOffset) and both
+    /// paw tips gripping that edge inset from the
+    /// corners, like holding it up.
+    private let signSize = CGSize(width: 68, height: 42)
+    private var signGripY: CGFloat { catYOffset - 4 }
 
     private func shoulder(side: CGFloat) -> CGPoint {
         CGPoint(x: centerX + side * shoulderDX, y: shoulderY)
@@ -354,13 +374,10 @@ final class CatPawView: UIView {
         // easeOut/easeIn, no overshoot or spring, the
         // arm only rotates around the shoulder.
         let keyTimes: [NSNumber] = [0, 0.4, 0.58, 1]
-        for animation in [armAngleAnimation,
-                          armLengthAnimation,
-                          pawPositionAnimation,
-                          pawScaleAnimation,
-                          headAngleAnimation,
-                          signPositionAnimation,
-                          signFadeAnimation] {
+        for animation in armSwingAnimations.flatMap({ $0 })
+            + [headAngleAnimation,
+               signPositionAnimation,
+               signFadeAnimation] {
             animation.keyTimes = keyTimes
             animation.duration = 0.3
             animation.timingFunctions = [
@@ -397,8 +414,8 @@ final class CatPawView: UIView {
         // letter stays crisp.
         signLayer.backgroundColor = UIColor(
             white: 1, alpha: 0.96).cgColor
-        signLayer.cornerRadius = 6
-        signLayer.borderWidth = 1.5
+        signLayer.cornerRadius = 9
+        signLayer.borderWidth = 2
         signLayer.borderColor = UIColor(
             red: 0.85, green: 0.45, blue: 0.35,
             alpha: 1).cgColor
@@ -685,11 +702,10 @@ final class CatPawView: UIView {
         // the lowered rest state (animations carry
         // the raise), so relayout mid-raise is safe.
         signLayer.bounds = CGRect(
-            x: 0, y: 0, width: 30, height: 24)
+            origin: .zero, size: signSize)
         signTextLayer.frame = signLayer.bounds
         if signLayer.animation(forKey: "signPos") == nil {
-            signLayer.position = signCenter(
-                grip: shoulder(side: 1))
+            signLayer.position = signRestCenter
             signLayer.opacity = 0
         }
         layoutPupils()
@@ -787,19 +803,14 @@ final class CatPawView: UIView {
         let keyTarget = CGPoint(
             x: keyFrame.midX, y: keyFrame.midY)
         let side: CGFloat = keyTarget.x < centerX ? -1 : 1
-        // Sign mode retargets the same swing: the
-        // paw tip goes to the board grip beside the
-        // head instead of the key center, and the
-        // cat stays front-facing (a turned cat
-        // holding a readable sign makes no sense);
-        // gaze and the key flash still track the
-        // pressed key.
-        let target = mode == .sign
-            ? signGrip(side: side) : keyTarget
         // Keys above the cat (top row) are patted
         // back-facing; everything at/below the
         // shoulders front-facing. The turn runs
-        // alongside the pat, never before it.
+        // alongside the pat, never before it. Sign
+        // mode stays front-facing (a turned cat
+        // holding a readable board makes no sense);
+        // gaze and the key flash still track the
+        // pressed key.
         let wantBack = mode != .sign
             && keyTarget.y < shoulderY - 8
         setFacing(back: wantBack)
@@ -808,130 +819,35 @@ final class CatPawView: UIView {
         } else {
             lookAt(keyCenter: keyTarget)
         }
-        let armIndex = side < 0 ? 0 : 1
-        let container = armContainers[armIndex]
-        let shaft = shaftLayers[armIndex]
-        let paw = pawLayers[armIndex]
-        let origin = shoulder(side: side)
-        // Rotation.z turns the down vector to
-        // (-sin, cos), so pointing at the key takes
-        // theta = atan2(-dx, dy). No swing clamp: the
-        // paw must reach far keys too, and the cropped
-        // root stays buried under the head at any angle.
-        let dx = target.x - origin.x
-        let dy = target.y - origin.y
-        let swing = atan2(-dx, dy)
-        // Shaft stretches so the paw tip lands on the
-        // key center; the paw itself never stretches.
-        let reach = max(restLegLength, hypot(dx, dy))
-        let shaftScale = max(restShaftScale,
-            (reach - pawHeight) / shaftHeight)
-        let pawY = shaftHeight * shaftScale
-        // Redirect from the arm's actual presentation
-        // values, not from rest or the last target:
-        // restarting elsewhere made the hand teleport
-        // (user 2026-12-15).
-        let restAngle = -side * restSplay
-        let startAngle = container.presentation()?
-            .value(forKeyPath: "transform.rotation.z")
-            as? CGFloat ?? restAngle
-        let startScale = shaft.presentation()?
-            .value(forKeyPath: "transform.scale.y")
-            as? CGFloat ?? restShaftScale
-        let startPawY = paw.presentation()?.position.y
-            ?? shaftHeight * restShaftScale
-        let startPawScale = paw.presentation()?
-            .value(forKeyPath: "transform.scale.y")
-            as? CGFloat ?? restPawScale
-        armAngleAnimation.values = [
-            startAngle, swing, swing, restAngle,
-        ]
-        armLengthAnimation.values = [
-            startScale, shaftScale, shaftScale,
-            restShaftScale,
-        ]
-        pawPositionAnimation.values = [
-            startPawY, pawY, pawY,
-            shaftHeight * restShaftScale,
-        ]
-        pawScaleAnimation.values = [
-            startPawScale, 1, 1, restPawScale,
-        ]
-        container.transform = CATransform3DMakeRotation(
-            restAngle, 0, 0, 1)
-        container.removeAnimation(forKey: "patSwing")
-        container.add(armAngleAnimation, forKey: "patSwing")
-        shaft.transform = CATransform3DMakeScale(
-            1, restShaftScale, 1)
-        shaft.removeAnimation(forKey: "patLength")
-        shaft.add(armLengthAnimation, forKey: "patLength")
-        paw.position = CGPoint(
-            x: 0, y: shaftHeight * restShaftScale)
-        paw.transform = CATransform3DMakeScale(
-            1, restPawScale, 1)
-        paw.removeAnimation(forKey: "patPawY")
-        paw.removeAnimation(forKey: "patPawScale")
-        paw.add(pawPositionAnimation, forKey: "patPawY")
-        paw.add(pawScaleAnimation, forKey: "patPawScale")
-        // The other arm, if it was mid-pat from the
-        // previous press, settles back to its short
-        // rest leg instead of snapping.
-        let otherIndex = 1 - armIndex
-        let otherSide: CGFloat = side < 0 ? 1 : -1
-        let other = armContainers[otherIndex]
-        if other.animation(forKey: "patSwing") != nil {
-            let returns = armReturnAnimations[otherIndex]
-            let layers: [CALayer] = [
-                other, shaftLayers[otherIndex],
-                pawLayers[otherIndex], pawLayers[otherIndex],
-            ]
-            let froms: [CGFloat] = [
-                other.presentation()?
-                    .value(forKeyPath: "transform.rotation.z")
-                    as? CGFloat ?? -otherSide * restSplay,
-                shaftLayers[otherIndex].presentation()?
-                    .value(forKeyPath: "transform.scale.y")
-                    as? CGFloat ?? restShaftScale,
-                pawLayers[otherIndex].presentation()?
-                    .position.y
-                    ?? shaftHeight * restShaftScale,
-                pawLayers[otherIndex].presentation()?
-                    .value(forKeyPath: "transform.scale.y")
-                    as? CGFloat ?? restPawScale,
-            ]
-            let tos: [CGFloat] = [
-                -otherSide * restSplay, restShaftScale,
-                shaftHeight * restShaftScale, restPawScale,
-            ]
-            for i in 0..<4 {
-                returns[i].fromValue = froms[i]
-                returns[i].toValue = tos[i]
+        if mode == .sign {
+            // Both arms up, paw tips on the board's
+            // bottom edge; same swing machinery,
+            // mirrored targets.
+            for (index, armSide) in
+                [(0, CGFloat(-1)), (1, CGFloat(1))] {
+                swingArm(index: index, side: armSide,
+                         target: signGrip(side: armSide))
             }
-            other.transform = CATransform3DMakeRotation(
-                tos[0], 0, 0, 1)
-            shaftLayers[otherIndex].transform =
-                CATransform3DMakeScale(1, restShaftScale, 1)
-            pawLayers[otherIndex].position = CGPoint(
-                x: 0, y: tos[2])
-            pawLayers[otherIndex].transform =
-                CATransform3DMakeScale(1, restPawScale, 1)
-            for key in ["patSwing", "patLength",
-                        "patPawY", "patPawScale",
-                        "patReturn"] {
-                for layer in layers {
-                    layer.removeAnimation(forKey: key)
-                }
-            }
-            for i in 0..<4 {
-                layers[i].add(returns[i],
-                              forKey: "patReturn\(i)")
+            showSign(title: title)
+        } else {
+            let armIndex = side < 0 ? 0 : 1
+            swingArm(index: armIndex, side: side,
+                     target: keyTarget)
+            // The other arm, if it was mid-pat from
+            // the previous press, settles back to
+            // its short rest leg instead of snapping.
+            let otherIndex = 1 - armIndex
+            if armContainers[otherIndex]
+                .animation(forKey: "patSwing") != nil {
+                returnArm(index: otherIndex,
+                          side: -side)
             }
         }
         // Head tilts around the neck toward the key,
         // proportional to horizontal distance. Positive
         // rotation.z tips the top of the head right.
         let tilt = max(-1, min(1,
-            (target.x - centerX)
+            (keyTarget.x - centerX)
                 / max(1, max(centerX,
                              bounds.width - centerX))))
             * maxHeadTilt
@@ -949,9 +865,6 @@ final class CatPawView: UIView {
         highlightLayer.removeAnimation(forKey: "flash")
         highlightLayer.add(flashAnimation, forKey: "flash")
 
-        if mode == .sign {
-            showSign(side: side, title: title)
-        }
 
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.patGeneration == generation
@@ -965,21 +878,155 @@ final class CatPawView: UIView {
             deadline: .now() + 0.3, execute: work)
     }
 
-    // MARK: - Sign mode board
-
-    /// Paw-tip grip beside the head on the pressed
-    /// key's side: far enough out that the 30pt
-    /// board clears the 48pt head, high enough that
-    /// the arm visibly raises instead of reaching.
-    private func signGrip(side: CGFloat) -> CGPoint {
-        CGPoint(x: centerX + side * 34,
-                y: catYOffset + 14)
+    /// Swing one arm around its shoulder so the paw
+    /// tip lands on `target`, hold, settle back to
+    /// the short rest leg. The shaft stretches along
+    /// its length; the paw tip itself never stretches
+    /// or bends. Redirects from the presentation
+    /// values, so rapid presses never teleport the
+    /// hand (user 2026-12-15). Pat calls this for the
+    /// nearer arm, sign for both.
+    private func swingArm(index: Int, side: CGFloat,
+                          target: CGPoint) {
+        let container = armContainers[index]
+        let shaft = shaftLayers[index]
+        let paw = pawLayers[index]
+        let origin = shoulder(side: side)
+        // Rotation.z turns the down vector to
+        // (-sin, cos), so pointing at the target
+        // takes theta = atan2(-dx, dy). No swing
+        // clamp: the paw must reach far keys and
+        // overhead grips alike, and the cropped root
+        // stays buried under the head at any angle.
+        let dx = target.x - origin.x
+        let dy = target.y - origin.y
+        let swing = atan2(-dx, dy)
+        let reach = max(restLegLength, hypot(dx, dy))
+        let shaftScale = max(restShaftScale,
+            (reach - pawHeight) / shaftHeight)
+        let pawY = shaftHeight * shaftScale
+        let restAngle = -side * restSplay
+        let animations = armSwingAnimations[index]
+        animations[0].values = [
+            container.presentation()?
+                .value(forKeyPath: "transform.rotation.z")
+                as? CGFloat ?? restAngle,
+            swing, swing, restAngle,
+        ]
+        animations[1].values = [
+            shaft.presentation()?
+                .value(forKeyPath: "transform.scale.y")
+                as? CGFloat ?? restShaftScale,
+            shaftScale, shaftScale, restShaftScale,
+        ]
+        animations[2].values = [
+            paw.presentation()?.position.y
+                ?? shaftHeight * restShaftScale,
+            pawY, pawY, shaftHeight * restShaftScale,
+        ]
+        animations[3].values = [
+            paw.presentation()?
+                .value(forKeyPath: "transform.scale.y")
+                as? CGFloat ?? restPawScale,
+            1, 1, restPawScale,
+        ]
+        container.transform = CATransform3DMakeRotation(
+            restAngle, 0, 0, 1)
+        shaft.transform = CATransform3DMakeScale(
+            1, restShaftScale, 1)
+        paw.position = CGPoint(
+            x: 0, y: shaftHeight * restShaftScale)
+        paw.transform = CATransform3DMakeScale(
+            1, restPawScale, 1)
+        let layers: [CALayer] = [
+            container, shaft, paw, paw,
+        ]
+        for key in ["patSwing", "patLength",
+                    "patPawY", "patPawScale",
+                    "patReturn0", "patReturn1",
+                    "patReturn2", "patReturn3"] {
+            for layer in layers {
+                layer.removeAnimation(forKey: key)
+            }
+        }
+        for (i, key) in ["patSwing", "patLength",
+                         "patPawY", "patPawScale"]
+            .enumerated() {
+            layers[i].add(animations[i], forKey: key)
+        }
     }
 
-    /// Board center for a grip point: the paw tip
-    /// holds the board's bottom edge.
-    private func signCenter(grip: CGPoint) -> CGPoint {
-        CGPoint(x: grip.x, y: grip.y - 13)
+    /// Settle one arm back to its rest leg from its
+    /// presentation values (pat mode's other arm).
+    private func returnArm(index: Int, side: CGFloat) {
+        let returns = armReturnAnimations[index]
+        let layers: [CALayer] = [
+            armContainers[index], shaftLayers[index],
+            pawLayers[index], pawLayers[index],
+        ]
+        let froms: [CGFloat] = [
+            armContainers[index].presentation()?
+                .value(forKeyPath: "transform.rotation.z")
+                as? CGFloat ?? -side * restSplay,
+            shaftLayers[index].presentation()?
+                .value(forKeyPath: "transform.scale.y")
+                as? CGFloat ?? restShaftScale,
+            pawLayers[index].presentation()?.position.y
+                ?? shaftHeight * restShaftScale,
+            pawLayers[index].presentation()?
+                .value(forKeyPath: "transform.scale.y")
+                as? CGFloat ?? restPawScale,
+        ]
+        let tos: [CGFloat] = [
+            -side * restSplay, restShaftScale,
+            shaftHeight * restShaftScale, restPawScale,
+        ]
+        for i in 0..<4 {
+            returns[i].fromValue = froms[i]
+            returns[i].toValue = tos[i]
+        }
+        armContainers[index].transform =
+            CATransform3DMakeRotation(tos[0], 0, 0, 1)
+        shaftLayers[index].transform =
+            CATransform3DMakeScale(1, restShaftScale, 1)
+        pawLayers[index].position = CGPoint(
+            x: 0, y: tos[2])
+        pawLayers[index].transform =
+            CATransform3DMakeScale(1, restPawScale, 1)
+        for key in ["patSwing", "patLength",
+                    "patPawY", "patPawScale",
+                    "patReturn0", "patReturn1",
+                    "patReturn2", "patReturn3"] {
+            for layer in layers {
+                layer.removeAnimation(forKey: key)
+            }
+        }
+        for i in 0..<4 {
+            layers[i].add(returns[i],
+                          forKey: "patReturn\(i)")
+        }
+    }
+
+    // MARK: - Sign mode board
+
+    /// Paw-tip grip on the board's bottom edge,
+    /// inset from the corner on that side: both
+    /// grips overhead, board bottom just above the
+    /// ears.
+    private func signGrip(side: CGFloat) -> CGPoint {
+        CGPoint(x: centerX + side * 24, y: signGripY)
+    }
+
+    /// Board center held overhead / lowered at rest
+    /// (in front of the chest, faded out).
+    private var signRaisedCenter: CGPoint {
+        CGPoint(x: centerX,
+                y: signGripY - signSize.height / 2)
+    }
+    private var signRestCenter: CGPoint {
+        CGPoint(x: centerX,
+                y: shoulderY + restLegLength
+                    - signSize.height / 2)
     }
 
     /// Board text for a key-face title: the title
@@ -995,37 +1042,37 @@ final class CatPawView: UIView {
             ? "喵" : String(trimmed.prefix(3))
     }
 
-    /// Raise the board with the arm: same 0.3s
-    /// keyframe beat as the pat (out, hold, back),
-    /// position tracking the paw tip's endpoints,
-    /// opacity in/out with it. Rapid presses
-    /// redirect from the presentation position and
-    /// swap the letter immediately -- no queue, no
-    /// stale board.
-    private func showSign(side: CGFloat,
-                          title: String?) {
+    /// Raise the board overhead with both arms:
+    /// same 0.3s keyframe beat as the pat (out,
+    /// hold, back). Rapid presses redirect from the
+    /// presentation position and swap the letter
+    /// immediately -- no queue, no stale board.
+    private func showSign(title: String?) {
         let text = Self.signText(for: title)
         signTextLayer.string = text
         signTextLayer.fontSize = text.count <= 1
-            ? 16 : (text.count == 2 ? 12 : 9)
-        let raised = signCenter(grip: signGrip(side: side))
-        let rest = signCenter(grip: CGPoint(
-            x: shoulder(side: side).x,
-            y: shoulderY + restLegLength))
+            ? 26 : (text.count == 2 ? 20 : 15)
+        // CATextLayer top-aligns; center the line
+        // in the board by insetting its frame.
+        let lineHeight = signTextLayer.fontSize * 1.2
+        signTextLayer.frame = CGRect(
+            x: 0,
+            y: (signSize.height - lineHeight) / 2,
+            width: signSize.width, height: lineHeight)
         let current = signLayer.presentation()?.position
-            ?? rest
+            ?? signRestCenter
         let currentOpacity = signLayer.presentation()?
             .opacity ?? 0
         signPositionAnimation.values = [
             NSValue(cgPoint: current),
-            NSValue(cgPoint: raised),
-            NSValue(cgPoint: raised),
-            NSValue(cgPoint: rest),
+            NSValue(cgPoint: signRaisedCenter),
+            NSValue(cgPoint: signRaisedCenter),
+            NSValue(cgPoint: signRestCenter),
         ]
         signFadeAnimation.values = [
             currentOpacity, 1, 1, 0,
         ]
-        signLayer.position = rest
+        signLayer.position = signRestCenter
         signLayer.opacity = 0
         signLayer.removeAnimation(forKey: "signPos")
         signLayer.removeAnimation(forKey: "signFade")
