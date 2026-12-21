@@ -94,6 +94,9 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
         let delete = UIButton(type: .system)
         delete.setImage(UIImage(systemName: "delete.left"), for: .normal)
         delete.tintColor = .secondaryLabel
+        // 1% fill: transparent frames pass touches through
+        // in the extension (see clearAssocButton).
+        delete.backgroundColor = UIColor(white: 0, alpha: 0.01)
         delete.addAction(UIAction { [weak self] _ in self?.onDelete?() },
                          for: .touchUpInside)
         delete.widthAnchor.constraint(equalToConstant: 52).isActive = true
@@ -142,7 +145,8 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
         for (i, button) in categoryButtons.enumerated() {
             button.tintColor = i == index ? .label : .tertiaryLabel
             button.backgroundColor = i == index
-                ? UIColor(white: 1, alpha: 0.12) : .clear
+                ? UIColor(white: 1, alpha: 0.12)
+                : UIColor(white: 0, alpha: 0.01)
             button.layer.cornerRadius = 17
         }
         collectionView.reloadData()
@@ -1522,6 +1526,7 @@ final class SymbolPanelView: UIView {
             button.setTitle(label, for: .normal)
             button.titleLabel?.font = .systemFont(ofSize: 17)
             button.setTitleColor(.label, for: .normal)
+            button.backgroundColor = UIColor(white: 0, alpha: 0.01)
             button.layer.cornerRadius = 8
             button.tag = index
             button.addTarget(self, action: #selector(categoryTapped(_:)),
@@ -1535,6 +1540,7 @@ final class SymbolPanelView: UIView {
         delete.setTitle("⌫", for: .normal)
         delete.titleLabel?.font = .systemFont(ofSize: 20)
         delete.setTitleColor(.label, for: .normal)
+        delete.backgroundColor = UIColor(white: 0, alpha: 0.01)
         delete.addAction(UIAction { [weak self] _ in self?.onDelete?() },
                          for: .touchUpInside)
         delete.translatesAutoresizingMaskIntoConstraints = false
@@ -1598,6 +1604,12 @@ final class SymbolPanelView: UIView {
             button.layer.shadowOffset = CGSize(width: 0, height: 1)
             button.layer.shadowOpacity = 0.15
             button.layer.shadowRadius = 0
+        } else {
+            // Unboxed (quick row incl. its x close): 1% fill
+            // so the whole frame takes touches; transparent
+            // frames pass through in the extension (same
+            // mechanism as clearAssocButton in VC+TopBar).
+            button.backgroundColor = UIColor(white: 0, alpha: 0.01)
         }
         return button
     }

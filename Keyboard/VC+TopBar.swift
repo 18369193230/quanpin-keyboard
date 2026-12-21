@@ -101,11 +101,18 @@ extension KeyboardViewController {
         // pinned to the top bar itself, so the tappable area cannot
         // shrink with the strip's constraint state.
         expandButton.isUserInteractionEnabled = false
-        let clearConfig = UIImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+        let clearConfig = UIImage.SymbolConfiguration(pointSize: 15, weight: .regular)
         clearAssocButton.setImage(
             UIImage(systemName: "xmark.circle.fill", withConfiguration: clearConfig),
             for: .normal)
         clearAssocButton.tintColor = .tertiaryLabel
+        // 1% fill like expandTouchOverlay/collapse: a fully
+        // transparent button frame passes touches to the host
+        // app in the extension, so only taps landing exactly
+        // on the 12pt glyph registered (device: clear x
+        // "sometimes" dead). The fill makes the whole 48x54
+        // frame a real touch target.
+        clearAssocButton.backgroundColor = UIColor(white: 0, alpha: 0.01)
         clearAssocButton.isHidden = true
         if !persistentActionsInstalled {
             clearAssocButton.addAction(UIAction { [weak self] _ in
@@ -234,6 +241,9 @@ extension KeyboardViewController {
             button.setTitle(mark, for: .normal)
             button.titleLabel?.font = .systemFont(ofSize: 20)
             button.tintColor = KeyStyle.keyColor ?? .label
+            // Same 1% fill as clearAssocButton: transparent
+            // frames pass touches through in the extension.
+            button.backgroundColor = UIColor(white: 0, alpha: 0.01)
             button.addAction(UIAction { [weak self] _ in
                 guard let self else { return }
                 self.feedback()
@@ -256,6 +266,7 @@ extension KeyboardViewController {
         dismissPunct.setTitle("×", for: .normal)
         dismissPunct.titleLabel?.font = .systemFont(ofSize: 24)
         dismissPunct.tintColor = .secondaryLabel
+        dismissPunct.backgroundColor = UIColor(white: 0, alpha: 0.01)
         dismissPunct.widthAnchor.constraint(equalToConstant: 52).isActive = true
         dismissPunct.addAction(UIAction { [weak self] _ in
             guard let self else { return }
