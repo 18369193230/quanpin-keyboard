@@ -110,5 +110,58 @@ final class DictionaryIndexTests: XCTestCase {
                   "SELECT count(*) FROM sqlite_master"
                       + " WHERE type='index'"),
             ["4"])
+
+        // Fresh imports build covering pinyin/initials
+        // indexes (every quanpin lane selects
+        // code/pinyin/word/score; index-only probes
+        // avoid scattered cold table pages on device).
+        let defs = query(db.path,
+            "SELECT name || ':' || sql FROM sqlite_master"
+                + " WHERE type='index' ORDER BY name")
+        XCTAssertTrue(defs.contains {
+            $0.hasPrefix("idx_qp_pinyin:")
+                && $0.contains("code")
+                && $0.contains("word")
+        }, "\(defs)")
+        XCTAssertTrue(defs.contains {
+            $0.hasPrefix("idx_qp_initials:")
+                && $0.contains("code")
+                && $0.contains("pinyin")
+                && $0.contains("word")
+        }, "\(defs)")
+    }
+
+    /// A pack imported before the covering indexes
+    /// keeps its old definitions: ensureWordIndex
+    /// checks existence by name and must never rebuild
+    /// on the keyboard open path (a two-index rebuild
+    /// over 2.79M rows would block typing); covering
+    /// arrives with the next pack import.
+    func testEnsureWordIndexLeavesOldDefinitionsAlone()
+        throws {
+        let bundle = Bundle(for: DictionaryIndexTests.self)
+        let fixture = try XCTUnwrap(bundle.url(
+            forResource: "fixture_dict", withExtension: "db"))
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(
+                "dict-index-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let db = dir.appendingPathComponent("pack.db")
+        try FileManager.default.copyItem(at: fixture, to: db)
+        XCTAssertTrue(exec(db.path,
+            "DROP INDEX IF EXISTS idx_qp_pinyin;"
+                + "CREATE INDEX idx_qp_pinyin"
+                + " ON entries (pinyin, score DESC)"))
+        let before = query(db.path,
+            "SELECT sql FROM sqlite_master"
+                + " WHERE name='idx_qp_pinyin'")
+        Engine.ensureWordIndex(atPath: db.path)
+        XCTAssertEqual(
+            query(db.path,
+                  "SELECT sql FROM sqlite_master"
+                      + " WHERE name='idx_qp_pinyin'"),
+            before)
     }
 }

@@ -1418,7 +1418,7 @@ final class Engine {
     }
 
     /// Shipped base packs carry the entries table only: the four
-    /// query indexes are 282MB of the 431MB merged pack and gzip
+    /// query indexes are most of the merged pack on disk and gzip
     /// barely shrinks them (184MB download), while the table alone
     /// is 150MB / 66MB gzipped. Indexes are derived data, so build
     /// them here once at import (background staging path in
@@ -1428,6 +1428,22 @@ final class Engine {
     /// lane), initials (initials/prefix lanes), word (assoc,
     /// charScore, word range) -- none can be dropped, only
     /// deferred to import. Internal (not private) for tests.
+    ///
+    /// The pinyin/initials indexes are covering (they carry the
+    /// code/pinyin/word columns every quanpin lane selects):
+    /// device counters (2026-12-21 log) put the dangling exact
+    /// probe at ~50 materialised rows for 3.68ms with a 128MB
+    /// mmap window over a 431MB file -- the cost is scattered
+    /// cold table pages per row, not scan CPU, and only an
+    /// index-only probe removes those touches. Offline merged
+    /// pack: pinyin index 70 -> 132MB, initials 42 -> 145MB,
+    /// file 411 -> 575MB, index build 9.2 -> 14.3s on the build
+    /// VM (one-time import cost, download unchanged). Existing
+    /// installed packs keep their old non-covering indexes --
+    /// existence is checked by name, so nothing rebuilds on the
+    /// keyboard open path; the covering form arrives with the
+    /// next pack import, and queryExactPinyins picks its shape
+    /// from the installed index definition.
     static func ensureWordIndex(atPath path: String) {
         guard FileManager.default.fileExists(atPath: path) else { return }
         var handle: OpaquePointer?
@@ -1453,10 +1469,12 @@ final class Engine {
                  + "ON entries (code, score DESC, word)"),
             ("idx_qp_pinyin",
              "CREATE INDEX idx_qp_pinyin "
-                 + "ON entries (pinyin, score DESC)"),
+                 + "ON entries (pinyin, score DESC,"
+                 + " code, word)"),
             ("idx_qp_initials",
              "CREATE INDEX idx_qp_initials "
-                 + "ON entries (initials, score DESC)"),
+                 + "ON entries (initials, score DESC,"
+                 + " code, pinyin, word)"),
             ("idx_word",
              "CREATE INDEX idx_word ON entries (word, score DESC)"),
         ]

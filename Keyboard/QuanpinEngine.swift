@@ -679,6 +679,15 @@ final class QuanpinEngine {
     private var dbChecked = false
     private var seenDBGeneration = -1
     private var generationValue = 0
+    /// Installed pack's pinyin index carries code/word
+    /// (covering, built at import since 1.0.70): the exact
+    /// probe then reads index-only instead of joining back
+    /// to scattered table pages. Packs imported earlier keep
+    /// the old index and the join shape, whose LIMIT bounds
+    /// table lookups to surviving rows. Refreshed whenever
+    /// the shared connection generation changes, never per
+    /// query.
+    private var pinyinIndexCovering = false
 
     private struct Row {
         let code: String
@@ -852,10 +861,17 @@ final class QuanpinEngine {
         limit: 512, byteLimit: 16_000,
         keyCost: { _ in 8 }, costOf: { _ in 16 })
     /// Initials-key row counts for the ambiguity
-    /// feature; same cache mechanism/quota class.
+    /// feature plus windowFloor entries (two bands x
+    /// windows per initials key); same cache mechanism.
+    /// Quota sized from the 2026-12-21 log: floor hit
+    /// rate 41% (65/158) at the old 512/16KB cap while a
+    /// miss costs a 300-entry index offset scan on cold
+    /// pages (qp-dangle-floor avg 2.50ms); entries are
+    /// ~70B accounted, so 2048/160KB holds the working
+    /// set of initials keys for ~0.16MB.
     private var initialsCountCache =
         HalfEvictingCache<String, Int>(
-            limit: 512, byteLimit: 16_000,
+            limit: 2048, byteLimit: 160_000,
             keyCost: { 24 + $0.utf8.count },
             costOf: { _ in 16 })
     /// Corrected-edge caches (2026-12-17 log:
@@ -1086,8 +1102,23 @@ final class QuanpinEngine {
         }
         dbStamp = stamp
         seenDBGeneration = shared.generation
+        refreshIndexShapeLocked()
         cacheRegistry.clearAll()
         generationValue &+= 1
+    }
+
+    private func refreshIndexShapeLocked() {
+        let defs: [String] = DictionaryDB.shared.query(
+            sql: "SELECT sql FROM sqlite_master"
+                + " WHERE type = 'index'"
+                + " AND name = 'idx_qp_pinyin'",
+            binds: []) { stmt in
+            sqlite3_column_text(stmt, 0).map {
+                String(cString: $0)
+            }
+        }
+        pinyinIndexCovering = defs.first?
+            .contains("code") ?? false
     }
 
     /// Drop derived caches when the shared connection
@@ -1099,6 +1130,7 @@ final class QuanpinEngine {
         guard generation != seenDBGeneration else { return }
         seenDBGeneration = generation
         dbStamp = DictionaryDB.shared.stamp
+        refreshIndexShapeLocked()
         cacheRegistry.clearAll()
         generationValue &+= 1
     }
@@ -1560,6 +1592,26 @@ final class QuanpinEngine {
         let marks = Array(repeating: "?",
                           count: padded.count)
             .joined(separator: ",")
+        // Covering pinyin index (packs imported since
+        // 1.0.70): direct index-only probe, no rowid join
+        // back to scattered table pages (~50 cold touches
+        // per probe on device, qpDangleExactRows vs
+        // qp-dangle-exact). Old packs keep the join, whose
+        // inner LIMIT bounds table lookups to survivors --
+        // the direct form there would look up every
+        // matching row before the sort truncates. Same
+        // rows/score order either way (offline set-equal;
+        // limit-boundary ties may swap, as before).
+        if pinyinIndexCovering {
+            return query(
+                condition: "pinyin IN (" + marks + ")"
+                    + " AND \(band) AND score >= ?",
+                binds: padded.map { .text($0) }
+                    + [.int(floor)],
+                limit: limit, cacheKey: cacheKey,
+                from: "entries INDEXED BY"
+                    + " idx_qp_pinyin")
+        }
         return query(
             condition: "1 = 1",
             binds: padded.map { .text($0) }

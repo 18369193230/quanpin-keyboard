@@ -80,15 +80,16 @@ final class DictionaryDB {
     /// Open read-only, closing whatever was open.
     /// Mapped file (purgeable pages, not heap) +
     /// 4MiB page cache: one copy for both modes.
-    /// The merged pack is 431MB on disk with
-    /// non-covering indexes, so every query row is a
-    /// random table-page touch; at the old 512KiB
-    /// cache / 64MB mmap the working set thrashed
-    /// cold pages (2026-12-18 log compute-sp p95
-    /// 20.09, qp-span p95 9.17, external 112.9MB).
-    /// Covering indexes were measured and rejected:
-    /// each duplicates the 150MB table. Page cache
-    /// is bounded malloc, mmap pages purgeable.
+    /// The merged pack is 431MB on disk with the old
+    /// non-covering indexes (575MB once a pack import
+    /// builds the covering pinyin/initials indexes --
+    /// see Engine.ensureWordIndex), so on old packs
+    /// every query row is a random table-page touch;
+    /// at the old 512KiB cache / 64MB mmap the working
+    /// set thrashed cold pages (2026-12-18 log
+    /// compute-sp p95 20.09, qp-span p95 9.17,
+    /// external 112.9MB). Page cache is bounded
+    /// malloc, mmap pages purgeable.
     @discardableResult
     func open(path: String) -> Bool {
         lock.lock()
