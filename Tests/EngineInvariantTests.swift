@@ -226,6 +226,20 @@ final class EngineInvariantTests: XCTestCase {
             7886)
     }
 
+    func testExactAddonLimit_fetchLimit_capsAddonPage() {
+        // Banded exact fetch: addon (symbol-pack) page
+        // capped at 20 so generic-name symbols cannot
+        // starve the name word out of the fetch
+        // (fu hao -> © headed strip/expand, 符号 never
+        // fetched), and never above the fetch limit
+        // itself (existence probes stay one row).
+        XCTAssertEqual(QuanpinEngine.exactAddonLimit(1), 1)
+        XCTAssertEqual(QuanpinEngine.exactAddonLimit(4), 4)
+        XCTAssertEqual(QuanpinEngine.exactAddonLimit(12), 12)
+        XCTAssertEqual(QuanpinEngine.exactAddonLimit(60), 20)
+        XCTAssertEqual(QuanpinEngine.exactAddonLimit(400), 20)
+    }
+
     func testUnionBranches_chunkSize_picksClass() {
         XCTAssertEqual(QuanpinEngine.unionBranches(1), 16)
         XCTAssertEqual(QuanpinEngine.unionBranches(16), 16)

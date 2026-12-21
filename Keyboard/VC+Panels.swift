@@ -1260,7 +1260,13 @@ extension KeyboardViewController {
         numberSymbolScroll = symbolScroll
         let leftSymbols = ["@", "%", "-", "+", "×", "÷", "=",
                            "(", ")", "#", "*"]
+        // Same 6pt gap as the digit rows: at 1pt the
+        // column read as one solid strip (device
+        // 2026-12-21). Height stays under a digit row;
+        // the fourth key peeks past the fold, which
+        // also signals the column scrolls.
         let symbolHeight: CGFloat = 44
+        let symbolSpacing: CGFloat = 6
         for (index, symbol) in leftSymbols.enumerated() {
             let key: KeyButton
             if symbol == "@" {
@@ -1295,13 +1301,17 @@ extension KeyboardViewController {
             key.onDragArmed = nil
             key.layer.cornerRadius = 6
             key.frame = CGRect(
-                x: 0, y: CGFloat(index) * (symbolHeight + 1),
+                x: 0,
+                y: CGFloat(index)
+                    * (symbolHeight + symbolSpacing),
                 width: 68, height: symbolHeight)
             symbolScroll.addSubview(key)
         }
         symbolScroll.contentSize = CGSize(
             width: 68,
-            height: CGFloat(leftSymbols.count) * (symbolHeight + 1) - 1)
+            height: CGFloat(leftSymbols.count)
+                * (symbolHeight + symbolSpacing)
+                - symbolSpacing)
         let backKey = KeyButton(title: "←", fontSize: 22)
         backKey.keyBackground = .clear
         backKey.solidBackground = false

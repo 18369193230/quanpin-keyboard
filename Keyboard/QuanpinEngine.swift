@@ -1232,6 +1232,7 @@ final class QuanpinEngine {
         limit: Int, kindDaily: UInt8, kindAddon: UInt8,
         arg: String, keySyllables: Int,
         lowBandLimit: Int = 0, from: String = "entries",
+        addonLimit: Int = 20, addonGate: Bool = true,
         _ body: (Row) -> Bool
     ) {
         let ceiling = EngineConstants.dailyScoreCeiling
@@ -1243,14 +1244,17 @@ final class QuanpinEngine {
                 kind: kindDaily, arg: arg, limit: limit,
                 syllables: keySyllables), from: from)
         where !body(row) { return }
-        for row in query(
-            condition: condition
-                + " AND score > \(ceiling)",
-            binds: binds, limit: 20,
-            cacheKey: QueryKey(
-                kind: kindAddon, arg: arg, limit: 20,
-                syllables: keySyllables), from: from)
-        where !body(row) { return }
+        if addonGate {
+            for row in query(
+                condition: condition
+                    + " AND score > \(ceiling)",
+                binds: binds, limit: addonLimit,
+                cacheKey: QueryKey(
+                    kind: kindAddon, arg: arg,
+                    limit: addonLimit,
+                    syllables: keySyllables), from: from)
+            where !body(row) { return }
+        }
         // Banded low page (two-letter initials keys):
         // the score-ordered daily page never reaches
         // the 3300-4200 band on a crowded key.
@@ -1364,11 +1368,46 @@ final class QuanpinEngine {
         count <= 16 ? 16 : count <= 32 ? 32 : 64
     }
 
+    /// Addon-page cap for an exact fetch: same 20 as
+    /// every other banded lane, never more than the
+    /// fetch itself asked for (existence probes at
+    /// limit 1 must not materialise 20 symbol rows).
+    static func exactAddonLimit(_ limit: Int) -> Int {
+        min(20, limit)
+    }
+
+    /// Exact lane, banded like initials/prefix: the
+    /// unbanded score-ordered fetch let symbol-pack
+    /// rows (stored 85xx-86xx source priority under
+    /// generic names -- fu hao carries 69 symbols)
+    /// fill the whole limit, so the name word itself
+    /// （符号 5411) never fetched and neutral-scored
+    /// symbols headed strip and expand (device
+    /// 2026-12-21: fu hao -> © ® ℗ ...). Daily page
+    /// first, addon capped; by-name symbol lookup
+    /// （箭头 -> ↑↓, 摄氏度 -> ℃) stays reachable
+    /// behind the daily words. Addon probe gated on
+    /// the initials bucket holding any addon row,
+    /// same gate as byPinyinPrefix.
     private func byPinyin(_ pinyin: String, limit: Int) -> [Row] {
-        query(condition: "pinyin = ?",
-              binds: [.text(pinyin)], limit: limit,
-              cacheKey: QueryKey(kind: 0, arg: pinyin,
-                                 limit: limit, syllables: 0))
+        let ceiling = EngineConstants.dailyScoreCeiling
+        let initials = String(
+            pinyin.split(separator: " ").compactMap(\.first))
+        var rows: [Row] = []
+        forEachBandedRow(
+            condition: "pinyin = ?",
+            binds: [.text(pinyin)], limit: limit,
+            kindDaily: 9, kindAddon: 10,
+            arg: pinyin, keySyllables: 0,
+            addonLimit: Self.exactAddonLimit(limit),
+            addonGate: windowFloor(
+                initials: initials,
+                band: "score > \(ceiling)",
+                window: 20) != nil) {
+            rows.append($0)
+            return true
+        }
+        return rows
     }
 
     /// Batch-fetch exact rows for (pinyin, limit)
@@ -1434,9 +1473,18 @@ final class QuanpinEngine {
         // scanned and table-looked-up every row of
         // every group before rn truncated (64 keys
         // cap16 offline 7.17 -> 1.91ms, same rows).
+        // Banded per branch like byPinyin: daily page
+        // then capped addon page, or symbol-pack rows
+        // under a generic name starve the name word
+        // out of the correction edges too.
+        let ceiling = EngineConstants.dailyScoreCeiling
         let branch = "SELECT * FROM (SELECT code,"
             + " pinyin, word, score FROM entries"
-            + " WHERE pinyin = ?"
+            + " WHERE pinyin = ? AND score <= \(ceiling)"
+            + " ORDER BY score DESC LIMIT ?)"
+            + " UNION ALL SELECT * FROM (SELECT code,"
+            + " pinyin, word, score FROM entries"
+            + " WHERE pinyin = ? AND score > \(ceiling)"
             + " ORDER BY score DESC LIMIT ?)"
         func unionSQL(_ branches: Int) -> String {
             Array(repeating: branch, count: branches)
@@ -1462,10 +1510,12 @@ final class QuanpinEngine {
             let branches = Self.unionBranches(chunk.count)
             var binds: [DictionaryDB.Bind] = []
             for index in 0..<branches {
-                binds.append(.text(
-                    index < chunk.count
-                        ? chunk[index].0 : ""))
+                let key = index < chunk.count
+                    ? chunk[index].0 : ""
+                binds.append(.text(key))
                 binds.append(.int(cap))
+                binds.append(.text(key))
+                binds.append(.int(Self.exactAddonLimit(cap)))
             }
             let rows: [Row] = DictionaryDB.shared.query(
                 sql: unionSQL(branches),
@@ -1490,9 +1540,12 @@ final class QuanpinEngine {
                     .append(row)
             }
             for (pinyin, limit) in chunk {
+                // Daily page first, addon page after:
+                // keep both, as byPinyin returns them.
                 let rows = Array(
                     (grouped[pinyin] ?? [])
-                        .prefix(limit))
+                        .prefix(limit
+                            + Self.exactAddonLimit(limit)))
                 out[pinyin] = rows
                 // One-off variants: read-only, or
                 if writeCorrCache {
