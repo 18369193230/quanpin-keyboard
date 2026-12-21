@@ -167,12 +167,17 @@ final class CatPawView: UIView {
     private let highlightDotLayer = CAShapeLayer()
     /// Sign mode's board: one rounded layer + one
     /// text layer, resident while running, only the
-    /// string changes per press. It lives in
-    /// armContainer (so the duck/wake sink carries
-    /// it with the arm) but outside armFlipLayer
-    /// and outside the rotating arm container, so
-    /// it stays upright and readable; its position
-    /// keyframes track the paw tip's arc endpoints.
+    /// string changes per press. It sits topmost in
+    /// the view layer, outside armContainer: sign
+    /// mode restacks the arms behind the body (user
+    /// 2026-12-21: arms in front of the face read
+    /// wrong), and the board must stay fully visible
+    /// above the head while only the paw tips emerge
+    /// past the silhouette to grip its bottom edge.
+    /// Outside every rotating/flipping container, so
+    /// it stays upright and readable. No sink
+    /// needed: the board fades out with the raise
+    /// (0.3s), long before the 1.2s idle duck.
     /// Internal so tests can assert text/cleanup.
     let signLayer = CALayer()
     let signTextLayer = CATextLayer()
@@ -352,12 +357,14 @@ final class CatPawView: UIView {
     /// under the line.
     private let duckSink: CGFloat = 31.75
     private let idleDelay: TimeInterval = 1.2
-    /// Sign board: deliberately bigger than the
-    /// 48pt cat, held overhead with its bottom edge
-    /// just above the ears (catYOffset) and both
-    /// paw tips gripping that edge inset from the
-    /// corners, like holding it up.
-    private let signSize = CGSize(width: 68, height: 42)
+    /// Sign board: a bit wider than the 48pt cat
+    /// (68x42 read too big on device, user
+    /// 2026-12-21, shrunk a size or two), held
+    /// overhead with its bottom edge just above
+    /// the ears (catYOffset) and both paw tips
+    /// gripping that edge inset from the corners,
+    /// like holding it up.
+    private let signSize = CGSize(width: 54, height: 34)
     private var signGripY: CGFloat { catYOffset - 4 }
 
     private func shoulder(side: CGFloat) -> CGPoint {
@@ -414,8 +421,8 @@ final class CatPawView: UIView {
         // letter stays crisp.
         signLayer.backgroundColor = UIColor(
             white: 1, alpha: 0.96).cgColor
-        signLayer.cornerRadius = 9
-        signLayer.borderWidth = 2
+        signLayer.cornerRadius = 7
+        signLayer.borderWidth = 1.5
         signLayer.borderColor = UIColor(
             red: 0.85, green: 0.45, blue: 0.35,
             alpha: 1).cgColor
@@ -463,6 +470,13 @@ final class CatPawView: UIView {
         let styleChanged = resolved != style
         style = resolved
         mode = newMode
+        if mode == .sign, displayedBack {
+            // Sign mode is front-facing only; a cat
+            // left turned around by pat mode resets
+            // at appear instead of mid-raise.
+            facingBack = false
+            displayedBack = false
+        }
         if mode != .sign {
             // Mode switched away mid-flight: no board
             // may linger over pat mode.
@@ -502,7 +516,6 @@ final class CatPawView: UIView {
                 armFlipLayer.addSublayer(armContainers[index])
             }
             armContainer.addSublayer(armFlipLayer)
-            armContainer.addSublayer(signLayer)
             layer.addSublayer(armContainer)
             pupilGroup.addSublayer(pupilLayer)
             pupilGroup.addSublayer(highlightDotLayer)
@@ -511,7 +524,17 @@ final class CatPawView: UIView {
             headSinkLayer.addSublayer(headFlipLayer)
             headClipView.layer.addSublayer(headSinkLayer)
             addSubview(headClipView)
+            // Board topmost, above the head (see
+            // signLayer): arms restack behind the
+            // body in sign mode, the board never does.
+            layer.addSublayer(signLayer)
         }
+        // Restack for the current mode/facing on
+        // every appear, so a mode switch restores
+        // the pat stack (arms between body and
+        // head) or drops them behind the body for
+        // sign, whichever was left over.
+        applyArtwork()
         if bounds.width > 0 { layoutCat() }
         wake()
         scheduleIdle()
@@ -1014,7 +1037,7 @@ final class CatPawView: UIView {
     /// grips overhead, board bottom just above the
     /// ears.
     private func signGrip(side: CGFloat) -> CGPoint {
-        CGPoint(x: centerX + side * 24, y: signGripY)
+        CGPoint(x: centerX + side * 19, y: signGripY)
     }
 
     /// Board center held overhead / lowered at rest
@@ -1051,7 +1074,7 @@ final class CatPawView: UIView {
         let text = Self.signText(for: title)
         signTextLayer.string = text
         signTextLayer.fontSize = text.count <= 1
-            ? 26 : (text.count == 2 ? 20 : 15)
+            ? 21 : (text.count == 2 ? 16 : 12)
         // CATextLayer top-aligns; center the line
         // in the board by insetting its frame.
         let lineHeight = signTextLayer.fontSize * 1.2
@@ -1059,8 +1082,14 @@ final class CatPawView: UIView {
             x: 0,
             y: (signSize.height - lineHeight) / 2,
             width: signSize.width, height: lineHeight)
+        // Pressed while ducked: the arms start sunk
+        // (armContainer sink) and rise over 0.25s;
+        // the board lives outside that container, so
+        // offset its first frame by the sink or it
+        // floats a duck-height above the cat.
         let current = signLayer.presentation()?.position
-            ?? signRestCenter
+            ?? CGPoint(x: signRestCenter.x,
+                       y: signRestCenter.y + sinkOffset)
         let currentOpacity = signLayer.presentation()?
             .opacity ?? 0
         signPositionAnimation.values = [
@@ -1169,12 +1198,17 @@ final class CatPawView: UIView {
     }
 
     /// Swap body/head/arm contents to the displayed
-    /// facing and restack the arms: front = between
-    /// body and head; back = below the body, so body
-    /// and head occlude the arms (far side of the
-    /// cat) and only the paw reaching past the
-    /// silhouette shows. Pupils only exist
-    /// front-facing.
+    /// facing and restack the arms: pat front =
+    /// between body and head; back-facing and sign
+    /// mode = below the body, so body and head
+    /// occlude the arms (far side of the cat) and
+    /// only the paw reaching past the silhouette
+    /// shows -- sign arms rise from behind the
+    /// head to grip the board (user 2026-12-21).
+    /// The back clip mask stays back-facing only:
+    /// sign rest paws hang below the body line onto
+    /// G with nothing occluding them and must show.
+    /// Pupils only exist front-facing.
     private func applyArtwork() {
         let images = (displayedBack ? backImages
             : frontImages)
@@ -1188,7 +1222,7 @@ final class CatPawView: UIView {
         armContainer.mask = displayedBack
             ? armBackClipLayer : nil
         if armContainer.superlayer != nil {
-            if displayedBack {
+            if displayedBack || mode == .sign {
                 layer.insertSublayer(
                     armContainer,
                     below: bodyClipView.layer)

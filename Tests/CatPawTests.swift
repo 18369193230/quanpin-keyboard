@@ -104,25 +104,56 @@ final class CatPawTests: XCTestCase {
         XCTAssertEqual(cat.mode, .sign)
         XCTAssertEqual(
             cat.signTextLayer.string as? String, "a")
+        // Board topmost in the view layer, arms
+        // behind the body (user 2026-12-21: arms in
+        // front of the face read wrong), no back
+        // clip mask so rest paws still show.
         XCTAssertTrue(
-            cat.signLayer.superlayer === cat.armContainer)
+            cat.signLayer.superlayer === cat.layer)
+        let order = stackIndices(cat)
+        XCTAssertNotNil(order)
+        if let order {
+            XCTAssertLessThan(order.arm, order.body)
+            XCTAssertLessThan(order.body, order.head)
+            let sign = cat.layer.sublayers?
+                .firstIndex(of: cat.signLayer)
+            XCTAssertNotNil(sign)
+            if let sign {
+                XCTAssertLessThan(order.head, sign)
+            }
+        }
+        XCTAssertNil(cat.armContainer.mask)
         // Both arms raise together (two-paw overhead
-        // board, user 2026-12-21), board bigger than
-        // the 48pt cat.
+        // board, user 2026-12-21); board a size or
+        // two down from 68x42, still wider than the
+        // 48pt cat.
         for arm in cat.armContainers {
             XCTAssertNotNil(
                 arm.animation(forKey: "patSwing"))
         }
-        XCTAssertGreaterThan(
-            cat.signLayer.bounds.width, 48)
-        XCTAssertGreaterThan(
-            cat.signLayer.bounds.height, 24)
+        XCTAssertEqual(
+            cat.signLayer.bounds.width, 54,
+            accuracy: 0.01)
+        XCTAssertEqual(
+            cat.signLayer.bounds.height, 34,
+            accuracy: 0.01)
         // Rapid press swaps the letter in place.
         cat.pat(keyFrame: CGRect(x: 320, y: 160,
                                  width: 36, height: 44),
                 title: "P")
         XCTAssertEqual(
             cat.signTextLayer.string as? String, "P")
+        // Switching back to pat restores the front
+        // stack (arms between body and head) and
+        // hides the board.
+        cat.start(style: .orange, mode: .pat)
+        let patOrder = stackIndices(cat)
+        XCTAssertNotNil(patOrder)
+        if let patOrder {
+            XCTAssertLessThan(patOrder.body, patOrder.arm)
+            XCTAssertLessThan(patOrder.arm, patOrder.head)
+        }
+        XCTAssertEqual(cat.signLayer.opacity, 0)
         cat.stop()
         XCTAssertNil(cat.signLayer.superlayer)
         XCTAssertNil(cat.signTextLayer.string)
