@@ -97,6 +97,51 @@ extension KeyboardViewController {
         return separator
     }
 
+    /// Idle prewarm of the expand pools after appear:
+    /// first open paid cold allocation of the first
+    /// 30-cell chunk inside strip timing
+    /// (expand-cells-cold 12.52 = the cells spike,
+    /// 1.0.61 log; prep p95 22.20 same first open).
+    /// Allocate one chunk's worth in small idle
+    /// slices off the key path, reusing the same
+    /// makers the grid uses; teardown clears the
+    /// pools, so each appear re-arms. Stops when
+    /// torn down or the grid opens (the grid then
+    /// allocates whatever is still missing itself).
+    func prewarmExpandPool() {
+        guard expandButtonPool.count < 30 else { return }
+        DispatchQueue.main.asyncAfter(
+            deadline: .now() + 0.3
+        ) { [weak self] in
+            guard let self, self.viewTreeBuilt,
+                  self.isOnScreen,
+                  !self.candidateExpanded
+            else { return }
+            let t0 = CFAbsoluteTimeGetCurrent()
+            var made = 0
+            while self.expandButtonPool.count < 30,
+                  made < 10 {
+                let button = self.makeCandidateButton()
+                button.isHidden = true
+                self.expandStack.addSubview(button)
+                self.expandButtonPool.append(button)
+                made += 1
+            }
+            while self.expandSeparatorPool.count < 8 {
+                let separator = UIView()
+                separator.backgroundColor = UIColor.separator
+                separator.isHidden = true
+                self.expandStack.addSubview(separator)
+                self.expandSeparatorPool.append(separator)
+            }
+            PerfLog.recordCounter("expandPrewarm", by: made)
+            PerfLog.recordStage("expand-prewarm", t0)
+            if self.expandButtonPool.count < 30 {
+                self.prewarmExpandPool()
+            }
+        }
+    }
+
     private func nextExpandButton() -> CandidateButton {
         if expandButtonCursor < expandButtonPool.count {
             let button = expandButtonPool[expandButtonCursor]

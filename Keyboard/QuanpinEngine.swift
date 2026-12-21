@@ -1544,8 +1544,43 @@ final class QuanpinEngine {
     /// swap an equal-score row, as before.
     private func queryExactPinyins(
         _ exacts: [String], band: String, floor: Int,
-        limit: Int, cacheKey: QueryKey
+        limit: Int, cacheKey: QueryKey,
+        rangePrefix: String? = nil
     ) -> [Row] {
+        // Partial-last shape (dangling/tail, the
+        // measured lane): the exact set is exactly the
+        // pinyin-index range under the typed prefix
+        // with the same space count, contiguous index
+        // pages instead of <= 37 scattered IN seeks
+        // (1.0.61 log dangle-exact avg 3.25/p95 5.78,
+        // the largest dangling segment, while warm
+        // offline both shapes cost ~0.1ms -- the
+        // device cost is cold pages per seek).
+        // Offline set equality on 14 dangling shapes;
+        // the range also reaches lv/nv spellings the
+        // enumeration missed (yue lv), a recall gain
+        // inside the same completions. Partial-middle
+        // keeps the IN probe (no single prefix).
+        if let rangePrefix {
+            let spaces = rangePrefix.filter { $0 == " " }
+                .count
+            return query(
+                condition: "1 = 1",
+                binds: [.text(rangePrefix),
+                        .text(rangePrefix + "\u{FFFD}"),
+                        .int(spaces), .int(floor),
+                        .int(limit)],
+                limit: limit, cacheKey: cacheKey,
+                from: "entries JOIN (SELECT rowid AS rid,"
+                    + " score AS s FROM entries INDEXED BY"
+                    + " idx_qp_pinyin WHERE pinyin >= ?"
+                    + " AND pinyin < ? AND \(band)"
+                    + " AND length(pinyin)"
+                    + " - length(replace(pinyin, ' ', ''))"
+                    + " = ? AND score >= ?"
+                    + " ORDER BY score DESC LIMIT ?)"
+                    + " ON entries.rowid = rid")
+        }
         let padded = exacts
             + Array(repeating: "",
                     count: max(0, 37 - exacts.count))
@@ -1615,7 +1650,8 @@ final class QuanpinEngine {
                 floor: 0, limit: limit,
                 cacheKey: QueryKey(
                     kind: 3, arg: prefix, limit: limit,
-                    syllables: want))
+                    syllables: want),
+                rangePrefix: prefix)
             // Addon probe gated on the initials bucket
             // holding any addon row (windowFloor nil):
             // same exact gate as mixedWords, shared
@@ -1629,7 +1665,8 @@ final class QuanpinEngine {
                     floor: 0, limit: 20,
                     cacheKey: QueryKey(
                         kind: 4, arg: prefix, limit: 20,
-                        syllables: want))
+                        syllables: want),
+                    rangePrefix: prefix)
             } else {
                 stat("qpExactBandEmpty")
             }
@@ -2679,7 +2716,11 @@ final class QuanpinEngine {
                                     .joined(separator: " ")
                                 : pattern,
                             limit: fetchLimit,
-                            syllables: tokens.count))
+                            syllables: tokens.count),
+                        rangePrefix: sharedTail
+                            ? tokens.map(\.text)
+                                .joined(separator: " ")
+                            : nil)
                     statMs["qp-dangle-exact", default: 0]
                         += (CFAbsoluteTimeGetCurrent()
                             - exactT0) * 1000
@@ -4808,7 +4849,14 @@ final class QuanpinEngine {
                     previousWord: String = "",
                     boundaries: [Int]? = nil)
         -> [Candidate] {
+        // Spike attribution (1.0.61 compute max
+        // 107.76 single): lock wait vs in-engine
+        // stages, so the next log separates queueing
+        // behind full-set/learning work from cold
+        // pages inside the compute itself.
+        let lockT0 = CFAbsoluteTimeGetCurrent()
         lock.lock()
+        PerfLog.recordStage("qp-lockwait", lockT0)
         defer { lock.unlock() }
         return candidatesLocked(for: buffer, fullSet: false,
                                 previousWord: previousWord,

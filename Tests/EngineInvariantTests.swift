@@ -146,6 +146,13 @@ final class EngineInvariantTests: XCTestCase {
         XCTAssertEqual(
             list.first?.consumed, 4,
             "shij top not full: \(list.prefix(5).map(\.text))")
+        // Range-probe lane (partial last): guan + y
+        // must surface the yu completion.
+        let range = QuanpinEngine.shared
+            .candidates(for: "guany")
+        XCTAssertTrue(
+            range.contains { $0.text == "关于" },
+            "guany: \(range.prefix(8).map(\.text))")
         // Multi-token tail (na ge + sh) same lane.
         let tail = QuanpinEngine.shared
             .candidates(for: "nagesh")

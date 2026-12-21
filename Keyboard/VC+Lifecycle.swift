@@ -442,6 +442,7 @@ extension KeyboardViewController {
         // keystroke's beam probes fault its pages one
         // by one (1.1.25 expand p95 50ms cold).
         GramModel.shared.prewarm()
+        prewarmExpandPool()
         // Retained composition after a teardown: the
         // buffer and candidate list survived, but
         // teardown invalidated every in-flight landing
