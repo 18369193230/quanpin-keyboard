@@ -1,5 +1,6 @@
 import XCTest
 import UIKit
+@testable import Shuangpin
 
 /// Transparent button frames pass touches to the host app in a keyboard
 /// extension; only taps landing on drawn glyph pixels register (device
