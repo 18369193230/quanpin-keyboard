@@ -47,3 +47,65 @@ final class RerankQueueTests: XCTestCase {
         XCTAssertNil(gate.finish())
     }
 }
+
+/// Dedicated-thread executor replacing the rerank
+/// serial DispatchQueue (worker rotation grew one
+/// malloc arena segment per thread, rrThreads=43).
+final class SerialThreadExecutorTests: XCTestCase {
+    func testExecutor_allWorkOnOneThreadFIFO() {
+        let executor = SerialThreadExecutor(
+            name: "test.serial",
+            qualityOfService: .userInitiated)
+        let lock = NSLock()
+        var order: [Int] = []
+        var threads = Set<ObjectIdentifier>()
+        let done = expectation(description: "drained")
+        for i in 0..<50 {
+            executor.async {
+                lock.lock()
+                order.append(i)
+                threads.insert(ObjectIdentifier(
+                    Thread.current))
+                lock.unlock()
+                if i == 49 { done.fulfill() }
+            }
+        }
+        wait(for: [done], timeout: 5)
+        XCTAssertEqual(order, Array(0..<50))
+        XCTAssertEqual(threads.count, 1)
+        XCTAssertFalse(threads.contains(
+            ObjectIdentifier(Thread.current)))
+    }
+
+    func testExecutor_delayedDoesNotBlockImmediate() {
+        let executor = SerialThreadExecutor(
+            name: "test.serial.delay",
+            qualityOfService: .userInitiated)
+        let lock = NSLock()
+        var order: [String] = []
+        let done = expectation(description: "both ran")
+        executor.asyncAfter(delay: 0.3) {
+            lock.lock(); order.append("delayed")
+            lock.unlock(); done.fulfill()
+        }
+        executor.async {
+            lock.lock(); order.append("immediate")
+            lock.unlock()
+        }
+        wait(for: [done], timeout: 5)
+        XCTAssertEqual(order, ["immediate", "delayed"])
+    }
+
+    func testExecutor_workCanEnqueueMoreWork() {
+        // schedulePrewarm/enqueueScore re-enqueue onto
+        // the same executor from inside a work item.
+        let executor = SerialThreadExecutor(
+            name: "test.serial.requeue",
+            qualityOfService: .userInitiated)
+        let done = expectation(description: "nested")
+        executor.async {
+            executor.async { done.fulfill() }
+        }
+        wait(for: [done], timeout: 5)
+    }
+}

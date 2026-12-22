@@ -252,7 +252,7 @@ final class VimeMLReranker {
         generation: Int, delay: TimeInterval,
         attempt: Int
     ) {
-        queue.asyncAfter(deadline: .now() + delay) {
+        queue.asyncAfter(delay: delay) {
             [weak self] in
             guard let self,
                   self.currentPrewarmGeneration()
@@ -300,9 +300,15 @@ final class VimeMLReranker {
     private static let maxContextTokens = 96
     private static let maxSuffixTokens = 32
 
-    private let queue = DispatchQueue(
-        label: "shuangpin.vimeml", qos: .userInitiated,
-        autoreleaseFrequency: .workItem)
+    /// Dedicated thread, not a serial DispatchQueue:
+    /// GCD rotates workers under blocking prediction
+    /// and each grows its own malloc arena segment
+    /// (rrThreads=43, allocated 108.1 vs inUse 45.4,
+    /// 2026-12-22 log). Same FIFO/asyncAfter/pool
+    /// semantics; see SerialThreadExecutor.
+    private let queue = SerialThreadExecutor(
+        name: "shuangpin.vimeml",
+        qualityOfService: .userInitiated)
     /// After a memory-pressure release, no reload until
     /// this time (queue-confined); rerank returns nil and
     /// engine order stands.
