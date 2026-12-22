@@ -337,6 +337,8 @@ final class KeyButton: UIControl {
                 // which also keeps their single-slot undo closures
                 // from being overwritten by a repeat firing.
                 let fired = firesOnTouchDown && repeatsOnExtraTouch
+                PerfLog.recordCounter(
+                    fired ? "keyExtraFired" : "keyExtraIgnored")
                 extraTouches[ObjectIdentifier(touch)] = fired
                 if fired {
                     KeyButton.onAnyKeyPress?(self)
@@ -349,6 +351,17 @@ final class KeyButton: UIControl {
     }
 
     private func beginPrimaryTouch(_ touch: UITouch) {
+        // 按不上 attribution: began count vs undo/cancel
+        // counts below, plus delivery delay (touch
+        // timestamp vs now) for main-thread stalls.
+        PerfLog.recordCounter("keyBegan")
+        let deliveryDelay = ProcessInfo.processInfo
+            .systemUptime - touch.timestamp
+        if deliveryDelay > 0.05 {
+            PerfLog.recordCounter("keyBeganLate50")
+        } else if deliveryDelay > 0.016 {
+            PerfLog.recordCounter("keyBeganLate16")
+        }
         // Force takeover: a stale touch must never wedge the key.
         if touchDownFired { touchDownFired = false; onTouchUp?() }
         longPressTimer?.invalidate()
@@ -402,9 +415,11 @@ final class KeyButton: UIControl {
         }
         longPressFired = true
         dragArmed = false
+        PerfLog.recordCounter("keyLongFired")
         if touchDownFired {
             touchDownFired = false
             touchDownUndoneByLongPress = true
+            PerfLog.recordCounter("keyUndoLong")
             onUndoTouchDown?()
         }
         if !longPressOptions.isEmpty {
@@ -473,6 +488,7 @@ final class KeyButton: UIControl {
                     longPressTimer?.invalidate()
                     if touchDownFired {
                         touchDownFired = false
+                        PerfLog.recordCounter("keyUndoDrag")
                         onUndoTouchDown?()
                     }
                     onDragBegan?()
@@ -490,6 +506,7 @@ final class KeyButton: UIControl {
             longPressTimer?.invalidate()
             if touchDownFired {
                 touchDownFired = false
+                PerfLog.recordCounter("keyUndoAlt")
                 onUndoTouchDown?()
             }
             onAlternate?()
@@ -510,12 +527,23 @@ final class KeyButton: UIControl {
         self.activeTouch = nil
         longPressTimer?.invalidate()
         setHighlighted(false)
+        let hold = activeTouch.timestamp - touchBeganAt
+        if hold >= 0.38 {
+            PerfLog.recordCounter("keyHold380")
+        } else if hold >= 0.15 {
+            PerfLog.recordCounter("keyHold150")
+        }
+        if ProcessInfo.processInfo.systemUptime
+            - activeTouch.timestamp > 0.016 {
+            PerfLog.recordCounter("keyEndedLate16")
+        }
         if optionsView != nil, activeTouch.timestamp - touchBeganAt < 0.36 {
             // The touch's own timestamps say it lifted before the
             // long-press delay: the timer only won because the main
             // thread stalled. Finish it as the tap it was.
             hideOptions()
             longPressFired = false
+            PerfLog.recordCounter("keyLongRedo")
             if touchDownUndoneByLongPress {
                 touchDownUndoneByLongPress = false
                 onTap?()
@@ -526,6 +554,7 @@ final class KeyButton: UIControl {
                 if bounds.insetBy(dx: -14, dy: -14).contains(point), moved <= 32 { onTap?() }
             }
         } else if optionsView != nil {
+            PerfLog.recordCounter("keyLongPick")
             let picked = longPressOptions[selectedOption]
             hideOptions()
             onPickOption?(picked)
@@ -538,7 +567,11 @@ final class KeyButton: UIControl {
             do {
                 let point = activeTouch.location(in: self)
                 let moved = hypot(point.x - startPoint.x, point.y - startPoint.y)
-                if bounds.insetBy(dx: -14, dy: -14).contains(point), moved <= 32 { onTap?() }
+                if bounds.insetBy(dx: -14, dy: -14).contains(point), moved <= 32 {
+                    onTap?()
+                } else {
+                    PerfLog.recordCounter("keyEndedNoFire")
+                }
             }
         }
         dragArmed = false
@@ -556,6 +589,8 @@ final class KeyButton: UIControl {
             }
         }
         guard primaryEnded else { return }
+        PerfLog.recordCounter(
+            touchDownFired ? "keyCancelFired" : "keyCancelPlain")
         self.activeTouch = nil
         longPressTimer?.invalidate()
         dragArmed = false
@@ -703,6 +738,8 @@ final class DeleteKey: UIControl {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let touch = touches.first else { return }
+        PerfLog.recordCounter(
+            activeTouch == nil ? "delBegan" : "delExtraBegan")
         repeatTimer?.invalidate()
         activeTouch = touch
         stack = []

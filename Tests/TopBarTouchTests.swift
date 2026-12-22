@@ -16,4 +16,16 @@ final class TopBarTouchTests: XCTestCase {
         XCTAssertGreaterThan(alpha, 0)
         XCTAssertLessThan(alpha, 0.05)
     }
+
+    /// 按不上 attribution counters (keyBegan/keyUndo*/
+    /// keyCancel*/keyBeganLate*) ride PerfLog.recordCounter
+    /// into the counters line; pin that they accumulate
+    /// and surface in summary.
+    func testKeyTouchCounters_accumulateAndSurface() {
+        let before = PerfLog.counters["keyBegan"] ?? 0
+        PerfLog.recordCounter("keyBegan")
+        PerfLog.recordCounter("keyUndoDrag")
+        XCTAssertEqual(PerfLog.counters["keyBegan"], before + 1)
+        XCTAssertTrue(PerfLog.summary().contains("keyUndoDrag="))
+    }
 }
