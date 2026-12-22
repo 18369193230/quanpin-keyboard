@@ -5390,12 +5390,49 @@ final class QuanpinEngine {
                     knownSeg: seg)
                 if !words.isEmpty {
                     hits += 1
-                    for word in words.prefix(6) {
+                    // Head set keeps the top 6 prefix
+                    // words per length; the expand full
+                    // set must not truncate the single
+                    // characters among them (ba chang
+                    // showed only the first 6 ba chars
+                    // of 31). Multi-char prefix words
+                    // keep the head cap in both depths.
+                    for (index, word)
+                        in words.enumerated()
+                    where index < 6
+                        || (fullSet
+                            && word.word.count == 1) {
                         offer(word.word,
                               word.score + Self.offPrefix
                                   - (n - length) * 60,
                               length)
                     }
+                }
+            }
+            if fullSet,
+               let first = knownSeg?.first
+                   ?? segs.first?.first,
+               Self.syllables.contains(first) {
+                // The prefix lane above reads spanWords,
+                // whose exact fetch caps at 60 rows, so
+                // a crowded first syllable (yi 135
+                // chars, shi 79) still lost its tail
+                // in the expand grid and the 单字 tab,
+                // which filters this same set by the
+                // first unit. Fetch the first syllable's
+                // exact singles whole (max 135 in the
+                // pack; 400 leaves headroom) -- expand
+                // only, async, never per keystroke.
+                let consumed = first.count
+                for row in byPinyin(first, limit: 400)
+                where row.word.count == 1 {
+                    offer(row.word,
+                          row.freq + (consumed < n
+                              ? Self.offPrefix
+                                  - (n - consumed) * 60
+                              : 0),
+                          consumed, .exact,
+                          row.freqIsNeutral)
                 }
             }
             PerfLog.recordStage("qp-prefix", stageT0)
@@ -6000,7 +6037,13 @@ final class QuanpinEngine {
                     at: min(1, ranked.count))
             }
         }
-        ranked = Array(ranked.prefix(fullSet ? 400 : 80))
+        // Full-set cap must clear the whole first-
+        // syllable single-char set (135 max) on top
+        // of the span/beam lanes, or rare singles
+        // truncate off the tail on long buffers.
+        // Expand-only and lazy-materialised; the
+        // candidate cache byte quota still bounds it.
+        ranked = Array(ranked.prefix(fullSet ? 1000 : 80))
         candidateCache[cacheKey] = ranked
         PerfLog.recordStage("qp-finish", stageT0)
         flushStatsLocked()

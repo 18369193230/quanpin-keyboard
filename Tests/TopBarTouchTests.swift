@@ -29,4 +29,18 @@ final class TopBarTouchTests: XCTestCase {
         XCTAssertEqual(PerfLog.counters["keyBegan"], before + 1)
         XCTAssertTrue(PerfLog.summary().contains("keyUndoDrag="))
     }
+
+    /// Delivery delay is a distribution, not a 16ms
+    /// bucket: the system touch pipeline alone exceeds
+    /// 16ms (251/251 touches in the first log), so
+    /// key-delivery samples must surface as a stage
+    /// line with avg/p95/max for the tail to be judged
+    /// against the pipeline baseline.
+    func testKeyDelivery_stageSamplesSurface() {
+        let before = PerfLog.stages["key-delivery"]?.count ?? 0
+        PerfLog.recordStageMs("key-delivery", 24.5)
+        XCTAssertEqual(
+            PerfLog.stages["key-delivery"]?.count, before + 1)
+        XCTAssertTrue(PerfLog.summary().contains("key-delivery:"))
+    }
 }

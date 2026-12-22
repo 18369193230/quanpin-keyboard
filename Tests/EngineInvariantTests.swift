@@ -133,6 +133,51 @@ final class EngineInvariantTests: XCTestCase {
                    "jyjifavj", "womfdajw"])
     }
 
+    func testFullCandidates_firstSyllableSingles_notTruncated() {
+        // Expand full set: first-syllable single
+        // characters are reachable whole, not capped
+        // at the prefix lane's head-6 (device
+        // 2026-12-22: ba chang showed only 吧把八爸
+        // 巴罢 of the 31 ba chars in the fixture).
+        // Both paths: shuangpin decode boundaries and
+        // quanpin segmentation.
+        let baChars = Array(
+            "把吧八爸巴罢拔霸疤跋扒叭芭靶坝耙笆魃粑钯灞捌鲅岜鲃菝蚆胈羓妭朳")
+        XCTAssertEqual(baChars.count, 31)
+        let decoded = QuanpinEngine.shared.fullCandidates(
+            for: "bachang", boundaries: [0, 2, 7])
+        let quanpin = QuanpinEngine.shared
+            .fullCandidates(for: "bachang")
+        for (label, list) in [("sp", decoded),
+                              ("qp", quanpin)] {
+            let singles = Set(list.filter {
+                $0.text.count == 1 && $0.consumed == 2
+            }.map(\.text))
+            for ch in baChars {
+                XCTAssertTrue(
+                    singles.contains(String(ch)),
+                    "\(label) bachang missing \(ch): \(singles.count) singles")
+            }
+        }
+        // Single-syllable buffer: the fixture carries
+        // yi's top 40 chars; the full set reaches the
+        // tail of them （乙/蚁/奕), same set the 单字
+        // tab filters.
+        let yi = QuanpinEngine.shared
+            .fullCandidates(for: "yi")
+        let yiSingles = Set(yi.filter {
+            $0.text.count == 1 && $0.consumed == 2
+        }.map(\.text))
+        XCTAssertGreaterThanOrEqual(
+            yiSingles.count, 40,
+            "yi singles \(yiSingles.count)")
+        for ch in ["乙", "蚁", "奕"] {
+            XCTAssertTrue(
+                yiSingles.contains(ch),
+                "yi missing \(ch)")
+        }
+    }
+
     func testExactEnumeration_danglingTail_candidatesPresent() {
         // One partial token (shi + j) enumerates its
         // syllable completions and probes exact

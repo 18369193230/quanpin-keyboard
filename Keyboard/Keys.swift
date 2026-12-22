@@ -352,15 +352,26 @@ final class KeyButton: UIControl {
 
     private func beginPrimaryTouch(_ touch: UITouch) {
         // 按不上 attribution: began count vs undo/cancel
-        // counts below, plus delivery delay (touch
-        // timestamp vs now) for main-thread stalls.
+        // counts below, plus delivery delay samples.
+        // touch.timestamp and systemUptime share a clock,
+        // but the delay includes the system touch pipeline
+        // (digitizer -> HID -> WindowServer -> runloop),
+        // which alone exceeds 16ms: the first log had
+        // 251/251 touches over 16ms with key handling at
+        // avg 1.02ms, so a 16ms bucket measures the
+        // pipeline, not main-thread stalls. Record the
+        // distribution (key-delivery avg/p95/max) and
+        // count only the >50ms tail, where a stall on
+        // top of the pipeline becomes plausible.
         PerfLog.recordCounter("keyBegan")
         let deliveryDelay = ProcessInfo.processInfo
             .systemUptime - touch.timestamp
-        if deliveryDelay > 0.05 {
+        PerfLog.recordStageMs(
+            "key-delivery", deliveryDelay * 1000)
+        if deliveryDelay > 0.1 {
+            PerfLog.recordCounter("keyBeganLate100")
+        } else if deliveryDelay > 0.05 {
             PerfLog.recordCounter("keyBeganLate50")
-        } else if deliveryDelay > 0.016 {
-            PerfLog.recordCounter("keyBeganLate16")
         }
         // Force takeover: a stale touch must never wedge the key.
         if touchDownFired { touchDownFired = false; onTouchUp?() }
@@ -533,10 +544,12 @@ final class KeyButton: UIControl {
         } else if hold >= 0.15 {
             PerfLog.recordCounter("keyHold150")
         }
-        if ProcessInfo.processInfo.systemUptime
-            - activeTouch.timestamp > 0.016 {
-            PerfLog.recordCounter("keyEndedLate16")
-        }
+        // Same pipeline-inclusive delay as key-delivery;
+        // distribution only, no 16ms bucket (see above).
+        PerfLog.recordStageMs(
+            "key-end-delivery",
+            (ProcessInfo.processInfo.systemUptime
+                - activeTouch.timestamp) * 1000)
         if optionsView != nil, activeTouch.timestamp - touchBeganAt < 0.36 {
             // The touch's own timestamps say it lifted before the
             // long-press delay: the timer only won because the main
