@@ -862,10 +862,19 @@ extension KeyboardViewController {
                     buildExpandChunk()
                 }
             } else {
-                // Pause: flush the partial row so the
-                // content size is valid, and park the
-                // continuation for the scroll handler.
-                flushRow()
+                // Pause: park the continuation for the
+                // scroll handler WITHOUT flushing the
+                // partial row. syncExpandContentSize
+                // already counts the open row
+                // (rowHasCells), and usedWidth/rowY carry
+                // into the next chunk, so resumed cells
+                // continue the same row. Flushing here
+                // forced a row break at every budget
+                // boundary (30 cells = 4 rows of 7 + 2 on
+                // a 364pt grid), leaving the rest of that
+                // row blank (2026-12-22 shi screenshot).
+                // The row's separator lands when the row
+                // actually fills or the build ends.
                 self.expandPendingSignature = signature
                 self.expandPendingBuild = { [weak self] in
                     guard let self, self.viewTreeBuilt,

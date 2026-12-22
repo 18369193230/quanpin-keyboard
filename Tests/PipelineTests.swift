@@ -456,6 +456,36 @@ final class PipelineTests: XCTestCase {
             .expandGridPlacements(
                 cellWidths: [], gridWidth: 250)
             .placements.isEmpty)
+        // Chunked materialisation must pack exactly
+        // like one pass: 52pt single-char cells on a
+        // 364pt grid are 7 per row, so a 30-cell chunk
+        // ends 2 cells into a row and the next chunk
+        // continues that row instead of breaking it
+        // (2026-12-22 shi expand screenshot).
+        let widths = [Double](repeating: 52, count: 65)
+        let whole = CandidatePipeline
+            .expandGridPlacements(
+                cellWidths: widths, gridWidth: 364)
+        var chunked: [(x: Double, y: Double)] = []
+        var carryX = 0.0
+        var carryY = 0.0
+        for start in stride(from: 0, to: widths.count,
+                            by: 30) {
+            let part = CandidatePipeline
+                .expandGridPlacements(
+                    cellWidths: Array(
+                        widths[start..<min(
+                            start + 30, widths.count)]),
+                    gridWidth: 364,
+                    startX: carryX, startY: carryY)
+            chunked += part.placements
+            carryX = part.endX
+            carryY = part.endY
+        }
+        XCTAssertEqual(chunked.map(\.x),
+                       whole.placements.map(\.x))
+        XCTAssertEqual(chunked.map(\.y),
+                       whole.placements.map(\.y))
     }
 
     func testPhrasePin_shorterThanSyllables_rejected() {
