@@ -117,10 +117,22 @@ extension KeyboardViewController {
                   self.isOnScreen,
                   !self.candidateExpanded
             else { return }
+            // Yield to typing (see prewarmShouldYield):
+            // re-arm and try again after the pause.
+            if CandidatePipeline.prewarmShouldYield(
+                secondsSinceKey: Date()
+                    .timeIntervalSince(self.lastKeyAt)) {
+                self.prewarmExpandPool()
+                return
+            }
             let t0 = CFAbsoluteTimeGetCurrent()
             var made = 0
+            // Time-budgeted slice (~2ms), not a fixed
+            // count: 10 buttons measured avg 4.14ms,
+            // max 8.74ms of main-thread time.
             while self.expandButtonPool.count < 30,
-                  made < 10 {
+                  made < 10,
+                  CFAbsoluteTimeGetCurrent() - t0 < 0.002 {
                 let button = self.makeCandidateButton()
                 button.isHidden = true
                 self.expandStack.addSubview(button)

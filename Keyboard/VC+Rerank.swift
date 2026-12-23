@@ -35,9 +35,10 @@ extension KeyboardViewController {
         // stale queued inference, so per-keystroke
         // triggering cannot pile up behind itself, and
         // the signature guard in runRerank makes
-        // same-buffer retriggers free. Heat tiers keep
-        // the old backoff (fair 120ms/800ms, serious
-        // 250ms/2s plus the thermal skip in runRerank):
+        // same-buffer retriggers free. Heat tiers cap
+        // the inference rate (fair once/800ms, serious
+        // 250ms debounce + once/2s plus the thermal
+        // skip in runRerank; see rerankTriggerDelay):
         // sustained inference heating the phone into
         // throttling was measured, and a hot phone
         // reranks slower than a cool one.
@@ -46,10 +47,9 @@ extension KeyboardViewController {
             self?.runRerank()
         }
         rerankWork = work
-        let sinceLast = Date().timeIntervalSince(lastRerankAt)
-        let minInterval = [0.0, 0.8, 2.0][heatTier]
-        let debounce = [0.0, 0.12, 0.25][heatTier]
-        let delay = max(debounce, minInterval - sinceLast)
+        let delay = CandidatePipeline.rerankTriggerDelay(
+            heatTier: heatTier,
+            sinceLast: Date().timeIntervalSince(lastRerankAt))
         DispatchQueue.main.asyncAfter(deadline: .now() + delay,
                                       execute: work)
     }

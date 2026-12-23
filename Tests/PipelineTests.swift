@@ -527,4 +527,29 @@ final class PipelineTests: XCTestCase {
         XCTAssertNil(reuse([1, 2, 3, 4],
                            [1, 3, 4, 5, 6], 2))
     }
+
+    func testRerankDelay_fairTier_noDebounce_rateStillCapped() {
+        // Fair: immediate once the 800ms interval has
+        // passed, never sooner (heat cap intact).
+        XCTAssertEqual(CandidatePipeline.rerankTriggerDelay(
+            heatTier: 1, sinceLast: 5), 0, accuracy: 0.001)
+        XCTAssertEqual(CandidatePipeline.rerankTriggerDelay(
+            heatTier: 1, sinceLast: 0.3), 0.5, accuracy: 0.001)
+        // Nominal: always immediate. Serious: both brakes.
+        XCTAssertEqual(CandidatePipeline.rerankTriggerDelay(
+            heatTier: 0, sinceLast: 0), 0, accuracy: 0.001)
+        XCTAssertEqual(CandidatePipeline.rerankTriggerDelay(
+            heatTier: 2, sinceLast: 5), 0.25, accuracy: 0.001)
+        XCTAssertEqual(CandidatePipeline.rerankTriggerDelay(
+            heatTier: 2, sinceLast: 0), 2.0, accuracy: 0.001)
+    }
+
+    func testPrewarm_yieldsWhileTyping_runsWhenIdle() {
+        XCTAssertTrue(CandidatePipeline.prewarmShouldYield(
+            secondsSinceKey: 0.1))
+        XCTAssertFalse(CandidatePipeline.prewarmShouldYield(
+            secondsSinceKey: 1.0))
+        XCTAssertFalse(CandidatePipeline.prewarmShouldYield(
+            secondsSinceKey: 1e9))
+    }
 }

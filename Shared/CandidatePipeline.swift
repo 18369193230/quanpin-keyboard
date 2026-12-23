@@ -433,4 +433,38 @@ enum CandidatePipeline {
         }
         return (merged, inHead, top1)
     }
+
+    /// Rerank trigger delay by heat tier. The fair
+    /// tier used to add a 120ms debounce on top of
+    /// its 800ms minimum interval: the interval is
+    /// what caps inference rate (and heat), the
+    /// debounce only made the settled order land
+    /// visibly late after typing stopped -- the
+    /// "not following the finger" feel in the
+    /// 2026-12-23 fair-thermal log (rerank-land
+    /// p95 20ms, yet flips arrived a beat late).
+    /// Fair now triggers immediately, still at most
+    /// once per 800ms; serious keeps both brakes.
+    static func rerankTriggerDelay(
+        heatTier: Int, sinceLast: TimeInterval
+    ) -> TimeInterval {
+        let tier = min(max(heatTier, 0), 2)
+        let minInterval = [0.0, 0.8, 2.0][tier]
+        let debounce = [0.0, 0.0, 0.25][tier]
+        return max(debounce, minInterval - sinceLast)
+    }
+
+    /// Idle expand-pool prewarm must yield while
+    /// the user is typing: slices averaged 4.14ms
+    /// (max 8.74, n=88) on the main thread right
+    /// after appear, exactly when the first keys
+    /// land. Yield until typing pauses; the pool
+    /// still fills during any natural gap, and a
+    /// grid opened before that allocates the rest
+    /// itself as before.
+    static func prewarmShouldYield(
+        secondsSinceKey: TimeInterval
+    ) -> Bool {
+        secondsSinceKey < 0.4
+    }
 }
