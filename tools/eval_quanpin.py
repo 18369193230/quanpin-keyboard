@@ -210,7 +210,7 @@ GRAM_CAP = 1000
 # Convex shaping: only evidence above the weak band pays,
 # at GRAM_WEIGHT2 per unit (percent-scaled threshold).
 GRAM_THRESHOLD = _param("QP_GRAM_T", 80) / 100.0
-GRAM_WEIGHT2 = _param("QP_GRAM_W2", 500)
+GRAM_WEIGHT2 = _param("QP_GRAM_W2", 750)
 # Octagram collocation length (2026-12-16 sweep):
 # probe joined/suffix fragments of length 6/7 too
 # (table lengths 3/4/6/7; 5 was dropped at distill).
@@ -264,7 +264,7 @@ BEAM_EDGE_KEEP = _param("QP_BEAM_EDGE_KEEP", 12)
 # few beyond the score-ordered keep.
 BEAM_EDGE_CHAR_RESERVE = _param("QP_BEAM_EDGE_CHAR_RESERVE", 8)
 SINGLE_KEEP = _param("QP_SINGLE_KEEP", 6)
-BEAM_MID_KEEP = _param("QP_BEAM_MID_KEEP", 32)
+BEAM_MID_KEEP = _param("QP_BEAM_MID_KEEP", 16)
 # Corrected states keep their own pool (shuangpin
 # 32 clean + 8 corrected shape): sharing the keep cap
 # let corrected variants displace clean paths and
@@ -525,6 +525,10 @@ TYPO_SEG_BEAM_INT = _param("QP_TYPO_SEG_BEAM_INT", 1000)
 # corrections under as-typed beam compositions.
 TYPO_EXACT_PENALTY = _param("QP_TYPO_EXACT_PENALTY", 1200)
 TYPO_REGION = _param("QP_TYPO_REGION", 1)
+# Missing-key insertion alphabet: vowels only (0) or
+# every letter (1, consonant漏键 -- missing initial/
+# final consonant). Region restriction bounds cost.
+TYPO_INS_ALL = _param("QP_TYPO_INS_ALL", 1)
 # Beam garbage admission on non-segmentable buffers:
 # a shuangpin code typed in quanpin mode still beams
 # a composition out of bare-initial / vowel edges,
@@ -889,6 +893,14 @@ class QuanpinEngine:
         return int(pct * (avg - daily_score) / 100)
 
     def freq(self, score, word):
+        # Symbol-pack rows (Engine.symbolFrequency):
+        # no-Han word over the daily ceiling flattens
+        # to the neutral floor plus a capped priority
+        # offset, whatever the code length.
+        if score > 7000 and not any(
+                0x3400 <= ord(c) <= 0x9FFF for c in word):
+            return NEUTRAL_FREQ + min(
+                120, max(0, (score - 8500) // 2))
         if score > 7000 and len(word) > 1:
             shadow = self.shadow.get(word, NEUTRAL_FREQ)
             return shadow if shadow <= 7000 else NEUTRAL_FREQ
@@ -898,6 +910,9 @@ class QuanpinEngine:
         # Frequency is the addon neutral floor: stored
         # source-priority score with no displaced base
         # row to shadow. No frequency evidence.
+        if score > 7000 and not any(
+                0x3400 <= ord(c) <= 0x9FFF for c in word):
+            return True
         return (score > 7000 and len(word) > 1
                 and self.shadow.get(word, 99999) > 7000)
 
@@ -2562,7 +2577,9 @@ class QuanpinEngine:
             if allowed is not None and i not in allowed \
                     and i - 1 not in allowed:
                 continue
-            for ch in "aeiou":
+            alphabet = ("abcdefghijklmnopqrstuvwxyz"
+                        if TYPO_INS_ALL else "aeiou")
+            for ch in alphabet:
                 variants.append(buf[:i] + ch + buf[i:])
         return list(dict.fromkeys(variants))
 
@@ -3468,6 +3485,14 @@ def main():
         print(f"missing {db_path}; run tools/build_quanpin_dict.py first")
         return 2
     engine = QuanpinEngine(db_path)
+    if os.environ.get("QP_GRAM", "1") != "0" \
+            and engine.gram.data is None:
+        print("ERROR: gram table missing (QP_GRAM_FILE="
+              + os.environ.get("QP_GRAM_FILE", "<default>")
+              + "); numbers without gram are not "
+              "comparable -- set QP_GRAM=0 for an "
+              "explicit no-gram baseline")
+        return 2
     failures = 0
     for buf, desc, check in CASES:
         t0 = time.perf_counter()

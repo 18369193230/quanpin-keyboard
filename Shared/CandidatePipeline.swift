@@ -245,6 +245,42 @@ enum CandidatePipeline {
             + min(6, max(-6, logp - groupMedian))
     }
 
+    /// The rerank blend value for one candidate,
+    /// as runRerank computes it: bounded model
+    /// logp (clip +/-6 around the group median) at
+    /// the lane weight, engine score, gram term,
+    /// learned-boost half discount; exact-like
+    /// lanes drop the model term at empty context
+    /// and gain the centred extra term at clause
+    /// context. The PerfLog bl= field must print
+    /// this value: it used raw logp, so an outlier
+    /// the blend had clipped still looked like it
+    /// ordered the strip at full strength
+    /// (2026-12-24 audit). One implementation for
+    /// the log; runRerank's inline blend is the
+    /// same formula (keep in step).
+    static func rerankBlend(
+        engineScore: Int, logp: Double,
+        groupMedian: Double, weight: Double,
+        beamPriorFactor: Double, exactLike: Bool,
+        contextCount: Int, exactMeanLogp: Double,
+        gramTerm: Double, boost: Int
+    ) -> Double {
+        let model = boundedLogp(
+            logp, groupMedian: groupMedian)
+        var key = model * weight * beamPriorFactor
+            + Double(engineScore) + gramTerm
+            - Double(boost) / 2
+        if exactLike {
+            if contextCount == 0 {
+                key = Double(engineScore) + gramTerm
+            } else if contextCount >= 6 {
+                key += 234 * (model - exactMeanLogp)
+            }
+        }
+        return key
+    }
+
     /// Derived strip/expand title width for titles
     /// made only of fullwidth scalars (CJK, fullwidth
     /// forms/punctuation): at the fixed 20pt strip
@@ -396,8 +432,27 @@ enum CandidatePipeline {
     ) -> (merged: Int, inHead: Int, top1: Int) {
         var merged = 0, inHead = 0, top1 = 0
         for (word, rawScore) in words {
-            let score = min(rawScore, bestExact > 0
-                ? bestExact - 200 : rawScore)
+            // Evidence-graded cap (2026-12-24 audit):
+            // the flat bestExact-200 cap pinned every
+            // correction under the typed reading even
+            // when that reading was a weak garble and
+            // the correction a far stronger word
+            // (removing it: typo top1 +7pt, weak-word
+            // clean top1 -3pt). The margin itself is
+            // the evidence: excess over the old cap
+            // is spent at 1/4 rate, capped +600, so a
+            // correction barely stronger than a weak
+            // clean word stays under it (weak clean
+            // top1 loss 0 offline) while a decisive
+            // margin crosses. Strong exact never
+            // reaches here (caller gate).
+            let score: Int
+            if bestExact > 0, rawScore > bestExact - 200 {
+                score = bestExact - 200 + min(
+                    600, (rawScore - bestExact + 200) / 4)
+            } else {
+                score = rawScore
+            }
             list.removeAll {
                 $0.text == word && $0.source != .exact
             }

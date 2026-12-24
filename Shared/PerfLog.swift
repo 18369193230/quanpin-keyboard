@@ -844,7 +844,8 @@ enum PerfLog {
             + String(format: "\nquery(cum sp+qp): n=%d total=%.1f ms", queryCount, queryMs)
             + "\n--- seg ---\n" + segSamples.joined(separator: "\n")
         text += "\n--- rerank detail (last 20; bN>aN = rank before>after, "
-        text += "e = engine score, m = model logp sum, bl = m*200+e, "
+        text += "e = engine score, m = model logp sum, "
+        text += "bl = bounded(m)*200+e+300*g-L/2, "
         text += "L = learned boost) ---\n"
         text += rerankDetailSnapshot().joined(separator: "\n")
         return text

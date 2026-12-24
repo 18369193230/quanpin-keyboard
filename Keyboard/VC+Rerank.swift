@@ -826,44 +826,55 @@ extension KeyboardViewController {
                 let gramTerm = index < gramScores.count
                     ? rerankGramWeight * gramScores[index] : 0
                 // bl must be the blend that actually
-                // ordered the strip: exact/cloudDict
-                // carry the extra centred term, and with
-                // no context their model term is dropped
-                // (see blend in runRerank). The old bl
-                // omitted the extra term, so a flipped
-                // exact word looked like it won on a
-                // lower blend (dazi 沓子 bl=547 over
-                // 大字 641).
+                // ordered the strip (CandidatePipeline
+                // .rerankBlend, bounded logp included):
+                // raw-logp bl made clipped outliers
+                // look decisive and flipped exact
+                // words look like they won on a lower
+                // blend (dazi 沓子 bl=547 over 大字
+                // 641).
                 let beamPriorFactor = context.isEmpty
                     && candidate.source == .beamClean
                     ? 0.5 : 1.0
-                var blendValue = logp * rerankWeight(
-                    for: candidate.source)
-                    * beamPriorFactor
-                    + Double(candidate.score)
-                    + gramTerm
-                    - Double(boosts[candidate.text] ?? 0) / 2
-                if candidate.source == .exact
-                    || candidate.source == .cloudDict {
-                    if context.isEmpty {
-                        blendValue = Double(candidate.score)
-                            + gramTerm
-                    } else if context.count
-                        >= rerankExactExtraMinContext {
-                        let exactLogps = head.indices.filter {
-                            (head[$0].source == .exact
-                                || head[$0].source == .cloudDict)
-                                && head[$0].consumed
-                                    == candidate.consumed
-                                && $0 < scores.count
-                        }.compactMap { scores[$0] }
-                        let mean = exactLogps.isEmpty ? 0
-                            : exactLogps.reduce(0, +)
-                                / Double(exactLogps.count)
-                        blendValue += rerankExactExtraWeight
-                            * (logp - mean)
-                    }
+                // Group = same consumed + correction
+                // lane, as in runRerank; median/mean
+                // over that group's scored slots.
+                let group = head.indices.filter {
+                    head[$0].consumed == candidate.consumed
+                        && head[$0].source.isCorrection
+                            == candidate.source.isCorrection
+                        && $0 < scores.count
+                        && scores[$0] != nil
                 }
+                let groupLogps = group.compactMap {
+                    scores[$0]
+                }.sorted()
+                let median = groupLogps.isEmpty ? 0
+                    : groupLogps[groupLogps.count / 2]
+                let exactLogps = group.filter {
+                    head[$0].source == .exact
+                        || head[$0].source == .cloudDict
+                }.compactMap { scores[$0] }
+                let exactMean = exactLogps.isEmpty ? 0
+                    : exactLogps.reduce(0, +)
+                        / Double(exactLogps.count)
+                let blendValue = CandidatePipeline
+                    .rerankBlend(
+                        engineScore: candidate.score,
+                        logp: logp,
+                        groupMedian: median,
+                        weight: rerankWeight(
+                            for: candidate.source),
+                        beamPriorFactor: beamPriorFactor,
+                        exactLike: candidate.source
+                            == .exact
+                            || candidate.source
+                                == .cloudDict,
+                        contextCount: context.count,
+                        exactMeanLogp: exactMean,
+                        gramTerm: gramTerm,
+                        boost: boosts[candidate.text]
+                            ?? 0)
                 line += String(format: " m=%.2f bl=%.0f",
                                logp, blendValue)
             } else {

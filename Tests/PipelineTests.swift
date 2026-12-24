@@ -325,6 +325,54 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(result.top1, 0)
     }
 
+    func testMergeCodeCorrections_capGradedByMargin() {
+        // Barely-stronger correction stays under a
+        // weak exact word; a decisive margin crosses
+        // it, bounded by the +600 excess cap.
+        let exact = Candidate(
+            text: "弱词", consumed: 4, score: 4300,
+            source: .exact)
+        var near = [exact]
+        _ = CandidatePipeline.mergeCodeCorrections(
+            into: &near, bufferCount: 4, bestExact: 4300,
+            words: [("强词", 4450)])
+        XCTAssertEqual(near.first?.text, "弱词")
+        var far = [exact]
+        _ = CandidatePipeline.mergeCodeCorrections(
+            into: &far, bufferCount: 4, bestExact: 4300,
+            words: [("强词", 5600)])
+        XCTAssertEqual(far.first?.text, "强词")
+        XCTAssertLessThanOrEqual(far[0].score, 4300 + 400)
+    }
+
+    func testRerankBlend_boundedLogpAndExactTerms() {
+        // bl口径: outlier logp clipped at median-6,
+        // exact lane drops model at empty context,
+        // centred extra term at clause context.
+        let clipped = CandidatePipeline.rerankBlend(
+            engineScore: 5000, logp: -40,
+            groupMedian: -10, weight: 200,
+            beamPriorFactor: 1, exactLike: false,
+            contextCount: 3, exactMeanLogp: -10,
+            gramTerm: 0, boost: 0)
+        XCTAssertEqual(clipped, 5000 - 16 * 200)
+        let noContext = CandidatePipeline.rerankBlend(
+            engineScore: 5000, logp: -40,
+            groupMedian: -10, weight: 200,
+            beamPriorFactor: 1, exactLike: true,
+            contextCount: 0, exactMeanLogp: -10,
+            gramTerm: 60, boost: 100)
+        XCTAssertEqual(noContext, 5060)
+        let clause = CandidatePipeline.rerankBlend(
+            engineScore: 5000, logp: -9,
+            groupMedian: -10, weight: 200,
+            beamPriorFactor: 1, exactLike: true,
+            contextCount: 8, exactMeanLogp: -11,
+            gramTerm: 0, boost: 0)
+        XCTAssertEqual(clause,
+                       5000 - 9 * 200 + 234 * 2)
+    }
+
     func testCloudConfirmed_duplicateLocalWord_marked() {
         // Cloud returns the local top word: marker
         // only, same text+consumed required.

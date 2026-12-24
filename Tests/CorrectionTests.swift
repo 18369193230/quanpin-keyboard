@@ -74,12 +74,45 @@ final class CorrectionTests: XCTestCase {
         XCTAssertFalse(words.map { $0.0 }.contains("你好"))
     }
 
-    func testCodeCorrection_oddBuffer_empty() {
-        XCTAssertTrue(QuanpinEngine.shared
-            .codeCorrectionWords(codeBuffer: "tlm")
-            .isEmpty)
+    func testCodeCorrection_missingKey_oddBufferReaches() {
+        // 漏键: intended code dlma typed dma / dlm
+        // (odd buffer). Insert-one generator must
+        // reach the word; single-char delete
+        // variants must not crowd it out.
+        for buffer in ["dma", "dlm"] {
+            let words = QuanpinEngine.shared
+                .codeCorrectionWords(codeBuffer: buffer)
+            XCTAssertTrue(
+                words.map { $0.0 }.contains("代码"),
+                "\(buffer): \(words)")
+        }
+    }
+
+    func testCodeCorrection_extraKey_oddBufferReaches() {
+        // 多键: dlma typed dllma. Delete-one.
+        let words = QuanpinEngine.shared
+            .codeCorrectionWords(codeBuffer: "dllma")
+        XCTAssertTrue(words.map { $0.0 }.contains("代码"),
+                      "\(words)")
+    }
+
+    func testCodeCorrection_transposedKeys_reaches() {
+        // 相邻颠倒: dlma typed ldma / dlam.
+        for buffer in ["ldma", "dlam"] {
+            let words = QuanpinEngine.shared
+                .codeCorrectionWords(codeBuffer: buffer)
+            XCTAssertTrue(
+                words.map { $0.0 }.contains("代码"),
+                "\(buffer): \(words)")
+        }
+    }
+
+    func testCodeCorrection_shortBuffer_empty() {
         XCTAssertTrue(QuanpinEngine.shared
             .codeCorrectionWords(codeBuffer: "tl")
+            .isEmpty)
+        XCTAssertTrue(QuanpinEngine.shared
+            .codeCorrectionWords(codeBuffer: "t")
             .isEmpty)
     }
 

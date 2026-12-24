@@ -110,16 +110,23 @@ extension KeyboardViewController {
         // Code-space correction lane: evidence gate
         // on best full-coverage exact score (not
         // list head, which may be a single char or
-        // beam composition); priced below best
-        // exact so it never steals top-1 by price,
-        // gram/rerank evidence promotes it.
+        // beam composition). Even buffers gate at
+        // 6000 (2026-12-24 audit: 5200 hid the
+        // correction from the top 5 whenever the
+        // garbled reading was a mid-frequency word;
+        // 6000 keeps strong exact unchallenged,
+        // clean top1 unchanged offline). Odd
+        // buffers are also the normal mid-typing
+        // state, where the exact prefix reading is
+        // real evidence, so they keep the tighter
+        // 5200 gate (odd-prefix steal 0.5% offline
+        // vs 2.3% at 6000).
         let bestExact = result.filter {
             $0.source == .exact
                 && $0.consumed == buffer.count
         }.map(\.score).max() ?? 0
-        if buffer.count % 2 == 1 {
-            PerfLog.recordCounters([("codeCorrOddSkip", 1)])
-        } else if bestExact >= 5200 {
+        let gate = buffer.count % 2 == 1 ? 5200 : 6000
+        if bestExact >= gate {
             PerfLog.recordCounters([("codeCorrGateSkip", 1)])
         } else {
             let counts = CandidatePipeline

@@ -1018,11 +1018,29 @@ def main():
         ROOT, "Keyboard", "unified_dict.db")
     module = load_module()
     engine = module.QuanpinEngine(db_path)
+    if os.environ.get("QP_GRAM", "1") != "0" \
+            and engine.gram.data is None:
+        print("ERROR: gram table missing (QP_GRAM_FILE="
+              + os.environ.get("QP_GRAM_FILE", "<default>")
+              + "); audit numbers without gram are not "
+              "comparable -- set QP_GRAM=0 for an "
+              "explicit no-gram baseline")
+        sys.exit(2)
     if not hasattr(engine, "learning"):
         engine.learning = {}
     sets = build(db_path)
+    empty = []
     for name, cases in sets.items():
         if only and name != only:
+            continue
+        if not cases:
+            # An empty class silently passing is how a
+            # whole input class went unmeasured; alarm
+            # and fail the run (e.g. addon classes on
+            # the base dictionary need the merged DB).
+            print(f"WARNING: class {name} is EMPTY -- "
+                  "not measured")
+            empty.append(name)
             continue
         fit, test = split(cases)
         if name == "sp-misinput":
@@ -1047,6 +1065,9 @@ def main():
             if name in ("exact-vs-prefix", "full-vs-partial"):
                 run(engine, test, f"{name}+learned-char test",
                     learn_sim=True)
+    if empty:
+        print("ERROR: empty classes: " + ", ".join(empty))
+        sys.exit(3)
 
 
 if __name__ == "__main__":

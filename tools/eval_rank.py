@@ -399,6 +399,12 @@ def frequency_score(code, word, stored, overlay):
     overlay state was lost, so it also floors; single characters
     (len(code) == 2, e.g. 的 7886) are exempt.
     """
+    # Symbol-pack rows (Engine.symbolFrequency):
+    # no-Han word over the daily ceiling flattens to
+    # the neutral floor plus a capped priority offset.
+    if stored > DAILY_CEILING and not any(
+            0x3400 <= ord(c) <= 0x9FFF for c in word):
+        return NEUTRAL + min(120, max(0, (stored - 8500) // 2))
     key = (code, word)
     if key in overlay:
         shadow = overlay[key]

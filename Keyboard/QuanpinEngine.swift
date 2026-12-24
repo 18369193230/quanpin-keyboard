@@ -165,7 +165,10 @@ final class QuanpinEngine {
     /// sentences top3 28 -> 29, long-jianpin top16
     /// up, guards unchanged; tools/FITTING.md).
     private static let gramThreshold = 0.8
-    private static let gramWeight = 500
+    // 500 -> 750 (2026-12-24 audit + offline
+    // retest: sentences top3 14 -> 16/33, typo
+    // audit unchanged, zero compute cost).
+    private static let gramWeight = 750
     private static let gramPenalty = 400
     private static let gramCap = 1000
     private static let gramSentenceCap = 2000
@@ -3544,9 +3547,11 @@ final class QuanpinEngine {
             // \(syllables)" string and a 2-char String
             // per bucket state per (pos, end).
             let groupCap = end == n ? 48 : 24
-            // Mid keep 32 (was 48): audit-identical
-            // on fit, expansions per key drop ~1/3.
-            let keepCap = end == n ? 96 : 32
+            // Mid keep 16 (was 32, before that 48):
+            // audit-identical on typo/sentences
+            // offline, beam expansions drop ~15%
+            // (2026-12-24 audit timing).
+            let keepCap = end == n ? 96 : 16
             // Corrected states keep their own pool
             // (shuangpin 32 clean + 8 corrected
             // shape), never displacing clean paths.
@@ -4799,8 +4804,15 @@ final class QuanpinEngine {
                 add(String(deleted))
             }
         }
+        // Missing-key insertion: any letter, not
+        // vowels only -- a missed initial/final
+        // consonant (quanping typed quanpin) was
+        // unreachable (2026-12-24: typo audit top1
+        // 171 -> 186/300 fit, 172 -> 186 test,
+        // clean classes unchanged; region
+        // restriction bounds the variant count).
         for i in 0...n where touches(i) || touches(i - 1) {
-            for ch in "aeiou" {
+            for ch in "abcdefghijklmnopqrstuvwxyz" {
                 var inserted = chars
                 inserted.insert(ch, at: i)
                 add(String(inserted))
@@ -4817,14 +4829,27 @@ final class QuanpinEngine {
     /// decoded pinyin space -- the pinyin one-edit
     /// generator structurally cannot reach it
     /// (gkkt->感觉, tlma->代码 device cases).
-    /// Generate one-key replacements on the code
-    /// buffer (QWERTY neighbours + initial
-    /// confusion pairs t/d b/p g/k v/z i/c u/s),
-    /// plus systematic double replacement (same
-    /// key->same replacement twice, finger shifted
-    /// one column), decode each variant and take
-    /// exact whole words, priced by edit type.
-    /// Caller gates on weak clean evidence.
+    /// Even buffers: one-key replacements (QWERTY
+    /// neighbours + initial confusion pairs), the
+    /// systematic double replacement (same key ->
+    /// same replacement twice, finger shifted one
+    /// column) and adjacent-key transposition.
+    /// Odd buffers are a missing or extra key (the
+    /// intended code is always even): delete-one
+    /// (extra key typed) and insert-one (key
+    /// missed, any letter -- the missed key is
+    /// unknown, syllable validity prunes). The
+    /// 2026-12-24 injection audit (390 common
+    /// words) had the three new classes at top5
+    /// 18/1/6% with no generator; with them
+    /// 75/96/92%, clean top1 unchanged. Variants
+    /// must decode to >= 2 syllables: a one-
+    /// syllable delete variant is a single char
+    /// whose raw frequency outranks every word
+    /// correction (漏键 top5 70 -> 75 offline).
+    /// Decode each variant, take exact whole
+    /// words, priced by edit type. Caller gates
+    /// on weak clean evidence.
     func codeCorrectionWords(
         codeBuffer: String
     ) -> [(String, Int)] {
@@ -4836,8 +4861,7 @@ final class QuanpinEngine {
             flushStatsLocked()
         }
         let chars = Array(codeBuffer)
-        guard chars.count >= 4, chars.count <= 12,
-              chars.count % 2 == 0,
+        guard chars.count >= 3, chars.count <= 13,
               chars.allSatisfy({ $0.isLetter })
         else { return [] }
         if let cached = codeCorrCache[codeBuffer] {
@@ -4858,27 +4882,60 @@ final class QuanpinEngine {
                 variantPenalty[key] = penalty
             }
         }
-        for i in chars.indices {
-            let neighbours =
-                QwertyNeighbours.table[chars[i]] ?? ""
-            let confused = confusion[chars[i]] ?? ""
-            for replacement in neighbours + confused
-            where replacement != chars[i] {
-                var v = chars
-                v[i] = replacement
-                addVariant(
-                    v, confused.contains(replacement)
-                        ? 900 : 1100)
-                // Systematic shift: same replacement
-                // at every other occurrence of the
-                // same key.
-                let others = chars.indices.filter {
-                    $0 != i && chars[$0] == chars[i]
+        if chars.count % 2 == 0 {
+            for i in chars.indices {
+                let neighbours =
+                    QwertyNeighbours.table[chars[i]] ?? ""
+                let confused = confusion[chars[i]] ?? ""
+                for replacement in neighbours + confused
+                where replacement != chars[i] {
+                    var v = chars
+                    v[i] = replacement
+                    addVariant(
+                        v, confused.contains(replacement)
+                            ? 900 : 1100)
+                    // Systematic shift: same
+                    // replacement at every other
+                    // occurrence of the same key.
+                    let others = chars.indices.filter {
+                        $0 != i && chars[$0] == chars[i]
+                    }
+                    if !others.isEmpty {
+                        var w = v
+                        for j in others {
+                            w[j] = replacement
+                        }
+                        addVariant(w, 1300)
+                    }
                 }
-                if !others.isEmpty {
-                    var w = v
-                    for j in others { w[j] = replacement }
-                    addVariant(w, 1300)
+                // Adjacent transposition: both keys
+                // hit, order swapped (one edit, the
+                // cheapest even-buffer class offline).
+                if i + 1 < chars.count,
+                   chars[i] != chars[i + 1] {
+                    var v = chars
+                    v.swapAt(i, i + 1)
+                    addVariant(v, 900)
+                }
+            }
+        } else {
+            // Extra key typed: delete one. Priced
+            // over insert: delete variants are one
+            // syllable shorter and their words
+            // compete with the missing-key reading.
+            for i in chars.indices {
+                var v = chars
+                v.remove(at: i)
+                addVariant(v, 1100)
+            }
+            // Key missed: insert any letter at any
+            // slot; spacedPinyin syllable validity
+            // prunes most of the 26 x (n+1) set.
+            for i in 0...chars.count {
+                for replacement in "abcdefghijklmnopqrstuvwxyz" {
+                    var v = chars
+                    v.insert(replacement, at: i)
+                    addVariant(v, 900)
                 }
             }
         }
@@ -4896,6 +4953,9 @@ final class QuanpinEngine {
                 guard Self.syllables.contains(syllable)
                 else { return nil }
                 syllables.append(syllable)
+            }
+            guard syllables.count >= 2 else {
+                return nil
             }
             return syllables.joined(separator: " ")
         }
@@ -4927,7 +4987,7 @@ final class QuanpinEngine {
         PerfLog.recordCounter(
             "codeCorrGenerated", by: best.count)
         let result = best.sorted { $0.value > $1.value }
-            .prefix(3)
+            .prefix(5)
             .map { ($0.key, $0.value) }
         codeCorrCache[codeBuffer] = result
         return result
