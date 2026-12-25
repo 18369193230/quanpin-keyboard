@@ -121,13 +121,17 @@ extension KeyboardViewController {
         // it ranked -- pinyin as typed in quanpin mode,
         // decoded pinyin in shuangpin mode (learn
         // double-writes under that key).
-        let boosts = QuanpinEngine.shared.learnedBoosts(
+        let learned = QuanpinEngine.shared.learnedBoosts(
             code: isQuanpin
                 ? snapshot
                 : PinyinDisplay.decode(snapshot).pinyin,
             words: head.map(\.text))
+        // Pin is the engine's own boolean, not a
+        // threshold on the boost value: L is
+        // continuous now and never reaches the old
+        // 1000 sentinel.
         let pinned = head.filter {
-            (boosts[$0.text] ?? 0) >= 1000
+            learned[$0.text]?.pinned == true
         }.map(\.text)
         // Gram (Wanxiang collocation) scores join the model
         // scores as a second signal in the blend below.
@@ -196,6 +200,16 @@ extension KeyboardViewController {
                     $0.isASCII
                 }
             }
+            // Blend per head slot, computed once in
+            // the group loop below and handed to the
+            // PerfLog detail as-is: detail used to
+            // recompute it with its own group口径
+            // (ASCII slots included, sorting excludes
+            // them) and the two drifted. Slots that
+            // never entered a group (ASCII, singleton,
+            // unscored) stay nil and log no bl=.
+            var blends = [Double?](
+                repeating: nil, count: head.count)
             // Lane isolation (scheme A): correction guesses
             // (fuzzy / corrected beam) reorder only among
             // correction slots, never across exact or clean
@@ -233,16 +247,6 @@ extension KeyboardViewController {
                 // which is why correction candidates are
                 // lane-isolated above instead of relying on
                 // the penalty surviving the blend.
-                // The weight is per lane (see rerankWeight):
-                // the group key is (consumed, isCorrection),
-                // not the source itself, so exact words and
-                // clean beam sentences of the same consumed
-                // length DO compete in one group and the
-                // exact weight acts on that comparison (and
-                // on exact-only partial groups). All three
-                // weights are 200 today, so this split is
-                // behaviour-neutral until fitted on a replay
-                // set.
                 // Exact-lane model evidence at the derived
                 // log-prior slope, centred on the group's
                 // exact mean so lane-vs-lane level is
@@ -273,39 +277,32 @@ extension KeyboardViewController {
                     ? 0
                     : groupLogps[groupLogps.count / 2]
                 func blend(_ slot: Int) -> Double {
-                    // Context-length tiering and the
-                    // exact extra term are documented at
-                    // the constants below; the formula
-                    // itself lives in CandidatePipeline
-                    // .rerankBlend, shared with the
-                    // PerfLog bl= field. Gram applies to
-                    // every lane; no beam override term
-                    // (it priced model evidence twice).
-                    CandidatePipeline.rerankBlend(
-                        engineScore: head[slot].score,
-                        logp: effectiveScores[slot],
-                        groupMedian: groupMedianLogp,
-                        weight: Self.rerankWeight(
-                            for: head[slot].source),
-                        beamPriorFactor: context.isEmpty
-                            && head[slot].source
-                                == .beamClean
-                            ? 0.5 : 1.0,
-                        exactLike: head[slot].source
-                            == .exact
-                            || head[slot].source
-                                == .cloudDict,
-                        contextCount: context.count,
-                        exactMeanLogp: exactMeanLogp,
-                        exactExtraWeight:
-                            Self.rerankExactExtraWeight,
-                        exactExtraMinContext:
-                            Self.rerankExactExtraMinContext,
-                        gramTerm: slot < gram.count
-                            ? Self.rerankGramWeight
-                                * gram[slot] : 0,
-                        boost: boosts[head[slot].text]
-                            ?? 0)
+                    if let cached = blends[slot] {
+                        return cached
+                    }
+                    let value = CandidatePipeline
+                        .rerankBlend(
+                            engineScore: head[slot].score,
+                            logp: effectiveScores[slot],
+                            groupMedian: groupMedianLogp,
+                            beamPriorFactor:
+                                context.isEmpty
+                                && head[slot].source
+                                    == .beamClean
+                                ? 0.5 : 1.0,
+                            exactLike: head[slot].source
+                                == .exact
+                                || head[slot].source
+                                    == .cloudDict,
+                            contextCount: context.count,
+                            exactMeanLogp: exactMeanLogp,
+                            gramTerm: slot < gram.count
+                                ? Self.rerankGramWeight
+                                    * gram[slot] : 0,
+                            boost: learned[head[slot].text]?
+                                .value ?? 0)
+                    blends[slot] = value
+                    return value
                 }
                 // Promotion gate: ranks 11-16 now score too,
                 // but a tail candidate may only enter the
@@ -578,7 +575,8 @@ extension KeyboardViewController {
                         buffer: snapshot, context: context,
                         meta: meta, head: head,
                         scores: effectiveScores,
-                        gramScores: gram, boosts: boosts,
+                        gramScores: gram, blends: blends,
+                        learned: learned,
                         pinned: pinned, order: detailOrder,
                         changed: detailOrder
                             != head.map(\.text)))
@@ -638,39 +636,9 @@ extension KeyboardViewController {
     /// Blend points a rank 11-16 candidate must beat the
     /// weakest top-10 incumbent of its rerank group by to be
     /// promoted into the top 10 (see runRerank). 300 is 1.5
-    /// log units at the current weight of 200: a clear model
-    /// preference, not a near-tie. Revisit if the lane
-    /// weights below are fitted away from 200, since the
-    /// margin is in blend points, not nats.
+    /// log units at the blend weight of 200: a clear
+    /// model preference, not a near-tie.
     private static let rerankPromotionMargin = 300.0
-
-    /// Model weight per lane in the rerank blend
-    /// (blend = engine score + weight * logp). Split so a
-    /// replay set can fit exact words separately from beam
-    /// sentences and correction guesses: exact scores are
-    /// raw frequencies, beam scores are compressed by the
-    /// boundary cost, so one weight need not suit both.
-    /// All three are 200 -- the long-standing single weight
-    /// -- until that fitting exists; do not tune them by
-    /// feel. Note the cross-lane effect when they diverge:
-    /// logp is negative, so a larger exact weight also
-    /// pushes exact candidates down against beam sentences
-    /// at equal logp, not only spreads exact candidates
-    /// among themselves. The fitting has to account for
-    /// that, which is exactly why the values stay equal
-    /// until measured.
-    private static let rerankExactWeight = 200.0
-    /// Extra exact-lane weight above the base 200,
-    /// applied to logp centred on the group's exact
-    /// mean (see blend): 200 + 234 = 434 = 1000/ln(10),
-    /// the dictionary score's log-prior slope.
-    private static let rerankExactExtraWeight = 234.0
-    /// Minimum context length (chars) for the exact
-    /// extra term: below a clause the model score is
-    /// still mostly prior (see blend).
-    private static let rerankExactExtraMinContext = 6
-    private static let rerankBeamWeight = 200.0
-    private static let rerankCorrectionWeight = 200.0
 
     /// Gram collocation weight in the rerank blend
     /// (blend += weight * gramScore, gramScore in [0, 2]).
@@ -692,16 +660,6 @@ extension KeyboardViewController {
     /// stricter (0.5/0.4) gave back a third of the gain.
     private static let correctionGramFloor = 0.4
     private static let correctionGramLead = 0.3
-
-    private static func rerankWeight(
-        for source: Candidate.Source
-    ) -> Double {
-        switch source {
-        case .exact, .cloudDict: return rerankExactWeight
-        case .beamClean: return rerankBeamWeight
-        case .fuzzy, .corrected: return rerankCorrectionWeight
-        }
-    }
 
     /// The last sentence of `text`, for rerank conditioning:
     /// everything after the final sentence boundary
@@ -739,8 +697,9 @@ extension KeyboardViewController {
     private static func rerankDetailText(
         buffer: String, context: String, meta: String,
         head: [Candidate], scores: [Double?],
-        gramScores: [Double],
-        boosts: [String: Int], pinned: [String],
+        gramScores: [Double], blends: [Double?],
+        learned: [String: LearnedBoost],
+        pinned: [String],
         order: [String], changed: Bool
     ) -> String {
         let tail = String(context.suffix(24))
@@ -768,74 +727,29 @@ extension KeyboardViewController {
             var line = "  b\(index + 1)>a\(after) \(candidate.text)"
             line += " c\(candidate.consumed) \(source)"
             line += " e=\(candidate.score)"
-            if index < scores.count, let logp = scores[index] {
-                let gramTerm = index < gramScores.count
-                    ? rerankGramWeight * gramScores[index] : 0
-                // bl must be the blend that actually
-                // ordered the strip (CandidatePipeline
-                // .rerankBlend, bounded logp included):
-                // raw-logp bl made clipped outliers
-                // look decisive and flipped exact
-                // words look like they won on a lower
-                // blend (dazi 沓子 bl=547 over 大字
-                // 641).
-                let beamPriorFactor = context.isEmpty
-                    && candidate.source == .beamClean
-                    ? 0.5 : 1.0
-                // Group = same consumed + correction
-                // lane, as in runRerank; median/mean
-                // over that group's scored slots.
-                let group = head.indices.filter {
-                    head[$0].consumed == candidate.consumed
-                        && head[$0].source.isCorrection
-                            == candidate.source.isCorrection
-                        && $0 < scores.count
-                        && scores[$0] != nil
-                }
-                let groupLogps = group.compactMap {
-                    scores[$0]
-                }.sorted()
-                let median = groupLogps.isEmpty ? 0
-                    : groupLogps[groupLogps.count / 2]
-                let exactLogps = group.filter {
-                    head[$0].source == .exact
-                        || head[$0].source == .cloudDict
-                }.compactMap { scores[$0] }
-                let exactMean = exactLogps.isEmpty ? 0
-                    : exactLogps.reduce(0, +)
-                        / Double(exactLogps.count)
-                let blendValue = CandidatePipeline
-                    .rerankBlend(
-                        engineScore: candidate.score,
-                        logp: logp,
-                        groupMedian: median,
-                        weight: rerankWeight(
-                            for: candidate.source),
-                        beamPriorFactor: beamPriorFactor,
-                        exactLike: candidate.source
-                            == .exact
-                            || candidate.source
-                                == .cloudDict,
-                        contextCount: context.count,
-                        exactMeanLogp: exactMean,
-                        exactExtraWeight:
-                            Self.rerankExactExtraWeight,
-                        exactExtraMinContext:
-                            Self.rerankExactExtraMinContext,
-                        gramTerm: gramTerm,
-                        boost: boosts[candidate.text]
-                            ?? 0)
-                line += String(format: " m=%.2f bl=%.0f",
-                               logp, blendValue)
+            if index < scores.count,
+               let logp = scores[index] {
+                line += String(format: " m=%.2f", logp)
             } else {
                 line += " m=-"
+            }
+            // bl is the blend ordering computed, not a
+            // recomputation: raw-logp bl made clipped
+            // outliers look decisive and flipped exact
+            // words look like they won on a lower blend
+            // (dazi 沓子 bl=547 over 大字 641).
+            if index < blends.count,
+               let blendValue = blends[index] {
+                line += String(format: " bl=%.0f",
+                               blendValue)
             }
             if index < gramScores.count {
                 line += String(format: " g=%.2f",
                                gramScores[index])
             }
-            if let boost = boosts[candidate.text], boost > 0 {
-                line += " L=\(boost)"
+            if let boost = learned[candidate.text]?.value,
+               boost > 0 {
+                line += String(format: " L=%.0f", boost)
             }
             if candidate.lowEvidence {
                 line += " le=1"

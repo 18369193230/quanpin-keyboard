@@ -29,25 +29,28 @@ final class PipelineTests: XCTestCase {
         // local full-coverage word: no slot.
         XCTAssertFalse(CandidatePipeline
             .cloudWordPassesGate(
-                score: 3200, textCount: 2, consumed: 4,
-                localExactConsumed: [4],
-                localFullConsumed: [4]))
+                score: 3800, lowEvidence: true,
+                consumed: 4, bufferCount: 6,
+                localExactBest: nil,
+                localFullBest: 3400))
     }
 
     func testCloudGate_floorInCoverageGap_passes() {
         XCTAssertTrue(CandidatePipeline
             .cloudWordPassesGate(
-                score: 3200, textCount: 2, consumed: 4,
-                localExactConsumed: [],
-                localFullConsumed: []))
+                score: 3800, lowEvidence: true,
+                consumed: 4, bufferCount: 6,
+                localExactBest: nil,
+                localFullBest: nil))
     }
 
     func testCloudGate_strongWord_passes() {
         XCTAssertTrue(CandidatePipeline
             .cloudWordPassesGate(
-                score: 4600, textCount: 2, consumed: 4,
-                localExactConsumed: [4],
-                localFullConsumed: [4]))
+                score: 4600, lowEvidence: false,
+                consumed: 4, bufferCount: 4,
+                localExactBest: 5633,
+                localFullBest: 5633))
     }
 
     func testCloudInsert_strongCloudBesideLocalExact_headNotTop() {
@@ -58,7 +61,6 @@ final class PipelineTests: XCTestCase {
             .cloudInsertIndex(
                 bestConsumed: 4, bestScore: 5911,
                 bufferCount: 4, listCount: 20,
-                firstFullIndex: 0,
                 topIsExactFull: true, topScore: 5633), 1)
     }
 
@@ -69,7 +71,6 @@ final class PipelineTests: XCTestCase {
             .cloudInsertIndex(
                 bestConsumed: 4, bestScore: 5911,
                 bufferCount: 4, listCount: 20,
-                firstFullIndex: 0,
                 topIsExactFull: false, topScore: 4000), 0)
     }
 
@@ -78,8 +79,7 @@ final class PipelineTests: XCTestCase {
             .cloudInsertIndex(
                 bestConsumed: 4, bestScore: 5911,
                 bufferCount: 8, listCount: 20,
-                firstFullIndex: 2,
-                topIsExactFull: false, topScore: 4000), 3)
+                topIsExactFull: false, topScore: 4000), 1)
     }
 
     func testCloudLookup_extensionSurvives() {
@@ -264,21 +264,6 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(result.blocked, 0)
     }
 
-    func testBoundedLogp_outlier_clippedAtSixNats() {
-        // Register outlier 20 nats under the group
-        // median keeps only a 6-nat deficit; a clear
-        // verdict inside the bound is untouched.
-        XCTAssertEqual(
-            CandidatePipeline.boundedLogp(
-                -30, groupMedian: -10), -16)
-        XCTAssertEqual(
-            CandidatePipeline.boundedLogp(
-                5, groupMedian: -10), -4)
-        XCTAssertEqual(
-            CandidatePipeline.boundedLogp(
-                -13, groupMedian: -10), -13)
-    }
-
     func testMergeCodeCorrections_beamWindow_placement() {
         // Correction far below a clean composition
         // stays behind it; within the intercept
@@ -351,31 +336,25 @@ final class PipelineTests: XCTestCase {
         // centred extra term at clause context.
         let clipped = CandidatePipeline.rerankBlend(
             engineScore: 5000, logp: -40,
-            groupMedian: -10, weight: 200,
+            groupMedian: -10,
             beamPriorFactor: 1, exactLike: false,
             contextCount: 3, exactMeanLogp: -10,
-            exactExtraWeight: 234,
-            exactExtraMinContext: 6,
             gramTerm: 0, boost: 0)
         XCTAssertEqual(clipped, 5000 - 16 * 200)
         let noContext = CandidatePipeline.rerankBlend(
             engineScore: 5000, logp: -40,
-            groupMedian: -10, weight: 200,
+            groupMedian: -10,
             beamPriorFactor: 1, exactLike: true,
             contextCount: 0, exactMeanLogp: -10,
-            exactExtraWeight: 234,
-            exactExtraMinContext: 6,
             gramTerm: 60, boost: 100)
         // Model term dropped; gram and the boost
         // half-discount still apply, as in ordering.
         XCTAssertEqual(noContext, 5010)
         let clause = CandidatePipeline.rerankBlend(
             engineScore: 5000, logp: -9,
-            groupMedian: -10, weight: 200,
+            groupMedian: -10,
             beamPriorFactor: 1, exactLike: true,
             contextCount: 8, exactMeanLogp: -11,
-            exactExtraWeight: 234,
-            exactExtraMinContext: 6,
             gramTerm: 0, boost: 0)
         XCTAssertEqual(clause,
                        5000 - 9 * 200 + 234 * 2)
@@ -600,12 +579,4 @@ final class PipelineTests: XCTestCase {
             heatTier: 2, sinceLast: 0), 2.0, accuracy: 0.001)
     }
 
-    func testPrewarm_yieldsWhileTyping_runsWhenIdle() {
-        XCTAssertTrue(CandidatePipeline.prewarmShouldYield(
-            secondsSinceKey: 0.1))
-        XCTAssertFalse(CandidatePipeline.prewarmShouldYield(
-            secondsSinceKey: 1.0))
-        XCTAssertFalse(CandidatePipeline.prewarmShouldYield(
-            secondsSinceKey: 1e9))
-    }
 }

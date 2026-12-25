@@ -165,8 +165,8 @@ extension KeyboardViewController {
                 result.insert(cand, at: min(1, result.count))
             }
         }
-        let english = EnglishWordList.shared
-            .wholeBufferEnglish(buffer)
+        let english = QuanpinEngine
+            .admittedEnglish(buffer)
         if (english != nil || result.isEmpty),
            !result.contains(where: {
                $0.text == (english ?? buffer)
@@ -175,8 +175,8 @@ extension KeyboardViewController {
             result.insert(
                 Candidate(text: english ?? buffer,
                           consumed: buffer.count,
-                          score: (result.first?.score
-                              ?? 4000) - 1),
+                          score: 3500,
+                          lowEvidence: true),
                 at: english != nil
                     ? min(1, result.count)
                     : result.count)

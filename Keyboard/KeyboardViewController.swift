@@ -383,21 +383,25 @@ var rerankWork: DispatchWorkItem?
     var stripRefreshTimer: Timer?
     var idleReliefWork: DispatchWorkItem?
     var lastIdleRelief = Date.distantPast
-    /// Candidate search runs here. The main thread only updates
-    /// the buffer and the preview. Generation drops a result that
-    /// a newer keystroke has already superseded.
-    /// Shared across controllers: the system retains
-    /// ~7 VCs (1.0.59 log vc=7), and a queue per VC
-    /// meant up to 7 GCD worker threads each growing
-    /// its own malloc arena segment under typing
-    /// load. One keyboard types at a time and the
-    /// engine lock serialises compute anyway.
+    /// Candidate search runs here. The main thread
+    /// only updates the buffer and the preview.
+    /// Generation drops a result a newer keystroke
+    /// has superseded. Shared across controllers
+    /// (the system retains ~7 VCs; one keyboard
+    /// types at a time and the engine lock
+    /// serialises compute anyway) and pinned to one
+    /// dedicated thread, not a serial DispatchQueue:
+    /// compute blocks on the engine lock / SQLite,
+    /// GCD rotates workers under blocking, and each
+    /// new worker grows its own malloc magazine
+    /// segment relief cannot hand back -- the same
+    /// disease rerank's SerialThreadExecutor cured.
+    /// Call sites keep the .async shape.
     private static let sharedCandidateQueue =
-        DispatchQueue(
-            label: "shuangpin.candidates",
-            qos: .userInteractive,
-            autoreleaseFrequency: .workItem)
-    var candidateQueue: DispatchQueue {
+        SerialThreadExecutor(
+            name: "shuangpin.candidates",
+            qualityOfService: .userInteractive)
+    var candidateQueue: SerialThreadExecutor {
         Self.sharedCandidateQueue
     }
     let candidateStateLock = NSLock()

@@ -71,67 +71,68 @@ enum CandidatePipeline {
     }
 
     /// Cloud-dictionary quality gate, before any
-    /// position claim. Cloud scores share the local
-    /// log-frequency scale, but the merged long tail
-    /// sits at the 3100-3200 floor (no frequency
-    /// evidence): floor words are mostly junk next to
-    /// a local full-coverage candidate (2026-12-18
-    /// log: three floor homophones returned beside a
-    /// strong local exact word), while score>=4500
-    /// words carry real frequency. So: a strong cloud
-    /// word always earns the head; a floor word merges
-    /// only into a coverage gap (no local exact or
-    /// full-coverage candidate at its consumed
-    /// length) or as a 3+ character exact word with
-    /// some score evidence. Quality first -- only
-    /// then does position get aggressive.
+    /// position claim. One evidence rule per band,
+    /// on the shared log-frequency scale: a strong
+    /// word (score>=4500, lowEvidence off) always
+    /// earns the head; a floor word (score<=3800,
+    /// the server floor, lowEvidence on) carries no
+    /// frequency evidence and merges only into a
+    /// true coverage gap (no local full-coverage
+    /// candidate, localFullBest nil) -- partial
+    /// floor words used to pass whenever their
+    /// consumed length had no local full row, which
+    /// is almost always, and the old third branch's
+    /// 3800 threshold passed floor words by
+    /// construction (fhyidm: six kept, all 3800,
+    /// three merged at the partial tier's head);
+    /// a mid word (3800<score<4500) must beat the
+    /// best local exact word at its consumed
+    /// length, or, with none there, the best local
+    /// full-coverage score it would sit beside.
     static func cloudWordPassesGate(
-        score: Int, textCount: Int, consumed: Int,
-        localExactConsumed: Set<Int>,
-        localFullConsumed: Set<Int>
+        score: Int, lowEvidence: Bool, consumed: Int,
+        bufferCount: Int, localExactBest: Int?,
+        localFullBest: Int?
     ) -> Bool {
-        if score >= 4500 { return true }
-        if !localExactConsumed.contains(consumed),
-           !localFullConsumed.contains(consumed) {
-            return true
+        guard consumed <= bufferCount else { return false }
+        if score >= 4500 { return !lowEvidence }
+        if lowEvidence || score <= 3800 {
+            return localFullBest == nil
         }
-        return textCount >= 3 && score >= 3800
-            && !localFullConsumed.contains(consumed)
+        return score > (localExactBest
+            ?? localFullBest ?? Int.min)
     }
 
-    /// Where gated cloud words enter the list. Head
+    /// Where gated head-claim cloud words (score
+    /// above the floor band) enter the list. Head
     /// position (index 1) is the aggressive claim a
-    /// gated word earns; index 0 additionally requires
-    /// that no local exact full-coverage word holds
-    /// the top slot. Cloud scores are not calibrated
-    /// against the local scale (2026-12-18 log: a
-    /// cloud row scored 5911 for a rare homophone and
-    /// displaced the local exact top word at 5633),
-    /// so an uncalibrated cloud score never outranks
-    /// a local exact word on score alone; it still
-    /// lands at index 1, visible. A partial-coverage
-    /// cloud word merges below the best full-coverage
-    /// local candidate. Pure form for tests.
+    /// gated word earns; index 0 additionally
+    /// requires a strong full-coverage word and no
+    /// local exact full-coverage word on top: cloud
+    /// scores are not calibrated against the local
+    /// scale (2026-12-18 log: a cloud row scored
+    /// 5911 for a rare homophone and displaced the
+    /// local exact top word at 5633), so an
+    /// uncalibrated cloud score never outranks a
+    /// local exact word on score alone; it still
+    /// lands at index 1, visible. A partial word
+    /// inserted at index 1 is partitioned below the
+    /// full tier by finalize, at the partial tier's
+    /// head -- no separate insert index needed.
+    /// Floor-band words never come here: the merge
+    /// places its one floor word inside the partial
+    /// tier by score. Pure form for tests.
     static func cloudInsertIndex(
         bestConsumed: Int?, bestScore: Int,
         bufferCount: Int, listCount: Int,
-        firstFullIndex: Int?,
         topIsExactFull: Bool, topScore: Int
     ) -> Int {
-        var insertAt = min(1, listCount)
-        if let bestConsumed, bestConsumed < bufferCount,
-           let firstFullIndex,
-           firstFullIndex >= insertAt {
-            insertAt = firstFullIndex + 1
-        }
         if bestConsumed == bufferCount,
-           bestScore >= 4500,
-           listCount > 0,
-           !topIsExactFull,
-           bestScore > topScore {
-            insertAt = 0
+           bestScore >= 4500, listCount > 0,
+           !topIsExactFull, bestScore > topScore {
+            return 0
         }
-        return insertAt
+        return min(1, listCount)
     }
 
     /// Cloud lookup extension tolerance: an in-flight
@@ -224,66 +225,59 @@ enum CandidatePipeline {
         return true
     }
 
-    /// Bounded model evidence for the rerank
-    /// blend: logp centred on the group median and
-    /// clipped to +/-6 nats. Raw logp is unbounded
-    /// below, so a register outlier (adult or
-    /// domain-mismatched word the model assigns
-    /// -20 nats against its group) took a -4000
-    /// blend penalty at weight 200 and buried the
-    /// engine leader several slots down; the flip
-    /// gate cannot stop that, since stronger model
-    /// aversion passes it more easily. 6 nats is
-    /// beyond the gate's decisive-lead tiers
-    /// (1.5-4), so near-tie and clear-verdict
-    /// reordering is unchanged; only the outlier
-    /// tail is bounded.
-    static func boundedLogp(
-        _ logp: Double, groupMedian: Double
-    ) -> Double {
-        groupMedian
-            + min(6, max(-6, logp - groupMedian))
-    }
-
     /// The one rerank blend formula, shared by
     /// runRerank ordering and the PerfLog bl= field
-    /// (2026-12-25 review: 1.0.79 added this as a
-    /// log-only copy of runRerank's inline blend --
-    /// "keep in step" -- with magic 234/6 and a
-    /// boost term that already disagreed; parallel
-    /// formulas deleted, both callers use this).
-    /// Bounded model logp (clip +/-6 around the
-    /// group median) at the lane weight, engine
-    /// score, gram term, learned-boost half
-    /// discount; exact-like lanes drop the model
-    /// term at empty context and gain the centred
-    /// extra term at clause context.
+    /// (detail receives the blends ordering already
+    /// computed; it never recomputes). Constants
+    /// live here, not at call sites: model weight
+    /// 200 per nat for every lane (the per-lane
+    /// split was three copies of 200), exact-lane
+    /// extra 234 (= 434 - 200, the dictionary
+    /// score's log-prior slope 1000/ln(10) above the
+    /// base weight) on logp centred on the group's
+    /// exact mean once context reaches a clause
+    /// (6 chars; below that the model score is
+    /// mostly prior), logp bounded to +/-6 nats
+    /// around the group median (raw logp unbounded
+    /// below let a register outlier at -20 nats
+    /// take a -4000 penalty and bury the engine
+    /// leader; 6 nats is beyond the flip gate's
+    /// decisive-lead tiers, so only the tail is
+    /// clipped). Exact-like lanes drop the model
+    /// term at empty context. An unscored slot
+    /// (logp nil, gram-only group) gets no model
+    /// term and no exact extra: pricing nil as
+    /// model 0 paid it 234 * (0 - exactMean), a
+    /// large positive bonus for having no score.
+    /// Learned boost L is already inside the engine
+    /// score; the blend keeps alpha of it
+    /// (alpha = 0.5) and deducts (1 - alpha) * L,
+    /// so with L continuous in pick count the net
+    /// learned term alpha * L moves continuously
+    /// instead of jumping at pin thresholds.
     static func rerankBlend(
         engineScore: Int, logp: Double?,
-        groupMedian: Double, weight: Double,
-        beamPriorFactor: Double, exactLike: Bool,
-        contextCount: Int, exactMeanLogp: Double,
-        exactExtraWeight: Double,
-        exactExtraMinContext: Int,
-        gramTerm: Double, boost: Int
+        groupMedian: Double, beamPriorFactor: Double,
+        exactLike: Bool, contextCount: Int,
+        exactMeanLogp: Double, gramTerm: Double,
+        boost: Double
     ) -> Double {
-        // Unscored slot (gram-only group): no model
-        // term, exactly as the inline blend priced it.
+        let learnAlpha = 0.5
         let model = logp.map {
-            boundedLogp($0, groupMedian: groupMedian)
-        } ?? 0
-        var key = model * weight * beamPriorFactor
-            + Double(engineScore)
+            groupMedian
+                + min(6, max(-6, $0 - groupMedian))
+        }
+        var key = Double(engineScore)
+            + (model ?? 0) * 200 * beamPriorFactor
         if exactLike {
             if contextCount == 0 {
                 key = Double(engineScore)
-            } else if contextCount
-                >= exactExtraMinContext {
-                key += exactExtraWeight
-                    * (model - exactMeanLogp)
+            } else if contextCount >= 6, let model {
+                key += 234 * (model - exactMeanLogp)
             }
         }
-        return key + gramTerm - Double(boost) / 2
+        return key + gramTerm
+            - (1 - learnAlpha) * boost
     }
 
     /// Derived strip/expand title width for titles
@@ -512,19 +506,5 @@ enum CandidatePipeline {
         let minInterval = [0.0, 0.8, 2.0][tier]
         let debounce = [0.0, 0.0, 0.25][tier]
         return max(debounce, minInterval - sinceLast)
-    }
-
-    /// Idle expand-pool prewarm must yield while
-    /// the user is typing: slices averaged 4.14ms
-    /// (max 8.74, n=88) on the main thread right
-    /// after appear, exactly when the first keys
-    /// land. Yield until typing pauses; the pool
-    /// still fills during any natural gap, and a
-    /// grid opened before that allocates the rest
-    /// itself as before.
-    static func prewarmShouldYield(
-        secondsSinceKey: TimeInterval
-    ) -> Bool {
-        secondsSinceKey < 0.4
     }
 }

@@ -4493,7 +4493,7 @@ enum PinyinDisplay {
         }
     }
 
-    private static func decodePair(_ first: Character, _ second: Character) -> String {
+    static func decodePair(_ first: Character, _ second: Character) -> String {
         let pair = String([first, second])
         if let syllable = zeroInitial[pair] { return syllable }
         if "aeo".contains(first) { return pair }

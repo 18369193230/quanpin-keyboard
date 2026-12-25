@@ -117,11 +117,14 @@ extension KeyboardViewController {
                   self.isOnScreen,
                   !self.candidateExpanded
             else { return }
-            // Yield to typing (see prewarmShouldYield):
-            // re-arm and try again after the pause.
-            if CandidatePipeline.prewarmShouldYield(
-                secondsSinceKey: Date()
-                    .timeIntervalSince(self.lastKeyAt)) {
+            // Yield to typing: slices averaged 4.14ms
+            // (max 8.74, n=88) on the main thread
+            // right after appear, exactly when the
+            // first keys land. Re-arm and retry after
+            // a 0.4s pause; the pool still fills in
+            // any natural gap.
+            if Date().timeIntervalSince(self.lastKeyAt)
+                < 0.4 {
                 self.prewarmExpandPool()
                 return
             }
@@ -533,41 +536,39 @@ extension KeyboardViewController {
                 for gated in gatedClouds {
                     gatedOffsets.insert(gated.0)
                 }
-                var byText: [String: [Candidate]] = [:]
-                byText.reserveCapacity(
-                    baseCandidates.count)
+                // Only strip-named texts need queues
+                // (the head, <= strip count); building
+                // byText for the whole ~800-row full
+                // set every rebuild was pure churn.
+                // The rest keeps engine order via
+                // usedOffsets below.
+                var byText: [String: [(Int, Candidate)]] =
+                    [:]
+                byText.reserveCapacity(candidates.count)
                 for (offset, candidate)
                     in baseCandidates.enumerated()
-                where !gatedOffsets.contains(offset) {
+                where !gatedOffsets.contains(offset)
+                    && stripTexts.contains(candidate.text) {
                     byText[candidate.text, default: []]
-                        .append(candidate)
+                        .append((offset, candidate))
                 }
+                var usedOffsets = gatedOffsets
                 var reheaded: [Candidate] = []
                 reheaded.reserveCapacity(
                     baseCandidates.count)
                 for candidate in candidates {
                     if var queue = byText[candidate.text],
                        !queue.isEmpty {
-                        reheaded.append(queue.removeFirst())
+                        let head = queue.removeFirst()
                         byText[candidate.text] = queue
+                        usedOffsets.insert(head.0)
+                        reheaded.append(head.1)
                     }
                 }
                 for (offset, candidate)
                     in baseCandidates.enumerated()
-                where !gatedOffsets.contains(offset)
-                    && byText[candidate.text]?.isEmpty
-                        == false {
-                    if let at = byText[candidate.text]?
-                        .firstIndex(where: {
-                            $0.consumed
-                                == candidate.consumed
-                                && $0.score
-                                    == candidate.score
-                        }) {
-                        byText[candidate.text]?
-                            .remove(at: at)
-                        reheaded.append(candidate)
-                    }
+                where !usedOffsets.contains(offset) {
+                    reheaded.append(candidate)
                 }
                 // Increasing gated offsets: each insert
                 // shifts later positions by one, which
@@ -579,9 +580,7 @@ extension KeyboardViewController {
                         cloud,
                         at: min(offset, reheaded.count))
                 }
-                if reheaded.count == baseCandidates.count {
-                    baseCandidates = reheaded
-                }
+                baseCandidates = reheaded
             }
         }
         // One candidate order, two generation depths: the

@@ -2772,7 +2772,7 @@ class QuanpinEngine:
                         intercept = intercept * INT_SHORT3 // 100
                     if jianpin and n == 4:
                         intercept = intercept * INT_SHORT4 // 100
-                elif segs and not exact_exists:
+                elif segs:
                     intercept = SEG_BEAM_INT
                     if SEG_HEADWORD_TAPER and any(
                             self.by_pinyin(
@@ -2788,13 +2788,19 @@ class QuanpinEngine:
                         intercept -= SEG_HEADWORD_TAPER
                 else:
                     intercept = 0
-                if intercept and INT_EXACT_MIN < 100 \
-                        and best_exact_evidence is not None:
-                    pct = (best_exact_evidence
-                           - INT_EXACT_FLOOR) * 100 \
-                        // max(1, INT_EXACT_SPAN)
-                    pct = max(INT_EXACT_MIN, min(100, pct))
-                    intercept = intercept * pct // 100
+                # Unified evidence scale (mirror Swift
+                # evidenceIntercept): s=clamp((E-3100)/2400);
+                # segmentable suppresses toward 600 as exact
+                # evidence grows, jianpin keeps fitted direction.
+                if intercept and best_exact_evidence is not None:
+                    suppress = bool(segs) and not (
+                        jianpin or (not segs and coverage * 2 <= n))
+                    if suppress:
+                        span=_param('QP_INT_EVID_SPAN',800); sv = min(span, max(0, best_exact_evidence - _param('QP_INT_EVID_FLOOR',3100)))
+                        imin=_param('QP_INT_MIN',0); intercept = imin + (intercept - imin) * (span - sv) // span
+                    else:
+                        pct = max(25, min(100, (best_exact_evidence - 2800) * 100 // 1200))
+                        intercept = intercept * pct // 100
                 uncov_pen = (BEAM_UNCOV_W * (n - coverage)
                              if not segs and not jianpin
                              else 0)
