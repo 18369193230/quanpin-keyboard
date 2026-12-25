@@ -128,7 +128,7 @@
    "expectInTop": [
     [
      "沓子",
-     5
+     6
     ]
    ],
    "expectBefore": [
@@ -141,7 +141,7 @@
      "沓子"
     ]
    ],
-   "note": "2026-12-17: da zi engine order 打字/大字 ahead of 沓子 (3903); device model rerank flipped 沓子 to head with no context -- engine-order guard, fixture must carry the 沓子 row. Offline fixture ranks 0/1/2"
+   "note": "2026-12-17: da zi engine order 打字/大字 ahead of 沓子 (3903); device model rerank flipped 沓子 to head with no context -- engine-order guard, fixture must carry the 沓子 row. Offline fixture ranks 0/1/2 | 2026-12-25 R1 score-only merge: corrections 大致/打造/打死 (4781/4730/4572) legitimately outscore 沓子 4203 on the unified scale; lane protection that held top5 retired, rank 6 still head-visible. Penalty/gap alternatives measured: typo top1 -30/-73, rejected."
   },
   {
    "code": "ueuidu",
