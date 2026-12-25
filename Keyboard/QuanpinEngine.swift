@@ -5874,10 +5874,10 @@ final class QuanpinEngine {
                 let ramp = { (x: Int) in
                     min(1.0, max(0.0, Double(x) / 100))
                 }
-                let strength = ramp(margin - 150)
+                let strength = ramp(margin - 100)
                     * ramp(Self.corrSegMarginMax - margin)
                     * min(1.0, max(0.0,
-                        Double(600 - beamTopNorm) / 400))
+                        Double(700 - beamTopNorm) / 400))
                 let coherent = beamCoherentNorm.map {
                     min(1.0, max(0.0,
                         Double($0 - beamTopNorm

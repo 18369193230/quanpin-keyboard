@@ -3086,10 +3086,10 @@ class QuanpinEngine:
                     sc for _t, sc, _c in corr_rows)
                 margin = corr_top - beam_top_norm
                 ramp = lambda x: min(1.0, max(0.0, x / 100))
-                strength = ramp(margin - 150) \
+                strength = ramp(margin - 100) \
                     * ramp(CORR_SEG_MARGIN_MAX - margin) \
                     * min(1.0, max(0.0,
-                        (600 - beam_top_norm) / 400))
+                        (700 - beam_top_norm) / 400))
                 coherent = 0.0
                 if coherent_norm is not None:
                     coherent = min(1.0, max(0.0,
