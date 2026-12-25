@@ -940,10 +940,39 @@ final class QuanpinEngine {
     private var corrWordCache =
         HalfEvictingCache<CorrWordKey,
                           [(String, Int, Int, Bool)]>(
-            limit: 1024, byteLimit: 256_000,
+            limit: 1024, byteLimit: 192_000,
             keyCost: { 24 + $0.variant.utf8.count },
             costOf: { edges in edges.reduce(48) {
                 $0 + 40 + $1.0.utf8.count } })
+    /// Variant lists by span, quota carved from
+    /// corrWordCache: beam spans repeat across
+    /// positions/keys; regeneration was pure
+    /// churn. Key prefixes split the generators.
+    private var corrVariantCache =
+        HalfEvictingCache<String, [String]>(
+            limit: 512, byteLimit: 64_000,
+            keyCost: { 24 + $0.utf8.count },
+            costOf: { variants in variants.reduce(48) {
+                $0 + 32 + $1.utf8.count } })
+    /// Corrected-lane scratch: engine-owned,
+    /// retained capacity, cleared per use (lock
+    /// held, no re-entry; bounded by buffer
+    /// length). Per-key alloc/free of these
+    /// tables scattered arena buckets.
+    private var corrSylJobs: [(Int, String)] = []
+    private var corrWordJobs: [(Int, String, [String]?, [[String]])] = []
+    private var corrNeeds: [(String, Int)] = []
+    private var corrEdgesScratch: [(Int, String, Int, Int, Bool)] = []
+    private var corrDeduped: [CorrEdgeKey: (Int, Bool)] = [:]
+    private var corrDedupedOrder: [CorrEdgeKey] = []
+    private var corrParentGroups: [String: [(Int, BeamState)]] = [:]
+    private var corrParentGroupOrder: [String] = []
+    private var corrParentsScratch: [(Int, BeamState)] = []
+    private var corrSeenVar = Set<String>()
+    private var corrCharsByWord: [String: (Int, Bool)] = [:]
+    private var corrBonusByLast: [Int?] = []
+    private var codeCorrPenalty: [String: Int] = [:]
+    private var codeCorrBest: [String: Int] = [:]
     /// Two-letter syllable codes present in the
     /// dictionary (misinput evidence feature);
     /// loaded once per dictionary generation,
@@ -995,6 +1024,8 @@ final class QuanpinEngine {
             \.corrSylCache)
         registry.register("qpCorrWord", owner: self,
             \.corrWordCache)
+        registry.register("qpCorrVar", owner: self,
+            \.corrVariantCache)
         registry.register("qpPairCodes",
             clear: { [weak self] in
                 self?.pairCodes = nil },
@@ -2133,6 +2164,11 @@ final class QuanpinEngine {
     private func syllableVariants(
         _ span: String
     ) -> [String] {
+        let cacheKey = "s\u{1}" + span
+        if let cached = corrVariantCache[cacheKey] {
+            corrVariantCache.touch(cacheKey)
+            return cached
+        }
         let chars = Array(span)
         let n = chars.count
         var out: [String] = []
@@ -2179,6 +2215,7 @@ final class QuanpinEngine {
         where seen.offer(variant, true) {
             out.append(variant)
         }
+        corrVariantCache[cacheKey] = out
         return out
     }
 
@@ -3965,20 +4002,24 @@ final class QuanpinEngine {
                     // (the lasts table above) share one
                     // probe/memo lookup per edge instead
                     // of one per state.
-                    var bonusByLast: [Int?] =
-                        Array(repeating: nil,
-                              count: lasts.count)
+                    corrBonusByLast.removeAll(
+                        keepingCapacity: true)
+                    corrBonusByLast.append(contentsOf:
+                        [Int?](repeating: nil,
+                               count: lasts.count))
                     for (parentIdx, state) in parents {
                         let lastIdx = stateLast[parentIdx]
                         let rawBonus: Int
-                        if let memo = bonusByLast[lastIdx] {
+                        if let memo =
+                            corrBonusByLast[lastIdx] {
                             rawBonus = memo
                         } else {
                             rawBonus = pairBonus(
                                 last: state.last,
                                 word: word,
                                 corrected: true)
-                            bonusByLast[lastIdx] = rawBonus
+                            corrBonusByLast[lastIdx] =
+                                rawBonus
                         }
                         let bonus = min(
                             rawBonus,
@@ -4035,7 +4076,8 @@ final class QuanpinEngine {
                 // consume: per-variant byPinyin was
                 // ~100 SQL executions per cold key
                 // (half empty), the qp-beam spike.
-                var sylJobs: [(Int, String)] = []
+                corrSylJobs.removeAll(
+                    keepingCapacity: true)
                 let corrEnds: [Int]
                 if let boundaries, let posIdx {
                     corrEnds = [boundaries[posIdx + 1]]
@@ -4055,10 +4097,11 @@ final class QuanpinEngine {
                         continue
                     }
                     for syl in syllableVariants(span) {
-                        sylJobs.append((end, syl))
+                        corrSylJobs.append((end, syl))
                     }
                 }
-                var wordJobs: [(Int, String, [String]?, [[String]])] = []
+                corrWordJobs.removeAll(
+                    keepingCapacity: true)
                 // Corrected word edges: a multi-syllable
                 // word whose pinyin is one edit from the
                 // typed span, at syllable boundaries or
@@ -4091,9 +4134,10 @@ final class QuanpinEngine {
                             boundaries!.firstIndex(of: end)!
                                 - $0
                         }
-                        var seenVar = Set<String>()
+                        corrSeenVar.removeAll(
+                            keepingCapacity: true)
                         for variant in typoVariants(span)
-                        where seenVar.insert(variant)
+                        where corrSeenVar.insert(variant)
                             .inserted
                             && (boundaries != nil
                                 || isSegmentable(variant)) {
@@ -4146,7 +4190,7 @@ final class QuanpinEngine {
                                         maxSyllables: 3,
                                         cap: 8))
                                 : []
-                            wordJobs.append(
+                            corrWordJobs.append(
                                 (end, variant,
                                  variantSeg, segs))
                         }
@@ -4170,33 +4214,36 @@ final class QuanpinEngine {
                 // pinyin group, so 16 is headroom, not
                 // the old 60-row materialisation per
                 // variant.
-                var needs: [(String, Int)] = sylJobs
+                corrNeeds.removeAll(
+                    keepingCapacity: true)
+                corrNeeds += corrSylJobs
                     .filter { corrSylCache[$0.1] == nil }
                     .map { ($0.1, 16) }
                 for (_, variant, variantSeg, segs)
-                    in wordJobs
+                    in corrWordJobs
                 where corrWordCache[corrWordKey(
                     variant, variantSeg)] == nil {
-                    needs += segs.map {
+                    corrNeeds += segs.map {
                         ($0.joined(separator: " "), 12)
                     }
                 }
-                let exact = prefetchByPinyin(needs)
-                var corrEdges: [(Int, String, Int, Int, Bool)] = []
-                for (end, syl) in sylJobs {
+                let exact = prefetchByPinyin(corrNeeds)
+                corrEdgesScratch.removeAll(
+                    keepingCapacity: true)
+                for (end, syl) in corrSylJobs {
                     let top: [(String, Int, Bool)]
                     if let cached = corrSylCache[syl] {
                         corrSylCache.touch(syl)
                         top = cached
                     } else {
-                        var charsByWord:
-                            [String: (Int, Bool)] = [:]
+                        corrCharsByWord.removeAll(
+                            keepingCapacity: true)
                         for row in exact[syl] ?? []
                         where row.word.count == 1 {
                             if row.freq
-                                > (charsByWord[row.word]?.0
-                                    ?? -1) {
-                                charsByWord[row.word] =
+                                > (corrCharsByWord[
+                                    row.word]?.0 ?? -1) {
+                                corrCharsByWord[row.word] =
                                     (row.freq,
                                      row.freqIsNeutral)
                             }
@@ -4206,7 +4253,7 @@ final class QuanpinEngine {
                         // edges, and audit typo metrics are
                         // unchanged at 3 while beam time
                         // drops ~20-30% offline.
-                        top = charsByWord
+                        top = corrCharsByWord
                             .sorted { $0.value.0 > $1.value.0 }
                             .prefix(3)
                             .map { entry in
@@ -4221,17 +4268,18 @@ final class QuanpinEngine {
                         corrSylCache[syl] = top
                     }
                     for (word, eff, low) in top {
-                        corrEdges.append(
+                        corrEdgesScratch.append(
                             (end, word, eff, 1, low))
                     }
                 }
-                for (end, variant, variantSeg, segs) in wordJobs {
+                for (end, variant, variantSeg, segs)
+                in corrWordJobs {
                     let wordKey = corrWordKey(
                         variant, variantSeg)
                     if let cached = corrWordCache[wordKey] {
                         corrWordCache.touch(wordKey)
                         for (word, eff, syl, low) in cached {
-                            corrEdges.append(
+                            corrEdgesScratch.append(
                                 (end, word, eff, syl, low))
                         }
                         continue
@@ -4293,7 +4341,7 @@ final class QuanpinEngine {
                             (edge.word, eff,
                              edge.syllables,
                              edge.lowEvidence))
-                        corrEdges.append(
+                        corrEdgesScratch.append(
                             (end, edge.word, eff,
                              edge.syllables,
                              edge.lowEvidence))
@@ -4305,19 +4353,21 @@ final class QuanpinEngine {
                 // many variants; only the best eff can
                 // survive pruning from any parent, the
                 // rest were pure expansion churn.
-                var deduped:
-                    [CorrEdgeKey: (Int, Bool)] = [:]
-                var dedupedOrder: [CorrEdgeKey] = []
+                corrDeduped.removeAll(
+                    keepingCapacity: true)
+                corrDedupedOrder.removeAll(
+                    keepingCapacity: true)
                 for (end, word, eff, syl, low)
-                in corrEdges {
+                in corrEdgesScratch {
                     let key = CorrEdgeKey(
                         end: end, word: word,
                         syllables: syl)
-                    if deduped[key] == nil {
-                        dedupedOrder.append(key)
+                    if corrDeduped[key] == nil {
+                        corrDedupedOrder.append(key)
                     }
-                    if eff > (deduped[key]?.0 ?? Int.min) {
-                        deduped[key] = (eff, low)
+                    if eff > (corrDeduped[key]?.0
+                        ?? Int.min) {
+                        corrDeduped[key] = (eff, low)
                     }
                 }
                 // Parent dominance: clean parents
@@ -4331,36 +4381,54 @@ final class QuanpinEngine {
                 // audit identical or better, beam
                 // p95 -17%; a flat top-8 parent cap
                 // broke typo-long and was rejected).
-                var parentGroups:
-                    [String: [(Int, BeamState)]] = [:]
-                var parentGroupOrder: [String] = []
+                corrParentGroups.removeAll(
+                    keepingCapacity: true)
+                corrParentGroupOrder.removeAll(
+                    keepingCapacity: true)
                 for (index, state)
                     in current.enumerated()
                 where !state.corrected {
                     let group = state.last
                         + "\u{1}\(state.words)"
                         + "\u{1}\(state.syllables)"
-                    if parentGroups[group] == nil {
-                        parentGroupOrder.append(group)
+                    if corrParentGroups[group] == nil {
+                        corrParentGroupOrder
+                            .append(group)
                     }
-                    parentGroups[group, default: []]
+                    corrParentGroups[group, default: []]
                         .append((index, state))
                 }
-                var corrParents: [(Int, BeamState)] = []
-                for groupKey in parentGroupOrder {
-                    corrParents += (parentGroups[groupKey]
-                        ?? [])
+                corrParentsScratch.removeAll(
+                    keepingCapacity: true)
+                for groupKey in corrParentGroupOrder {
+                    corrParentsScratch +=
+                        (corrParentGroups[groupKey] ?? [])
                         .sorted { $0.1.total > $1.1.total }
                         .prefix(2)
                 }
-                for key in dedupedOrder {
+                for key in corrDedupedOrder {
                     let (eff, low) =
-                        deduped[key] ?? (0, false)
+                        corrDeduped[key] ?? (0, false)
                     appendCorr(
                         key.end, key.word, eff,
                         key.syllables, low,
-                        parents: corrParents)
+                        parents: corrParentsScratch)
                 }
+                // Release contents, keep capacity:
+                // retained strings would pin arena
+                // pages between keys.
+                corrSylJobs.removeAll(keepingCapacity: true)
+                corrWordJobs.removeAll(keepingCapacity: true)
+                corrNeeds.removeAll(keepingCapacity: true)
+                corrEdgesScratch.removeAll(keepingCapacity: true)
+                corrDeduped.removeAll(keepingCapacity: true)
+                corrDedupedOrder.removeAll(keepingCapacity: true)
+                corrParentGroups.removeAll(keepingCapacity: true)
+                corrParentGroupOrder.removeAll(keepingCapacity: true)
+                corrParentsScratch.removeAll(keepingCapacity: true)
+                corrSeenVar.removeAll(keepingCapacity: true)
+                corrCharsByWord.removeAll(keepingCapacity: true)
+                corrBonusByLast.removeAll(keepingCapacity: true)
                 cacheBypass = false
             }
             let mainEnds: [(Int, [String]?)]
@@ -4777,6 +4845,11 @@ final class QuanpinEngine {
     /// generator could never reach the intended reading
     /// (vowel audit recovery was 0/240).
     private func typoVariants(_ buf: String) -> [String] {
+        let cacheKey = "t\u{1}" + buf
+        if let cached = corrVariantCache[cacheKey] {
+            corrVariantCache.touch(cacheKey)
+            return cached
+        }
         let chars = Array(buf)
         let n = chars.count
         var variants: [String] = []
@@ -4832,6 +4905,7 @@ final class QuanpinEngine {
                 add(String(inserted))
             }
         }
+        corrVariantCache[cacheKey] = variants
         return variants
     }
 
@@ -4917,14 +4991,15 @@ final class QuanpinEngine {
             return syllables.joined(separator: " ")
         }
         let typedPinyin = spacedPinyin(chars)
-        var penaltyByPinyin: [String: Int] = [:]
+        codeCorrPenalty.removeAll(
+            keepingCapacity: true)
         func addVariant(_ v: [Character], _ penalty: Int) {
             guard let pinyin = spacedPinyin(v),
                   pinyin != typedPinyin
             else { return }
             if penalty
-                < (penaltyByPinyin[pinyin] ?? Int.max) {
-                penaltyByPinyin[pinyin] = penalty
+                < (codeCorrPenalty[pinyin] ?? Int.max) {
+                codeCorrPenalty[pinyin] = penalty
             }
         }
         if chars.count % 2 == 0 {
@@ -4996,8 +5071,8 @@ final class QuanpinEngine {
         // ~20x cheaper). Addon rows are source
         // priority, not correction evidence. Read-only:
         // one-off variants never enter a cache.
-        var best: [String: Int] = [:]
-        let pinyins = Array(penaltyByPinyin.keys)
+        codeCorrBest.removeAll(keepingCapacity: true)
+        let pinyins = Array(codeCorrPenalty.keys)
         // Reuse the exact-set probe (covering index
         // direct, legacy join); cacheBypass keeps the
         // one-off variant page out of queryCache.
@@ -5016,21 +5091,27 @@ final class QuanpinEngine {
                     kind: 11, arg: codeBuffer, limit: 60,
                     syllables: start)) {
                 guard let penalty =
-                    penaltyByPinyin[row.pinyin]
+                    codeCorrPenalty[row.pinyin]
                 else { continue }
                 let score = row.freq - penalty
-                if score > (best[row.word] ?? Int.min) {
-                    best[row.word] = score
+                if score > (codeCorrBest[row.word]
+                    ?? Int.min) {
+                    codeCorrBest[row.word] = score
                 }
             }
         }
         cacheBypass = false
         PerfLog.recordCounter(
-            "codeCorrGenerated", by: best.count)
-        let result = best.sorted { $0.value > $1.value }
+            "codeCorrGenerated",
+            by: codeCorrBest.count)
+        let result = codeCorrBest
+            .sorted { $0.value > $1.value }
             .prefix(5)
             .map { ($0.key, $0.value) }
         codeCorrCache[codeBuffer] = result
+        codeCorrPenalty.removeAll(keepingCapacity: true)
+        codeCorrBest.removeAll(keepingCapacity: true)
+        PerfLog.recordAllocStep("codeCorr")
         return result
     }
 
@@ -5123,16 +5204,24 @@ final class QuanpinEngine {
             let text: String
             let consumed: Int
         }
+        // (score, source, lowEvidence, learnInScore,
+        // learnPinned): learning identity rides the
+        // winning row, priced only where a lane
+        // actually adds it (boost loop / learned
+        // phrase below); every other offer is 0.
         var best = MergeTable<
-            BestKey, (Int, Candidate.Source, Bool)>(
+            BestKey,
+            (Int, Candidate.Source, Bool, Int, Bool)>(
             policy: .maxWins) { $0.0 > $1.0 }
         best.reserveCapacity(128)
         func offer(_ text: String, _ score: Int, _ consumed: Int,
                    _ source: Candidate.Source = .exact,
-                   _ lowEvidence: Bool = false) {
+                   _ lowEvidence: Bool = false,
+                   learn: Int = 0, pinned: Bool = false) {
             best.offer(
                 BestKey(text: text, consumed: consumed),
-                (score, source, lowEvidence))
+                (score, source, lowEvidence,
+                 learn, pinned))
         }
         // A word matched as full syllables over the
         // whole buffer (exact lane), tracked from
@@ -5285,69 +5374,71 @@ final class QuanpinEngine {
                 || (n <= 36 && (n >= 4 || (jianpin && n >= 2)
                 || (n >= 3 && segs.isEmpty
                     && coverage * 2 <= n))) {
-                // Corrected edges ride the same DP when
-                // correction intent is established:
-                // illegal segment near-covered with no
-                // exact-full reading (typing guard
-                // applies), or segmentable probe buffer.
-                let corrIntent = n >= 5 && (
-                    (segs.isEmpty && coverage * 2 >= n
-                     && !fullExactCoverage)
-                    || (!segs.isEmpty && !fullExactCoverage
-                        && (knownSeg.map { $0.count <= 6 }
-                            ?? (n <= Self.typoSegMaxLetters))))
-                // One DP pass: corrected edges ride it
-                // whenever correction intent holds
-                // (clean/corrected pools prune apart,
-                // so the clean rows are the clean
-                // pass's). A strong coherent clean
-                // reading discards the corrected rows
-                // post-hoc -- the old clean-first
-                // double run paid a second full DP on
-                // exactly the weak buffers that needed
-                // correction. Stage names keep their
-                // caliber: qp-beam-clean/-dp record
-                // the single pass.
+                // Segmentable probe runs clean-first:
+                // strong coherent clean discards
+                // corrected rows anyway, so corrected
+                // edges run only when that verdict
+                // fails (single pass paid them on
+                // nearly every beam key). Rerun
+                // identity: gram memo + budget-miss
+                // set persist, corrected budget is
+                // separate; only divergence is the
+                // final 8192 early prune (clean-only
+                // bucket may stay under it, keeping
+                // clean states -- eval-verified).
+                let segProbe = !segs.isEmpty
+                    && !fullExactCoverage
+                    && (knownSeg.map { $0.count <= 6 }
+                        ?? (n <= Self.typoSegMaxLetters))
+                let corrIntent = CandidatePipeline
+                    .correctionIntent(
+                        n: n, segsEmpty: segs.isEmpty,
+                        coverage: coverage,
+                        fullExactCoverage:
+                            fullExactCoverage,
+                        typingInProgress: {
+                            typingInProgress(
+                                buf,
+                                exactFull:
+                                    fullExactCoverage)
+                        },
+                        segProbe: segProbe)
+                if corrIntent {
+                    stat("qpCorrIntent")
+                }
                 let beamCleanT0 =
                     CFAbsoluteTimeGetCurrent()
-                let spanMsBefore =
-                    (statMs["qp-span-legal"] ?? 0)
-                    + (statMs["qp-span-dangling"] ?? 0)
                 var beamResult = beam(
                     buf, previous: previousWord,
                     allowInitials: segs.isEmpty,
-                    corrected: corrIntent,
+                    corrected: corrIntent && !segProbe,
                     boundaries: boundaries)
+                if corrIntent, segProbe {
+                    let cleanTopNorm =
+                        beamResult.0.map(\.1).max()
+                        ?? Int.min
+                    let cleanCoherent =
+                        beamResult.3.map {
+                            $0 >= cleanTopNorm
+                                - Self
+                                    .corrSegCoherentWindow
+                        } ?? false
+                    if cleanCoherent,
+                       cleanTopNorm
+                           > Self.corrSegCleanMax {
+                        stat("qpCorrCoherentDiscard")
+                    } else {
+                        stat("qpCorrRerun")
+                        beamResult = beam(
+                            buf,
+                            previous: previousWord,
+                            allowInitials: false,
+                            corrected: true,
+                            boundaries: boundaries)
+                    }
+                }
                 PerfLog.recordStage(
                     "qp-beam-clean", beamCleanT0)
-                let spanMsClean =
-                    (statMs["qp-span-legal"] ?? 0)
-                    + (statMs["qp-span-dangling"] ?? 0)
-                PerfLog.recordStageMs(
-                    "qp-beam-dp-clean",
-                    max(0, (CFAbsoluteTimeGetCurrent()
-                            - beamCleanT0) * 1000
-                        - (spanMsClean - spanMsBefore)))
-                let cleanTopNorm =
-                    beamResult.0.map(\.1).max() ?? Int.min
-                let cleanCoherent = beamResult.3.map {
-                    $0 >= cleanTopNorm
-                        - Self.corrSegCoherentWindow
-                } ?? false
-                if corrIntent, cleanCoherent,
-                   cleanTopNorm
-                       > Self.corrSegCleanMax {
-                    beamResult.2 = []
-                }
-                // DP share of beam time: total minus the
-                // span misses nested inside it.
-                PerfLog.recordStageMs(
-                    "qp-beam-dp",
-                    max(0, (CFAbsoluteTimeGetCurrent()
-                            - beamCleanT0) * 1000
-                        - ((statMs["qp-span-legal"] ?? 0)
-                           + (statMs["qp-span-dangling"]
-                              ?? 0) - spanMsBefore)))
                 let (full, prefix, corr,
                      coherentNorm) = beamResult
                 corrRows = corr
@@ -5639,6 +5730,8 @@ final class QuanpinEngine {
             cacheBypass = false
             let uncovPenalty = Self.corrUncovWeight
                 * max(0, n - coverage - 2)
+            stat("qpCorrRowsOffer", min(
+                Self.beamCorrOfferCap, corrRows.count))
             for (text, score, _, low)
             in corrRows.prefix(Self.beamCorrOfferCap) {
                 offer(text,
@@ -5785,6 +5878,8 @@ final class QuanpinEngine {
             let corrOfferCap = corrBoosted
                 ? Self.beamCorrOfferCap
                 : Self.beamCorrOfferCapSegBase
+            stat("qpCorrRowsOffer", min(
+                corrOfferCap, corrRows.count))
             for (text, score, _, low)
             in corrRows.prefix(corrOfferCap) {
                 offer(text,
@@ -5853,7 +5948,9 @@ final class QuanpinEngine {
                     == nil {
                 learnedPhraseTexts.insert(word)
                 offer(word,
-                      3000 + Self.learnBoost(count), n)
+                      3000 + Self.learnBoost(count), n,
+                      learn: Self.learnBoost(count),
+                      pinned: count >= 3)
             }
         }
 
@@ -5875,9 +5972,14 @@ final class QuanpinEngine {
             if count > 0,
                !(consumed == n
                  && learnedPhraseTexts.contains(text)) {
+                // Keyed by the candidate's own
+                // consumed code; identity priced here,
+                // pin from the same count.
                 best[key] = (value.0
                     + Self.learnBoost(count),
-                    value.1, value.2)
+                    value.1, value.2,
+                    Self.learnBoost(count),
+                    count >= 3)
             }
         }
 
@@ -5944,7 +6046,14 @@ final class QuanpinEngine {
                         - (top - value.0) / 4
                         - (n - key.consumed) * 10
                     if value.0 > capped {
-                        best[key] = (capped, value.1, value.2)
+                        best[key] = (capped, value.1,
+                            value.2,
+                            CandidatePipeline
+                                .learnNetAfterCap(
+                                    learn: value.3,
+                                    preCap: value.0,
+                                    postCap: capped),
+                            value.4)
                     }
                 }
             }
@@ -5978,9 +6087,14 @@ final class QuanpinEngine {
             // candidate to one score (anjm 安检/安静/
             // 按键 all 3013, order by text sort).
             // Preserve the spread, compressed 4:1.
-            best[key] = (cap - (n - consumed) * 10
-                - 200 + min(190, (value.0 - cap) / 4),
-                value.1, value.2)
+            let cappedScore = cap
+                - (n - consumed) * 10 - 200
+                + min(190, (value.0 - cap) / 4)
+            best[key] = (cappedScore, value.1, value.2,
+                CandidatePipeline.learnNetAfterCap(
+                    learn: value.3, preCap: value.0,
+                    postCap: cappedScore),
+                value.4)
         }
 
         var ranked: [Candidate] = []
@@ -5991,7 +6105,9 @@ final class QuanpinEngine {
             ranked.append(Candidate(
                 text: key.text, consumed: key.consumed,
                 score: value.0, source: value.1,
-                lowEvidence: value.2))
+                lowEvidence: value.2,
+                learnInScore: value.3,
+                learnPinned: value.4))
         }
         // One row per text: the same word via exact
         // (full consumed) and prefix lanes is one
@@ -6253,26 +6369,6 @@ final class QuanpinEngine {
             pruned ? .prune : .learnedKeys(keys))
         scheduleLearningSaveLocked()
         lock.unlock()
-    }
-
-    /// Learned boost for the shared model rerank:
-    /// value is exactly learnBoost(count) (cap 900,
-    /// no pin jump); pinned is the independent
-    /// strong-habit boolean (count >= 3).
-    func learnedBoosts(
-        code: String, words: [String]
-    ) -> [String: LearnedBoost] {
-        lock.lock()
-        defer { lock.unlock() }
-        loadLearningIfNeededLocked()
-        var result: [String: LearnedBoost] = [:]
-        for word in words {
-            let count = learning[code]?[word] ?? 0
-            result[word] = LearnedBoost(
-                value: Double(Self.learnBoost(count)),
-                pinned: count >= 3)
-        }
-        return result
     }
 
     /// Long-press 重置词频 in quanpin mode: drop the word

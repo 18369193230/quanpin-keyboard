@@ -164,3 +164,34 @@
 6. 真机数字是验收，离线数字标明口径不冒充；预期没兑现明说，不拿预期交付。
 
 引擎结构审计结论（2026-12-25）：解码层（切分+beam DP+gram）地基 sound；地基问题在量表/合并层——五种货币（词频分、beam norm、截距、位置、门）靠逐对拟合常数硬对齐。修法是统一证据量表（截距连续化、黄云门证据化、学习净值连续化、lowEvidence/fuzzy 身份贯穿），不是换解码引擎。
+
+## 10. 候选重构方案（2026-12-25 评估，第一步已落地）
+
+结论：不换解码引擎、不大爆炸。解码层（切分+beam DP+gram）地基 sound（第 9 节）；病在合并层多货币、多门、多位置宣称靠逐对常数对齐。重构 = 把合并层逐项收进「生成管覆盖 → 统一特征评分 → 展示纪律」三段，每步同集对照（eval 全类+corpus+注入+clean+双拼回归，任一回退不交付），行为变化与机制搬运分开批。
+
+### 10.1 现状清单（合并层）
+
+- 车道：span exact/initials/mixed、unitParse、tail（fuzzy）、beamClean full/prefix、prefix 段提交、全集单字、typo exact/span/tail（fuzzy）、beam 纠错（corrected）、segmentable probe+final 等价（fuzzy）、学习短语、英文 raw/mixed、云词库（cloudDict）、码位纠错（corrected）、学习短语 pin（双拼）、LLM 整句；联想在提交后、独立。
+- 货币：词频分（1000·log10）、evidence、beam norm（每音节均值）、各车道 intercept/offset/penalty（拟合常数）、learnBoost（900 曲线）、gram pairBonus、rerank blend（200/nat、exact 额外 234、gram 300、学习 −0.5L）、flip gate margin、prefix cap/admission floor/diversity penalty、位置宣称（index 0/1/2、pin 块、promotion）。
+- 门：corrIntent、typoRun/typing guard、云词库三档证据门、码位纠错 bestExact 门、flip gate、gram/模型双证据 promotion、phrasePinAllowed、coverage discipline、coherent 强 clean 丢弃纠错。
+- 身份丢失点（P0 前）：学习量不随候选走，rerank 按全码重查 L 与 pin——prefix 候选被别的键的学习定价、全码候选漏掉 consumed 键的学习；云/纠错/英文/LLM/phrase pin 等伪造车道同样被重查出不存在的学习。
+
+### 10.2 目标结构
+
+1. 生成管覆盖：车道只产出候选+特征（log 词频、覆盖率、音节数、编辑类型/距离、gram、lowEvidence、learnInScore、来源），不产出最终分、不宣称位置；覆盖纪律（单字全集、段提交可达、候选非空）仍是硬约束。
+2. 统一特征评分：一套量表（log 概率尺度）+ 特征权重离线拟合；intercept/offset/penalty 逐项改写为特征（覆盖缺口、编辑代价、证据强度），门改写为连续证据项；来源从车道隔离改写为编辑特征（纠错不再靠分组隔离防模型退款，而是编辑代价进评分、模型证据按同一尺度竞争）。
+3. 展示纪律：coverage 分层、diversity、pin、云黄标等只做约束与标注，不再改分；位置宣称（英文第 2、LLM index 1、云 index 0/1）逐项评估去留，能用分数表达的删位置代码。
+
+### 10.3 分步迁移（每步同集对照）
+
+- P0 身份贯穿（1.0.82 已落地）：Candidate.learnInScore/learnPinned 由定价车道写入（伪造车道记 0），cap 吃掉的学习按净值扣减，rerank 扣 (1−alpha)·learnInScore，pin 按候选自身 consumed 键，日志 L 记 learnInScore；删全码重查（learnedBoosts/LearnedBoost）。行为变化仅限此前定价错误处（prefix/伪造车道），eval 引擎分不变、rerank 由单测+真机日志验。
+- P1 对比式学习项（未落地）：blend 学习项由 alpha·L 改 alpha·(L−组内均值 L)，学习只表达相对偏好、不抬组水平。证据缺口：离线 replay fixture 仅 1 条带 L 记录，拟合/对照无样本；待真机日志积累带 L 的 rerank detail（P0 后 L 口径才可信）再同集对照，不回退才上。
+- P2 intercept/offset 特征化：逐车道把常数改写为覆盖/证据特征，权重在 eval fit 半拟合、test 半验收；每车道一小批。
+- P3 门证据化：云三档门、码位纠错门、coherent 丢弃改连续证据项；flip gate 保留为展示纪律（防可见跳动，非评分）。
+- P4 位置宣称清理：英文/LLM/云位置改分数或约束，删 insert-index 代码。
+- P5 车道隔离退役：编辑特征进评分后，rerank 分组只按 consumed，纠错与 exact 同组竞争；以 typo 注入集+clean 集双守卫验收，ne/dmha 类不回退为硬门。
+
+### 10.4 风险与工作量
+
+- 风险：特征权重拟合过拟合 eval 集（fit/test 分开、真机案例只验收不拟合）；P5 模型退款纠错罚分的历史问题复发（编辑代价必须按 nat 尺度定价并有注入集守卫）；每步行为变化须真机验，离线数字不冒充。
+- 工作量：P0 一批（已完成）；P1 小（待日志）；P2/P3 各数批；P4 小；P5 中（守卫集先行）。全程净行数不增反降为目标，删铺（位置代码、门代码、重查代码）抵新增特征代码。

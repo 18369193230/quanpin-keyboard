@@ -25,20 +25,6 @@ enum EngineConstants {
     static let associationSingleRestFloor = 4500
 }
 
-/// Learned-word evidence for one word under one
-/// code, as the rerank lane consumes it: value is
-/// the continuous boost L already priced into the
-/// engine score; pinned is the separate strong-
-/// habit boolean (repeated picks earn first place
-/// after rerank). Pin used to be a 1000 sentinel
-/// inside the boost value, which made the blend's
-/// learned term jump at the pin threshold; the
-/// boolean carries it now and L stays continuous.
-struct LearnedBoost {
-    let value: Double
-    let pinned: Bool
-}
-
 /// Single entry for arena pressure relief
 /// (2026-12-16: 26 bare malloc_zone_pressure_relief
 /// calls across VC/engines/clipboard/model meant the

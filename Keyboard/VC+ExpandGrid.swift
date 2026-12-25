@@ -33,6 +33,7 @@ extension KeyboardViewController {
                 quanpin: quanpin)
             PerfLog.recordStage(
                 quanpin ? "full-qp" : "full-sp", fullT0)
+            PerfLog.recordAllocStep("expandFull")
             DispatchQueue.main.async {
                 if self.expandFullInFlightKey == key {
                     self.expandFullInFlightKey = ""

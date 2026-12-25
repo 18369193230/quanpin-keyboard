@@ -98,7 +98,13 @@ extension KeyboardViewController {
                     consumed: consumed,
                     score: candidate.score,
                     source: candidate.source,
-                    lowEvidence: candidate.lowEvidence))
+                    cloudConfirmed:
+                        candidate.cloudConfirmed,
+                    lowEvidence: candidate.lowEvidence,
+                    learnInScore:
+                        candidate.learnInScore,
+                    learnPinned:
+                        candidate.learnPinned))
             }
         }
         // English mixed input, Engine's position rules

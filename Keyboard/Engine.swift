@@ -55,6 +55,14 @@ struct Candidate {
     /// Neutral-floor frequency (no evidence);
     /// rerank's flip gate prices it.
     var lowEvidence = false
+    /// Learning actually priced into `score` by
+    /// the producing lane (0 for cloud/correction/
+    /// English/LLM/phrase-pin); rerank deducts
+    /// (1-alpha) of this, never a full-code
+    /// re-lookup. learnPinned: count >= 3 under
+    /// the candidate's own consumed key.
+    var learnInScore = 0
+    var learnPinned = false
     var wordCount: Int { text.count }
     var showsCloudMarker: Bool {
         source == .cloudDict || cloudConfirmed

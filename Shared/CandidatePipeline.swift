@@ -249,8 +249,8 @@ enum CandidatePipeline {
     /// term and no exact extra: pricing nil as
     /// model 0 paid it 234 * (0 - exactMean), a
     /// large positive bonus for having no score.
-    /// Learned boost L is already inside the engine
-    /// score; the blend keeps alpha of it
+    /// Learned boost L (= learnInScore) is inside
+    /// the engine score; the blend keeps alpha
     /// (alpha = 0.5) and deducts (1 - alpha) * L,
     /// so with L continuous in pick count the net
     /// learned term alpha * L moves continuously
@@ -278,6 +278,42 @@ enum CandidatePipeline {
         }
         return key + gramTerm
             - (1 - learnAlpha) * boost
+    }
+
+    /// Beam corrected-edge intent: illegal-segment
+    /// buffers take the downstream typo lane's
+    /// typing guard (mid-word rows were computed
+    /// then discarded); segProbe unaffected. Pure
+    /// form; guard closure unevaluated off-branch.
+    static func correctionIntent(
+        n: Int, segsEmpty: Bool, coverage: Int,
+        fullExactCoverage: Bool,
+        typingInProgress: () -> Bool,
+        segProbe: Bool
+    ) -> Bool {
+        guard n >= 5 else { return false }
+        if segProbe { return true }
+        return segsEmpty && coverage * 2 >= n
+            && !fullExactCoverage
+            && !typingInProgress()
+    }
+
+    /// Net learning after a cap cut (cap eats
+    /// learning first; rerank deducts only net).
+    static func learnNetAfterCap(
+        learn: Int, preCap: Int, postCap: Int
+    ) -> Int {
+        max(0, learn - max(0, preCap - postCap))
+    }
+
+    /// Pinned texts, unique, head order.
+    static func pinnedTexts(
+        _ head: [Candidate]
+    ) -> [String] {
+        var seen = Set<String>()
+        return head.filter { $0.learnPinned }
+            .map(\.text)
+            .filter { seen.insert($0).inserted }
     }
 
     /// Derived strip/expand title width for titles

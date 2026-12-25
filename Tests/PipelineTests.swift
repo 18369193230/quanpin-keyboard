@@ -580,3 +580,94 @@ final class PipelineTests: XCTestCase {
     }
 
 }
+
+extension PipelineTests {
+    // 1.0.82 identity mechanisms.
+    func testCorrectionIntent_typingGuard_illegalOnly() {
+        // Illegal segment + mid-word typing: no
+        // corrected edges (rows would be discarded
+        // by the downstream typo lane unused).
+        XCTAssertFalse(CandidatePipeline
+            .correctionIntent(
+                n: 9, segsEmpty: true, coverage: 8,
+                fullExactCoverage: false,
+                typingInProgress: { true },
+                segProbe: false))
+        XCTAssertTrue(CandidatePipeline
+            .correctionIntent(
+                n: 9, segsEmpty: true, coverage: 8,
+                fullExactCoverage: false,
+                typingInProgress: { false },
+                segProbe: false))
+        // Segmentable probe unaffected by typing,
+        // and the guard is not even evaluated.
+        XCTAssertTrue(CandidatePipeline
+            .correctionIntent(
+                n: 8, segsEmpty: false, coverage: 8,
+                fullExactCoverage: false,
+                typingInProgress: {
+                    XCTFail("guard evaluated")
+                    return true
+                },
+                segProbe: true))
+        // Short / exact-covered / low-coverage: off.
+        XCTAssertFalse(CandidatePipeline
+            .correctionIntent(
+                n: 4, segsEmpty: true, coverage: 4,
+                fullExactCoverage: false,
+                typingInProgress: { false },
+                segProbe: false))
+        XCTAssertFalse(CandidatePipeline
+            .correctionIntent(
+                n: 9, segsEmpty: true, coverage: 8,
+                fullExactCoverage: true,
+                typingInProgress: { false },
+                segProbe: false))
+        XCTAssertFalse(CandidatePipeline
+            .correctionIntent(
+                n: 9, segsEmpty: true, coverage: 4,
+                fullExactCoverage: false,
+                typingInProgress: { false },
+                segProbe: false))
+    }
+
+    func testLearnNetAfterCap_capEatsLearningFirst() {
+        XCTAssertEqual(CandidatePipeline
+            .learnNetAfterCap(
+                learn: 779, preCap: 6000,
+                postCap: 6000), 779)
+        XCTAssertEqual(CandidatePipeline
+            .learnNetAfterCap(
+                learn: 779, preCap: 6000,
+                postCap: 5600), 379)
+        XCTAssertEqual(CandidatePipeline
+            .learnNetAfterCap(
+                learn: 438, preCap: 6000,
+                postCap: 5000), 0)
+    }
+
+    func testPinnedTexts_uniqueHeadOrder() {
+        var a = cand("甲", 2); a.learnPinned = true
+        var dup = cand("甲", 4); dup.learnPinned = true
+        let plain = cand("乙", 2)
+        var b = cand("丙", 2); b.learnPinned = true
+        XCTAssertEqual(CandidatePipeline
+            .pinnedTexts([a, plain, dup, b]),
+            ["甲", "丙"])
+        // Default identity: unpriced lanes pin never
+        // and carry no learning into rerank.
+        XCTAssertEqual(plain.learnInScore, 0)
+        XCTAssertFalse(plain.learnPinned)
+    }
+
+    func testRerankBlend_learnInScoreNetDeduction() {
+        // e already contains L; blend keeps alpha*L:
+        // net learned term is +0.5L, continuous.
+        let withLearn = CandidatePipeline.rerankBlend(
+            engineScore: 5000 + 779, logp: nil,
+            groupMedian: 0, beamPriorFactor: 1,
+            exactLike: false, contextCount: 3,
+            exactMeanLogp: 0, gramTerm: 0, boost: 779)
+        XCTAssertEqual(withLearn, 5000 + 389.5)
+    }
+}

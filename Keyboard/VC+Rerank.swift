@@ -111,28 +111,10 @@ extension KeyboardViewController {
         guard signature != lastRerankSignature else { return }
         lastRerankSignature = signature
         lastRerankAt = Date()
-        // Learned words the user picks repeatedly under this
-        // code are pinned to first place after reranking: the
-        // model knows general Chinese, not this user's habits,
-        // and must not bury a strongly learned word. One locked
-        // batch lookup, not one Engine call per candidate on
-        // the main thread.
-        // One ranking engine: boosts key on the buffer
-        // it ranked -- pinyin as typed in quanpin mode,
-        // decoded pinyin in shuangpin mode (learn
-        // double-writes under that key).
-        let learned = QuanpinEngine.shared.learnedBoosts(
-            code: isQuanpin
-                ? snapshot
-                : PinyinDisplay.decode(snapshot).pinyin,
-            words: head.map(\.text))
-        // Pin is the engine's own boolean, not a
-        // threshold on the boost value: L is
-        // continuous now and never reaches the old
-        // 1000 sentinel.
-        let pinned = head.filter {
-            learned[$0.text]?.pinned == true
-        }.map(\.text)
+        // Pin/L ride the candidate (own consumed
+        // key at pricing); no full-buffer re-lookup.
+        let pinned = CandidatePipeline
+            .pinnedTexts(head)
         // Gram (Wanxiang collocation) scores join the model
         // scores as a second signal in the blend below.
         // Both completions land on the main queue; whichever
@@ -299,8 +281,8 @@ extension KeyboardViewController {
                             gramTerm: slot < gram.count
                                 ? Self.rerankGramWeight
                                     * gram[slot] : 0,
-                            boost: learned[head[slot].text]?
-                                .value ?? 0)
+                            boost: Double(
+                                head[slot].learnInScore))
                     blends[slot] = value
                     return value
                 }
@@ -576,7 +558,6 @@ extension KeyboardViewController {
                         meta: meta, head: head,
                         scores: effectiveScores,
                         gramScores: gram, blends: blends,
-                        learned: learned,
                         pinned: pinned, order: detailOrder,
                         changed: detailOrder
                             != head.map(\.text)))
@@ -698,7 +679,6 @@ extension KeyboardViewController {
         buffer: String, context: String, meta: String,
         head: [Candidate], scores: [Double?],
         gramScores: [Double], blends: [Double?],
-        learned: [String: LearnedBoost],
         pinned: [String],
         order: [String], changed: Bool
     ) -> String {
@@ -747,9 +727,8 @@ extension KeyboardViewController {
                 line += String(format: " g=%.2f",
                                gramScores[index])
             }
-            if let boost = learned[candidate.text]?.value,
-               boost > 0 {
-                line += String(format: " L=%.0f", boost)
+            if candidate.learnInScore > 0 {
+                line += " L=\(candidate.learnInScore)"
             }
             if candidate.lowEvidence {
                 line += " le=1"

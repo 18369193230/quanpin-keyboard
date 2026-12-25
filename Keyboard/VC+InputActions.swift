@@ -390,7 +390,7 @@ extension KeyboardViewController {
                 self.scheduleIdleArenaRelief()
                 return
             }
-            self.performArenaRelief()
+            self.performArenaRelief(idle: true)
         }
         idleReliefWork = work
         DispatchQueue.main.asyncAfter(
@@ -411,8 +411,16 @@ extension KeyboardViewController {
     /// cost is paid once per appearance, and every
     /// cache remains byte/count bounded by quota.
     /// Main-thread, throttled by callers to once/8s.
-    private func performArenaRelief() {
+    private func performArenaRelief(
+        idle: Bool = false
+    ) {
         lastIdleRelief = Date()
+        // Idle sweep also drops prefill KV (was
+        // hide-only; async, pages return by next
+        // sweep). Commit sweeps keep the prefix.
+        if idle {
+            VimeMLReranker.shared.trimPrefill()
+        }
         // One pool quota everywhere (hide/close/sweep
         // all keep 96): the sweep's tighter 32 cap
         // freed buttons the next expansion re-pooled,
@@ -506,6 +514,9 @@ extension KeyboardViewController {
             PerfLog.recordCompute(
                 perfT0, bufferCount: snapshot.count,
                 quanpin: quanpinSnapshot)
+            // Alloc-step boundary (compute/codeCorr/
+            // expand): drift billed to its owner.
+            PerfLog.recordAllocStep("compute")
             // Grid open: prepare the full set here, on the
             // candidate queue, so the main-thread grid
             // rebuild never computes it (or waits on the
@@ -527,6 +538,7 @@ extension KeyboardViewController {
                 PerfLog.recordStage(
                     quanpinSnapshot ? "full-qp" : "full-sp",
                     fullT0)
+                PerfLog.recordAllocStep("expandFull")
             }
             DispatchQueue.main.async {
                 self.candidateStateLock.lock()

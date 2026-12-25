@@ -12,6 +12,7 @@ a case passing here is the engine's ranking, not a mock.
 Usage: eval_quanpin.py [path/to/unified_dict.db]
 Exit code 0 only when every case passes.
 """
+import math
 import os
 import sqlite3
 import sys
@@ -831,6 +832,13 @@ def coverage_discipline(ranked, n):
     full = [r for r in ranked if r[2] == n]
     partial = [r for r in ranked if r[2] != n]
     return full + partial
+
+
+def learn_boost(count):
+    # Swift QuanpinEngine.learnBoost, one curve:
+    # 900 * (1 - exp(-c / 1.5)), rounded.
+    return int(round(900 * (1 - math.exp(
+        -count / 1.5)))) if count > 0 else 0
 
 
 class QuanpinEngine:
@@ -2754,6 +2762,16 @@ class QuanpinEngine:
                 full, prefix, corr_rows, coherent_norm = self.beam(
                     buf, previous, corrected=corr_intent,
                     boundaries=boundaries)
+                # Swift segmentable clean-first: a
+                # strong coherent clean reading never
+                # offers corrected rows (mirror ran
+                # them at base intercept -- drift).
+                if corr_intent and segs and full \
+                        and coherent_norm is not None:
+                    _top = max(sc for _t, sc, _c in full)
+                    if coherent_norm >= _top - 150 \
+                            and _top > 400:
+                        corr_rows = []
                 if full:
                     beam_top_norm = max(
                         sc for _t, sc, _c in full)
@@ -3118,12 +3136,12 @@ class QuanpinEngine:
             # as a full-consumed phrase.
             if len(word) >= syllable_count \
                     and (word, n) not in best:
-                offer(word, 3000 + min(900, count * 300), n)
+                offer(word, 3000 + learn_boost(count), n)
 
         def boost(text, consumed):
             count = self.learning.get(
                 buf[:consumed], {}).get(text, 0)
-            return min(900, 250 + count * 250) if count else 0
+            return learn_boost(count)
 
         # Learning boost enters BEFORE the prefix cap:
         # boost is keyed by the consumed prefix code, so
