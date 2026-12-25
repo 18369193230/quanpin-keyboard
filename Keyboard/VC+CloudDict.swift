@@ -292,8 +292,13 @@ extension KeyboardViewController {
                     fetchMs, fetched.count,
                     self.cloudDictCandidates.count,
                     droppedCompletions, firstDropped,
+                    // Scores in the log: kept=20 alone
+                    // cannot tell junk floor rows from
+                    // strong words (2026-12-25 uiui
+                    // kept 20, merged count is separate).
                     self.cloudDictCandidates
-                        .prefix(5).map(\.text)
+                        .prefix(5)
+                        .map { "\($0.text)/\($0.score)" }
                         .joined(separator: "/"))
                 self.mergeCloudDictCandidates()
                 // The buffer grew past this snapshot while

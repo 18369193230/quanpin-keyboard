@@ -354,6 +354,8 @@ final class PipelineTests: XCTestCase {
             groupMedian: -10, weight: 200,
             beamPriorFactor: 1, exactLike: false,
             contextCount: 3, exactMeanLogp: -10,
+            exactExtraWeight: 234,
+            exactExtraMinContext: 6,
             gramTerm: 0, boost: 0)
         XCTAssertEqual(clipped, 5000 - 16 * 200)
         let noContext = CandidatePipeline.rerankBlend(
@@ -361,13 +363,19 @@ final class PipelineTests: XCTestCase {
             groupMedian: -10, weight: 200,
             beamPriorFactor: 1, exactLike: true,
             contextCount: 0, exactMeanLogp: -10,
+            exactExtraWeight: 234,
+            exactExtraMinContext: 6,
             gramTerm: 60, boost: 100)
-        XCTAssertEqual(noContext, 5060)
+        // Model term dropped; gram and the boost
+        // half-discount still apply, as in ordering.
+        XCTAssertEqual(noContext, 5010)
         let clause = CandidatePipeline.rerankBlend(
             engineScore: 5000, logp: -9,
             groupMedian: -10, weight: 200,
             beamPriorFactor: 1, exactLike: true,
             contextCount: 8, exactMeanLogp: -11,
+            exactExtraWeight: 234,
+            exactExtraMinContext: 6,
             gramTerm: 0, boost: 0)
         XCTAssertEqual(clause,
                        5000 - 9 * 200 + 234 * 2)

@@ -245,40 +245,45 @@ enum CandidatePipeline {
             + min(6, max(-6, logp - groupMedian))
     }
 
-    /// The rerank blend value for one candidate,
-    /// as runRerank computes it: bounded model
-    /// logp (clip +/-6 around the group median) at
-    /// the lane weight, engine score, gram term,
-    /// learned-boost half discount; exact-like
-    /// lanes drop the model term at empty context
-    /// and gain the centred extra term at clause
-    /// context. The PerfLog bl= field must print
-    /// this value: it used raw logp, so an outlier
-    /// the blend had clipped still looked like it
-    /// ordered the strip at full strength
-    /// (2026-12-24 audit). One implementation for
-    /// the log; runRerank's inline blend is the
-    /// same formula (keep in step).
+    /// The one rerank blend formula, shared by
+    /// runRerank ordering and the PerfLog bl= field
+    /// (2026-12-25 review: 1.0.79 added this as a
+    /// log-only copy of runRerank's inline blend --
+    /// "keep in step" -- with magic 234/6 and a
+    /// boost term that already disagreed; parallel
+    /// formulas deleted, both callers use this).
+    /// Bounded model logp (clip +/-6 around the
+    /// group median) at the lane weight, engine
+    /// score, gram term, learned-boost half
+    /// discount; exact-like lanes drop the model
+    /// term at empty context and gain the centred
+    /// extra term at clause context.
     static func rerankBlend(
-        engineScore: Int, logp: Double,
+        engineScore: Int, logp: Double?,
         groupMedian: Double, weight: Double,
         beamPriorFactor: Double, exactLike: Bool,
         contextCount: Int, exactMeanLogp: Double,
+        exactExtraWeight: Double,
+        exactExtraMinContext: Int,
         gramTerm: Double, boost: Int
     ) -> Double {
-        let model = boundedLogp(
-            logp, groupMedian: groupMedian)
+        // Unscored slot (gram-only group): no model
+        // term, exactly as the inline blend priced it.
+        let model = logp.map {
+            boundedLogp($0, groupMedian: groupMedian)
+        } ?? 0
         var key = model * weight * beamPriorFactor
-            + Double(engineScore) + gramTerm
-            - Double(boost) / 2
+            + Double(engineScore)
         if exactLike {
             if contextCount == 0 {
-                key = Double(engineScore) + gramTerm
-            } else if contextCount >= 6 {
-                key += 234 * (model - exactMeanLogp)
+                key = Double(engineScore)
+            } else if contextCount
+                >= exactExtraMinContext {
+                key += exactExtraWeight
+                    * (model - exactMeanLogp)
             }
         }
-        return key
+        return key + gramTerm - Double(boost) / 2
     }
 
     /// Derived strip/expand title width for titles

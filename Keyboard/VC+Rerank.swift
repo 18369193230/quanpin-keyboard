@@ -273,93 +273,39 @@ extension KeyboardViewController {
                     ? 0
                     : groupLogps[groupLogps.count / 2]
                 func blend(_ slot: Int) -> Double {
-                    let model = effectiveScores[slot].map {
-                        CandidatePipeline.boundedLogp(
-                            $0,
-                            groupMedian: groupMedianLogp)
-                    } ?? 0
-                    // Context-length tiering (2026-12-17
-                    // audit of 15 device rerank samples):
-                    // every harmful top-1 flip was at empty
-                    // or near-empty context, where the model
-                    // score is a prior, not evidence; with
-                    // a real sentence of context the model
-                    // never flipped top-1 wrongly in the
-                    // sample. Exact lane already zeroes the
-                    // model term at empty context; beam
-                    // sentences keep half weight there (one
-                    // good flip, one bad in sample -- half
-                    // weight keeps clear verdicts, drops
-                    // near-tie churn), and the exact extra
-                    // term below only applies once the
-                    // context is a clause, not a word.
-                    let beamPriorFactor =
-                        context.isEmpty
-                        && head[slot].source == .beamClean
-                        ? 0.5 : 1.0
-                    var key = model
-                        * Self.rerankWeight(for: head[slot].source)
-                        * beamPriorFactor
-                        + Double(head[slot].score)
-                    if head[slot].source == .exact
-                        || head[slot].source == .cloudDict {
-                        if context.isEmpty {
-                            // No left context: the model
-                            // score is a bare prior, not
-                            // contextual evidence, and a
-                            // badly calibrated one (device
-                            // 2026-12-17, dazi ctx empty:
-                            // m 沓子 -18.28 vs 大字 -22.99 /
-                            // 打字 -27.79, rare 沓子 flipped
-                            // over both exact words). The
-                            // engine score already carries
-                            // frequency + learning, the
-                            // better prior; exact words keep
-                            // engine order until there is
-                            // context for the model to judge.
-                            // Gram below still applies (it is
-                            // fragment evidence, and with no
-                            // context a 2-char candidate
-                            // scores 0 anyway).
-                            key = Double(head[slot].score)
-                        } else if context.count
-                            >= Self.rerankExactExtraMinContext {
-                            key += Self.rerankExactExtraWeight
-                                * (model - exactMeanLogp)
-                        }
-                        // Short context (1-5 chars): base
-                        // weight 200 only. A word or two of
-                        // context does not turn the model's
-                        // prior into evidence strong enough
-                        // for the 434 slope; near-tie exact
-                        // words still reorder at 200.
-                    }
-                    // Gram term: collocation score in [0, 2],
-                    // same for every lane (lane isolation
-                    // above still applies, so a correction
-                    // guess with a strong fragment cannot
-                    // cross into exact slots -- 就是他了 is
-                    // exactly that trap).
-                    if slot < gram.count {
-                        key += Self.rerankGramWeight * gram[slot]
-                    }
-                    // No beam override term: it priced
-                    // model evidence a second time past
-                    // a 2-nat margin (beam lane at
-                    // 400/nat vs exact 200), so a prior
-                    // preference outweighed the engine
-                    // order tenfold (2026-12-19 ihcizu:
-                    // engine gap 202, model swing ~1891,
-                    // 长词组 1st -> 8th). The case it was
-                    // added for -- context-free learned
-                    // boost vs contextual model -- is
-                    // handled at the source below: the
-                    // boost half of the engine score is
-                    // discounted in the blend, pins
-                    // (>= 1000) still hold first place.
-                    key -= Double(boosts[head[slot].text]
-                        ?? 0) / 2
-                    return key
+                    // Context-length tiering and the
+                    // exact extra term are documented at
+                    // the constants below; the formula
+                    // itself lives in CandidatePipeline
+                    // .rerankBlend, shared with the
+                    // PerfLog bl= field. Gram applies to
+                    // every lane; no beam override term
+                    // (it priced model evidence twice).
+                    CandidatePipeline.rerankBlend(
+                        engineScore: head[slot].score,
+                        logp: effectiveScores[slot],
+                        groupMedian: groupMedianLogp,
+                        weight: Self.rerankWeight(
+                            for: head[slot].source),
+                        beamPriorFactor: context.isEmpty
+                            && head[slot].source
+                                == .beamClean
+                            ? 0.5 : 1.0,
+                        exactLike: head[slot].source
+                            == .exact
+                            || head[slot].source
+                                == .cloudDict,
+                        contextCount: context.count,
+                        exactMeanLogp: exactMeanLogp,
+                        exactExtraWeight:
+                            Self.rerankExactExtraWeight,
+                        exactExtraMinContext:
+                            Self.rerankExactExtraMinContext,
+                        gramTerm: slot < gram.count
+                            ? Self.rerankGramWeight
+                                * gram[slot] : 0,
+                        boost: boosts[head[slot].text]
+                            ?? 0)
                 }
                 // Promotion gate: ranks 11-16 now score too,
                 // but a tail candidate may only enter the
@@ -872,6 +818,10 @@ extension KeyboardViewController {
                                 == .cloudDict,
                         contextCount: context.count,
                         exactMeanLogp: exactMean,
+                        exactExtraWeight:
+                            Self.rerankExactExtraWeight,
+                        exactExtraMinContext:
+                            Self.rerankExactExtraMinContext,
                         gramTerm: gramTerm,
                         boost: boosts[candidate.text]
                             ?? 0)

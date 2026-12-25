@@ -4970,20 +4970,47 @@ final class QuanpinEngine {
                 penaltyByPinyin[pinyin] = penalty
             }
         }
-        // Batch exact lookup via prefetch channel,
-        // read-only: one-off variant strings must
-        let rows = prefetchByPinyin(
-            penaltyByPinyin.map { ($0.key, 3) },
-            writeCorrCache: false)
+        // One IN probe per 64 variant pinyins, daily
+        // band only, global top 60 by score: the old
+        // per-variant prefetch paid two UNION branches
+        // (daily+addon) per variant -- odd buffers
+        // reach ~80-200 variants, qpCorrMiss 8185 and
+        // qp-codecorr p95 7.46ms in the 2026-12-25 log
+        // -- for a top-5 result the global page already
+        // contains (penalties span only 400 points;
+        // offline injection recovery identical, fetch
+        // ~20x cheaper). Addon rows are source
+        // priority, not correction evidence. Read-only:
+        // one-off variants never enter a cache.
         var best: [String: Int] = [:]
-        for (pinyin, penalty) in penaltyByPinyin {
-            for row in rows[pinyin] ?? [] {
+        let pinyins = Array(penaltyByPinyin.keys)
+        // Reuse the exact-set probe (covering index
+        // direct, legacy join); cacheBypass keeps the
+        // one-off variant page out of queryCache.
+        cacheBypass = true
+        for start in stride(from: 0, to: pinyins.count,
+                            by: 64) {
+            let chunk = Array(
+                pinyins[start..<min(start + 64,
+                                    pinyins.count)])
+            for row in queryExactPinyins(
+                chunk,
+                band: "score <= "
+                    + "\(EngineConstants.dailyScoreCeiling)",
+                floor: 0, limit: 60,
+                cacheKey: QueryKey(
+                    kind: 11, arg: codeBuffer, limit: 60,
+                    syllables: start)) {
+                guard let penalty =
+                    penaltyByPinyin[row.pinyin]
+                else { continue }
                 let score = row.freq - penalty
                 if score > (best[row.word] ?? Int.min) {
                     best[row.word] = score
                 }
             }
         }
+        cacheBypass = false
         PerfLog.recordCounter(
             "codeCorrGenerated", by: best.count)
         let result = best.sorted { $0.value > $1.value }
