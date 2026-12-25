@@ -24,64 +24,6 @@ final class PipelineTests: XCTestCase {
             out, bufferCount: 4))
     }
 
-    func testCloudGate_floorBesideLocalFull_blocked() {
-        // Long-tail floor homophone beside a strong
-        // local full-coverage word: no slot.
-        XCTAssertFalse(CandidatePipeline
-            .cloudWordPassesGate(
-                score: 3800, lowEvidence: true,
-                consumed: 4, bufferCount: 6,
-                localExactBest: nil,
-                localFullBest: 3400))
-    }
-
-    func testCloudGate_floorInCoverageGap_passes() {
-        XCTAssertTrue(CandidatePipeline
-            .cloudWordPassesGate(
-                score: 3800, lowEvidence: true,
-                consumed: 4, bufferCount: 6,
-                localExactBest: nil,
-                localFullBest: nil))
-    }
-
-    func testCloudGate_strongWord_passes() {
-        XCTAssertTrue(CandidatePipeline
-            .cloudWordPassesGate(
-                score: 4600, lowEvidence: false,
-                consumed: 4, bufferCount: 4,
-                localExactBest: 5633,
-                localFullBest: 5633))
-    }
-
-    func testCloudInsert_strongCloudBesideLocalExact_headNotTop() {
-        // Uncalibrated cloud score (5911) above the
-        // local exact top word (5633): visible at
-        // index 1, never displaces the exact word.
-        XCTAssertEqual(CandidatePipeline
-            .cloudInsertIndex(
-                bestConsumed: 4, bestScore: 5911,
-                bufferCount: 4, listCount: 20,
-                topIsExactFull: true, topScore: 5633), 1)
-    }
-
-    func testCloudInsert_strongCloudInCoverageGap_top() {
-        // No local exact word on top: a strong
-        // full-coverage cloud word earns index 0.
-        XCTAssertEqual(CandidatePipeline
-            .cloudInsertIndex(
-                bestConsumed: 4, bestScore: 5911,
-                bufferCount: 4, listCount: 20,
-                topIsExactFull: false, topScore: 4000), 0)
-    }
-
-    func testCloudInsert_partialCloud_belowFullLocal() {
-        XCTAssertEqual(CandidatePipeline
-            .cloudInsertIndex(
-                bestConsumed: 4, bestScore: 5911,
-                bufferCount: 8, listCount: 20,
-                topIsExactFull: false, topScore: 4000), 1)
-    }
-
     func testCloudLookup_extensionSurvives() {
         // Buffer only extends the in-flight snapshot:
         // the lookup must not be cancelled by the
@@ -137,10 +79,8 @@ final class PipelineTests: XCTestCase {
     }
 
     func testFinalize_cloudPartial_coverageGap_keepsHead() {
-        // No local full-coverage row: the gated
-        // cloud segment word is the coverage-gap
-        // reading and keeps its head slot (yellow
-        // visibility rides the gap).
+        // Root cure: cloud partial is partial like
+        // every source; stable order inside tier.
         var cloud = cand("试师", 4)
         cloud.source = .cloudDict
         let list = [cand("实", 2), cloud,
@@ -148,120 +88,9 @@ final class PipelineTests: XCTestCase {
         let out = CandidatePipeline.finalize(
             list, bufferCount: 7)
         XCTAssertEqual(out.map(\.text),
-                       ["试师", "实", "事"])
+                       ["实", "试师", "事"])
         XCTAssertTrue(CandidatePipeline.invariantHolds(
             out, bufferCount: 7))
-    }
-
-    func testFlipGate_nearTieShortContext_blocked() {
-        // Head-slot garbage shape: challenger behind
-        // on engine score, small blend margin, 1-nat
-        // model lead at short context.
-        XCTAssertFalse(CandidatePipeline.flipAllowed(
-            contextCount: 2, engineGap: 800,
-            blendMargin: 200, modelLead: 1.0,
-            challengerLowEvidence: false,
-            challengerWordCount: 2,
-            incumbentWordCount: 2))
-    }
-
-    func testFlipGate_clearVerdict_passes() {
-        XCTAssertTrue(CandidatePipeline.flipAllowed(
-            contextCount: 8, engineGap: 100,
-            blendMargin: 900, modelLead: 4.0,
-            challengerLowEvidence: false,
-            challengerWordCount: 2,
-            incumbentWordCount: 2))
-    }
-
-    func testFlipGate_clauseSmallMargin_blocked() {
-        XCTAssertFalse(CandidatePipeline.flipAllowed(
-            contextCount: 10, engineGap: 0,
-            blendMargin: 100, modelLead: 2.0,
-            challengerLowEvidence: false,
-            challengerWordCount: 2,
-            incumbentWordCount: 2))
-    }
-
-    func testFlipGate_lowEvidence_needsMore() {
-        // Same numbers pass for an evidenced
-        // challenger, fail for a neutral-floor one.
-        XCTAssertTrue(CandidatePipeline.flipAllowed(
-            contextCount: 8, engineGap: 0,
-            blendMargin: 400, modelLead: 2.0,
-            challengerLowEvidence: false,
-            challengerWordCount: 2,
-            incumbentWordCount: 2))
-        XCTAssertFalse(CandidatePipeline.flipAllowed(
-            contextCount: 8, engineGap: 0,
-            blendMargin: 400, modelLead: 2.0,
-            challengerLowEvidence: true,
-            challengerWordCount: 2,
-            incumbentWordCount: 2))
-    }
-
-    func testFlipGate_longerChallenger_needsMore() {
-        XCTAssertFalse(CandidatePipeline.flipAllowed(
-            contextCount: 8, engineGap: 0,
-            blendMargin: 200, modelLead: 2.0,
-            challengerLowEvidence: false,
-            challengerWordCount: 5,
-            incumbentWordCount: 2))
-    }
-
-    func testFlipGate_gramOnly_marginDecides() {
-        XCTAssertTrue(CandidatePipeline.flipAllowed(
-            contextCount: 8, engineGap: 0,
-            blendMargin: 400, modelLead: nil,
-            challengerLowEvidence: false,
-            challengerWordCount: 2,
-            incumbentWordCount: 2))
-        XCTAssertFalse(CandidatePipeline.flipAllowed(
-            contextCount: 8, engineGap: 0,
-            blendMargin: 100, modelLead: nil,
-            challengerLowEvidence: false,
-            challengerWordCount: 2,
-            incumbentWordCount: 2))
-    }
-
-    func testFlipGate_pinnedIncumbent_needsDecisiveVerdict() {
-        // Near challenger that flips an unpinned
-        // incumbent cannot displace the user's taught
-        // word; a decisive margin + lead still can.
-        XCTAssertFalse(CandidatePipeline.flipAllowed(
-            contextCount: 8, engineGap: 0,
-            blendMargin: 900, modelLead: 4.0,
-            challengerLowEvidence: false,
-            challengerWordCount: 2,
-            incumbentWordCount: 2,
-            incumbentPinned: true))
-        XCTAssertTrue(CandidatePipeline.flipAllowed(
-            contextCount: 8, engineGap: 0,
-            blendMargin: 4037, modelLead: 4.26,
-            challengerLowEvidence: false,
-            challengerWordCount: 3,
-            incumbentWordCount: 3,
-            incumbentPinned: true))
-    }
-
-    func testGatedGroupOrder_blockedChallenger_slotsBehind() {
-        // Ranked [2,0,1]: 2 may pass 1 but not the
-        // engine leader 0, so it lands behind 0;
-        // blocked overtake counted once.
-        let result = CandidatePipeline.gatedGroupOrder(
-            ranked: [2, 0, 1]) { challenger, incumbent in
-            !(challenger == 2 && incumbent == 0)
-        }
-        XCTAssertEqual(result.order, [0, 2, 1])
-        XCTAssertEqual(result.blocked, 1)
-        XCTAssertEqual(result.blockedTop1, 1)
-    }
-
-    func testGatedGroupOrder_allClear_keepsRanked() {
-        let result = CandidatePipeline.gatedGroupOrder(
-            ranked: [2, 1, 0]) { _, _ in true }
-        XCTAssertEqual(result.order, [2, 1, 0])
-        XCTAssertEqual(result.blocked, 0)
     }
 
     func testMergeCodeCorrections_scoreOrderOnly() {
@@ -273,7 +102,7 @@ final class PipelineTests: XCTestCase {
             text: "阵地有", consumed: 6, score: 4650,
             source: .beamClean)]
         _ = CandidatePipeline.mergeCodeCorrections(
-            into: &list, bufferCount: 6, bestExact: 0,
+            into: &list, bufferCount: 6,
             words: [("本地游", 2902)])
         XCTAssertEqual(list.map(\.text),
                        ["阵地有", "本地游"])
@@ -281,7 +110,7 @@ final class PipelineTests: XCTestCase {
             text: "阵地有", consumed: 6, score: 3500,
             source: .beamClean)]
         _ = CandidatePipeline.mergeCodeCorrections(
-            into: &near, bufferCount: 6, bestExact: 0,
+            into: &near, bufferCount: 6,
             words: [("本地游", 3202)])
         XCTAssertEqual(near.map(\.text),
                        ["阵地有", "本地游"])
@@ -289,13 +118,16 @@ final class PipelineTests: XCTestCase {
             text: "阵地有", consumed: 6, score: 3500,
             source: .beamClean)]
         _ = CandidatePipeline.mergeCodeCorrections(
-            into: &ahead, bufferCount: 6, bestExact: 0,
+            into: &ahead, bufferCount: 6,
             words: [("本地游", 3602)])
         XCTAssertEqual(ahead.map(\.text),
                        ["本地游", "阵地有"])
     }
 
-    func testMergeCodeCorrections_capAndDedupe() {
+    func testMergeCodeCorrections_purePriceAndDedupe() {
+        // Channel price only: correction score is
+        // its raw priced score, dedupe upgrades the
+        // beam duplicate, exact same-text kept once.
         let beam = Candidate(
             text: "代码", consumed: 4, score: 3000,
             source: .beamClean)
@@ -306,66 +138,28 @@ final class PipelineTests: XCTestCase {
         let result = CandidatePipeline
             .mergeCodeCorrections(
                 into: &list, bufferCount: 4,
-                bestExact: 5000,
                 words: [("代码", 4702), ("太马", 4900)])
-        // Correction priced below best exact; the
-        // beam duplicate is upgraded away; the exact
-        // same-text row is never duplicated.
         XCTAssertEqual(list.map(\.text),
                        ["太马", "代码"])
-        XCTAssertLessThan(list[1].score, 5000)
+        XCTAssertEqual(list[1].score, 4702)
         XCTAssertEqual(result.merged, 1)
         XCTAssertEqual(result.top1, 0)
     }
 
-    func testMergeCodeCorrections_capGradedByMargin() {
-        // Barely-stronger correction stays under a
-        // weak exact word; a decisive margin crosses
-        // it, bounded by the +600 excess cap.
-        let exact = Candidate(
-            text: "弱词", consumed: 4, score: 4300,
-            source: .exact)
-        var near = [exact]
-        _ = CandidatePipeline.mergeCodeCorrections(
-            into: &near, bufferCount: 4, bestExact: 4300,
-            words: [("强词", 4450)])
-        XCTAssertEqual(near.first?.text, "弱词")
-        var far = [exact]
-        _ = CandidatePipeline.mergeCodeCorrections(
-            into: &far, bufferCount: 4, bestExact: 4300,
-            words: [("强词", 5600)])
-        XCTAssertEqual(far.first?.text, "强词")
-        XCTAssertLessThanOrEqual(far[0].score, 4300 + 400)
-    }
-
-    func testRerankBlend_boundedLogpAndExactTerms() {
-        // bl口径: outlier logp clipped at median-6,
-        // exact lane drops model at empty context,
-        // centred extra term at clause context.
+    func testRerankBlend_oneScaleBoundedLogp() {
+        // One weight every lane; outlier clipped at
+        // median-6; contrastive learning term.
         let clipped = CandidatePipeline.rerankBlend(
             engineScore: 5000, logp: -40,
-            groupMedian: -10,
-            beamPriorFactor: 1, exactLike: false,
-            contextCount: 3, exactMeanLogp: -10,
-            gramTerm: 0, boost: 0)
+            groupMedian: -10, gramTerm: 0,
+            boost: 0, groupMeanBoost: 0)
         XCTAssertEqual(clipped, 5000 - 16 * 200)
-        let noContext = CandidatePipeline.rerankBlend(
-            engineScore: 5000, logp: -40,
-            groupMedian: -10,
-            beamPriorFactor: 1, exactLike: true,
-            contextCount: 0, exactMeanLogp: -10,
-            gramTerm: 60, boost: 100)
-        // Model term dropped; gram and the boost
-        // half-discount still apply, as in ordering.
-        XCTAssertEqual(noContext, 5010)
-        let clause = CandidatePipeline.rerankBlend(
-            engineScore: 5000, logp: -9,
-            groupMedian: -10,
-            beamPriorFactor: 1, exactLike: true,
-            contextCount: 8, exactMeanLogp: -11,
-            gramTerm: 0, boost: 0)
-        XCTAssertEqual(clause,
-                       5000 - 9 * 200 + 234 * 2)
+        let learned = CandidatePipeline.rerankBlend(
+            engineScore: 5000 + 779, logp: nil,
+            groupMedian: 0, gramTerm: 60,
+            boost: 779, groupMeanBoost: 779)
+        // Net learn alpha*(L-mean)=0 at the mean.
+        XCTAssertEqual(learned, 5000 + 60)
     }
 
     func testCloudConfirmed_duplicateLocalWord_marked() {
@@ -382,35 +176,6 @@ final class PipelineTests: XCTestCase {
                 list: list,
                 cloudWords: [dup, wrongConsumed])
         XCTAssertEqual(idx, [0])
-    }
-
-    func testCloudWord_headSlotByCoverage() {
-        // Segment word c4 holds head through buffer 8
-        // (half coverage), returns to partial tier
-        // beyond it -- reachable, not deleted.
-        XCTAssertTrue(CandidatePipeline
-            .cloudHoldsHeadSlot(
-                consumed: 4, bufferCount: 6))
-        XCTAssertTrue(CandidatePipeline
-            .cloudHoldsHeadSlot(
-                consumed: 4, bufferCount: 8))
-        XCTAssertFalse(CandidatePipeline
-            .cloudHoldsHeadSlot(
-                consumed: 4, bufferCount: 10))
-        XCTAssertTrue(CandidatePipeline
-            .cloudHoldsHeadSlot(
-                consumed: 10, bufferCount: 10))
-        // Finalize sinks the typed-past segment word
-        // below full-coverage rows, keeps it in list.
-        var cloud = cand("式神", 4)
-        cloud.source = .cloudDict
-        let out = CandidatePipeline.finalize(
-            [cand("是什么样子", 10), cloud,
-             cand("是什么养子", 10)],
-            bufferCount: 10)
-        XCTAssertEqual(out.map(\.text),
-                       ["是什么样子", "是什么养子",
-                        "式神"])
     }
 
     func testPipeline_alreadyOrdered_unchanged() {
@@ -668,14 +433,13 @@ extension PipelineTests {
         XCTAssertFalse(plain.learnPinned)
     }
 
-    func testRerankBlend_learnInScoreNetDeduction() {
-        // e already contains L; blend keeps alpha*L:
-        // net learned term is +0.5L, continuous.
-        let withLearn = CandidatePipeline.rerankBlend(
+    func testRerankBlend_contrastiveLearn() {
+        // Above-mean learning keeps alpha of the
+        // excess; group level never lifts.
+        let above = CandidatePipeline.rerankBlend(
             engineScore: 5000 + 779, logp: nil,
-            groupMedian: 0, beamPriorFactor: 1,
-            exactLike: false, contextCount: 3,
-            exactMeanLogp: 0, gramTerm: 0, boost: 779)
-        XCTAssertEqual(withLearn, 5000 + 389.5)
+            groupMedian: 0, gramTerm: 0,
+            boost: 779, groupMeanBoost: 0)
+        XCTAssertEqual(above, 5000 + 389.5)
     }
 }

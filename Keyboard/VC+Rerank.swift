@@ -192,305 +192,52 @@ extension KeyboardViewController {
             // unscored) stay nil and log no bl=.
             var blends = [Double?](
                 repeating: nil, count: head.count)
-            // Lane isolation (scheme A): correction guesses
-            // (fuzzy / corrected beam) reorder only among
-            // correction slots, never across exact or clean
-            // beam slots. The correction penalty is additive
-            // in the blend below, so strong left context
-            // refunded it in full (2600 = 13 log units at
-            // weight 200) and guessed typos displaced the
-            // exact word actually typed (tsle: 他了 over
-            // 通了). Exact same-sound ambiguity still gets
-            // the full left-context benefit.
+            // One scale, no lane isolation (root
+            // cure R5): candidates group only by
+            // consumed length (model logp sums are
+            // not comparable across lengths); exact,
+            // beam, correction, fuzzy and cloud rows
+            // compete in one blend. The edit penalty
+            // already rides the engine score, so a
+            // correction wins only when context
+            // evidence pays its channel price. No
+            // flip gate, no promotion margin: blend
+            // order is the order.
             for consumed in Set(scoredSlots.map {
                 head[$0].consumed
             }) {
-              for correction in [false, true] {
                 let slots = scoredSlots.filter {
                     head[$0].consumed == consumed
-                        && head[$0].source.isCorrection
-                            == correction
                 }
                 guard slots.count > 1 else { continue }
-                // Blend, do not replace: the engine score
-                // carries frequency, learning and the typo
-                // correction penalty. Pure model order put
-                // corrected words (也改 for ye'tai) first
-                // because the model likes the phrase and
-                // never sees that a letter had to change.
-                // 200 per log unit: beam sentence scores are
-                // compressed (boundary cost already subtracted,
-                // gaps of a few hundred), so 500 let the model
-                // overturn frequency order wholesale -- 试试感觉
-                // (试试 5628) lost to 时时感觉 (时时 5096) with
-                // no context at all. 200 still lets context
-                // reorder near-ties. It CAN overturn the
-                // correction penalty under strong context,
-                // which is why correction candidates are
-                // lane-isolated above instead of relying on
-                // the penalty surviving the blend.
-                // Exact-lane model evidence at the derived
-                // log-prior slope, centred on the group's
-                // exact mean so lane-vs-lane level is
-                // unchanged: dictionary score is
-                // 1000*log10(weight+1) (build_unified_dict),
-                // i.e. 434 points per nat, but the blend
-                // weighed model logp at 200 for every lane.
-                // Single-char exact gaps （诺 5307 vs 挪
-                // 4664, 见 6539 vs 键 5708) then needed
-                // 3.2-4.2 nats of context to overturn --
-                // context the model had （小猫挪） but the
-                // blend could not spend. Centring keeps
-                // exact-vs-beam comparisons at the old
-                // level on average; only exact-vs-exact
-                // spread widens to the derived slope.
-                let exactLogps = slots.filter {
-                    head[$0].source == .exact
-                        || head[$0].source == .cloudDict
-                }.compactMap { effectiveScores[$0] }
-                let exactMeanLogp = exactLogps.isEmpty
-                    ? 0
-                    : exactLogps.reduce(0, +)
-                        / Double(exactLogps.count)
                 let groupLogps = slots.compactMap {
                     effectiveScores[$0]
                 }.sorted()
                 let groupMedianLogp = groupLogps.isEmpty
                     ? 0
                     : groupLogps[groupLogps.count / 2]
-                func blend(_ slot: Int) -> Double {
-                    if let cached = blends[slot] {
-                        return cached
-                    }
-                    let value = CandidatePipeline
+                let groupMeanBoost = slots.reduce(0.0) {
+                    $0 + Double(head[$1].learnInScore)
+                } / Double(slots.count)
+                for slot in slots {
+                    blends[slot] = CandidatePipeline
                         .rerankBlend(
                             engineScore: head[slot].score,
                             logp: effectiveScores[slot],
                             groupMedian: groupMedianLogp,
-                            beamPriorFactor:
-                                context.isEmpty
-                                && head[slot].source
-                                    == .beamClean
-                                ? 0.5 : 1.0,
-                            exactLike: head[slot].source
-                                == .exact
-                                || head[slot].source
-                                    == .cloudDict,
-                            contextCount: context.count,
-                            exactMeanLogp: exactMeanLogp,
                             gramTerm: slot < gram.count
                                 ? Self.rerankGramWeight
                                     * gram[slot] : 0,
                             boost: Double(
-                                head[slot].learnInScore))
-                    blends[slot] = value
-                    return value
+                                head[slot].learnInScore),
+                            groupMeanBoost: groupMeanBoost)
                 }
-                // Promotion gate: ranks 11-16 now score too,
-                // but a tail candidate may only enter the
-                // top 10 by beating the weakest top-10
-                // incumbent of its group by more than
-                // rerankPromotionMargin blend points;
-                // otherwise it stays behind the top 10
-                // (tail slots still reorder among
-                // themselves). Without the gate, widening
-                // the head would let the model churn the
-                // visible top 10 with candidates the engine
-                // ranked 11th or lower on near-ties. Swaps
-                // are one-for-one against the current
-                // weakest incumbent, strongest tail first;
-                // the first failure ends it (later tail
-                // candidates are weaker and the weakest
-                // incumbent only gets stronger). Unscored
-                // slots are not in the group and can neither
-                // promote nor be displaced. The learned pin
-                // below may still pull a tail candidate to
-                // first place: strong personal learning
-                // outranks the gate, as it outranked the
-                // blend before.
-                var topMembers = slots.filter { $0 < 10 }
-                var tailMembers = slots.filter { $0 >= 10 }
-                if !topMembers.isEmpty, !tailMembers.isEmpty {
-                    let rankedTail = tailMembers.sorted {
-                        blend($0) > blend($1)
-                    }
-                    for candidate in rankedTail {
-                        guard let weakest = topMembers.min(by: {
-                            blend($0) < blend($1)
-                        }), blend(candidate) > blend(weakest)
-                            + Self.rerankPromotionMargin
-                        else { break }
-                        topMembers.removeAll { $0 == weakest }
-                        topMembers.append(candidate)
-                        tailMembers.removeAll { $0 == candidate }
-                        tailMembers.append(weakest)
-                    }
-                }
-                var rankedTop = topMembers.sorted {
-                    blend($0) > blend($1)
-                }
-                // Flip gate over every visible slot
-                // (slots 2-3 were ungated before).
-                let gated = CandidatePipeline
-                    .gatedGroupOrder(ranked: rankedTop) {
-                        challenger, incumbent in
-                        let lead: Double? =
-                            if let c = effectiveScores[challenger],
-                               let i = effectiveScores[incumbent] {
-                                c - i
-                            } else { nil }
-                        return CandidatePipeline.flipAllowed(
-                            contextCount: context.count,
-                            engineGap: head[incumbent].score
-                                - head[challenger].score,
-                            blendMargin: blend(challenger)
-                                - blend(incumbent),
-                            modelLead: lead,
-                            challengerLowEvidence:
-                                head[challenger].lowEvidence,
-                            challengerWordCount:
-                                head[challenger].wordCount,
-                            incumbentWordCount:
-                                head[incumbent].wordCount,
-                            incumbentPinned: pinned
-                                .contains(
-                                    head[incumbent].text))
-                    }
-                rankedTop = gated.order
-                if gated.blocked > 0 {
-                    // Pairs, events and leader pairs
-                    // separately: the pair count alone
-                    // (513 in the 1.0.57 log) reads as
-                    // blocked flips but counts every
-                    // churn pair in the group.
-                    PerfLog.recordCounter(
-                        "rerankFlipBlocked",
-                        by: gated.blocked)
-                    PerfLog.recordCounter(
-                        "rerankFlipBlockedEvents")
-                    if gated.blockedTop1 > 0 {
-                        PerfLog.recordCounter(
-                            "rerankFlipBlockedTop1",
-                            by: gated.blockedTop1)
-                    }
+                let ranked = slots.sorted {
+                    (blends[$0] ?? 0) > (blends[$1] ?? 0)
                 }
                 for (slot, source) in zip(
-                    slots.filter { $0 < 10 }, rankedTop) {
+                    slots.sorted(), ranked) {
                     order[slot] = head[source].text
-                }
-                let rankedTail = tailMembers.sorted {
-                    blend($0) > blend($1)
-                }
-                for (slot, source) in zip(
-                    slots.filter { $0 >= 10 }, rankedTail) {
-                    order[slot] = head[source].text
-                }
-              }
-            }
-            // Gram-backed correction promotion. Lane
-            // isolation above keeps a corrected sentence
-            // from crossing clean slots on model score
-            // alone, but that also buried the one case
-            // correction exists for: yu'gl'hk'ys, where
-            // the clean beam is ungrammatical fragments
-            // (与该好用, gram 0.0) and the corrected
-            // sentence is plainly the intended text
-            // (应该好用, gram 0.637) -- WeChat puts it
-            // second, we showed it nowhere. When gram
-            // evidence is strong in absolute terms and
-            // clearly beats every clean beam sentence in
-            // the top 5, the best corrected sentence
-            // moves to second place. Index 0 (exact or
-            // best clean) never moves, fuzzy whole words
-            // are not eligible (ne/dmha/gltb behaviour
-            // untouched), and without gram data nothing
-            // changes. Offline sweep (219 clean 3+
-            // syllable samples, 129 injected typos,
-            // gram >= 0.4 and lead >= 0.3): typo
-            // recovery top3 65 -> 80, top5 70 -> 82,
-            // clean top1/top5 unchanged, corrected-in-
-            // clean-top3 9 -> 15.
-            if !gram.isEmpty {
-                let eligible = head.indices.filter {
-                    head[$0].source == .corrected
-                        && head[$0].consumed == snapshot.count
-                        && $0 < gram.count
-                }
-                if let best = eligible.max(by: {
-                    gram[$0] < gram[$1]
-                }), gram[best] >= Self.correctionGramFloor,
-                   order.filter({ $0 == head[best].text }).count == 1,
-                   let at = order.firstIndex(of: head[best].text),
-                   at >= 3 {
-                    let cleanGram = order.prefix(5).compactMap {
-                        text -> Double? in
-                        guard let slot = head.firstIndex(where: {
-                            $0.text == text
-                                && $0.source == .beamClean
-                        }), slot < gram.count else { return nil }
-                        return gram[slot]
-                    }.max() ?? 0
-                    if gram[best] - cleanGram
-                        >= Self.correctionGramLead {
-                        order.remove(at: at)
-                        order.insert(head[best].text,
-                                     at: min(1, order.count))
-                    }
-                }
-            }
-            // Beam-over-exact promotion. Exact whole words
-            // lead the engine list unconditionally, and the
-            // rerank blend cannot overturn them: exact
-            // scores are raw frequencies (~6100) while beam
-            // scores carry boundary costs (~-6500), a
-            // 12000-point scale gap no model verdict can
-            // cross at weight 200 (bfdidamoxy: exact
-            // 阵地打模型 e6100 m-32.3 stayed first over
-            // beam 本地大模型 e-6485 m-21.1, gram 0.40 vs
-            // 0.88). Normalising by segments was measured
-            // and rejected offline (top1 171->86: it refunds
-            // the anti-fragmentation boundary cost). Instead
-            // the same evidence gate as correction
-            // promotion: when the best clean beam sentence
-            // beats the leading exact word on BOTH gram
-            // (>=0.4, lead >=0.3) and model logp (lead
-            // >=3 nats), it takes first place. A real exact
-            // whole word (记不住) has gram and model on its
-            // side and is never displaced; a learned phrase
-            // pin (score >= 100000) and pinned words are
-            // exempt. Without gram or model data nothing
-            // changes.
-            if !gram.isEmpty, let topText = order.first,
-               let topSlot = head.firstIndex(where: {
-                   $0.text == topText
-               }), head[topSlot].source == .exact,
-               // Scope: long-phrase exact tail garbage
-               // only. A 2-char exact whole word is a
-               // real word; beam fragments must win it
-               // through the flip gate, not around it
-               // (liyn: 里因 over 李因, gate said no).
-               topText.count >= 3,
-               head[topSlot].score < 100_000,
-               !pinned.contains(topText),
-               topSlot < gram.count,
-               let topModel = effectiveScores[topSlot] {
-                let beamSlots = head.indices.filter {
-                    head[$0].source == .beamClean
-                        && head[$0].consumed == snapshot.count
-                        && $0 < gram.count
-                        && effectiveScores[$0] != nil
-                }
-                if let best = beamSlots.max(by: {
-                    gram[$0] < gram[$1]
-                }), gram[best] >= Self.correctionGramFloor,
-                   gram[best] - gram[topSlot]
-                       >= Self.correctionGramLead,
-                   let beamModel = effectiveScores[best],
-                   beamModel - topModel >= 3.0,
-                   let at = order.firstIndex(
-                       of: head[best].text), at > 0 {
-                    order.remove(at: at)
-                    order.insert(head[best].text, at: 0)
                 }
             }
             // Pins hold first place (2026-12-20 user
@@ -614,13 +361,6 @@ extension KeyboardViewController {
         }
     }
 
-    /// Blend points a rank 11-16 candidate must beat the
-    /// weakest top-10 incumbent of its rerank group by to be
-    /// promoted into the top 10 (see runRerank). 300 is 1.5
-    /// log units at the blend weight of 200: a clear
-    /// model preference, not a near-tie.
-    private static let rerankPromotionMargin = 300.0
-
     /// Gram collocation weight in the rerank blend
     /// (blend += weight * gramScore, gramScore in [0, 2]).
     /// Conservative first value: the verified error-case
@@ -632,15 +372,6 @@ extension KeyboardViewController {
     /// tools/replay_rerank.py over the g= field) once
     /// enough device logs accumulate; do not tune by feel.
     private static let rerankGramWeight = 300.0
-
-    /// Gram floor and lead for promoting a corrected
-    /// sentence to second place (see runRerank). Measured
-    /// offline, not by feel: 0.4/0.3 was the knee where
-    /// typo recovery rose sharply with clean top1/top5
-    /// unchanged; looser (0.3/0.2) cost a clean top5 hit,
-    /// stricter (0.5/0.4) gave back a third of the gain.
-    private static let correctionGramFloor = 0.4
-    private static let correctionGramLead = 0.3
 
     /// The last sentence of `text`, for rerank conditioning:
     /// everything after the final sentence boundary
@@ -858,9 +589,7 @@ extension KeyboardViewController {
                   $0.text.hasPrefix(carry.winner) }),
               winnerAt > loserAt,
               candidates[winnerAt].consumed
-                  == candidates[loserAt].consumed,
-              candidates[winnerAt].source.isCorrection
-                  == candidates[loserAt].source.isCorrection
+                  == candidates[loserAt].consumed
         else { return }
         let moved = candidates.remove(at: winnerAt)
         candidates.insert(moved, at: loserAt)

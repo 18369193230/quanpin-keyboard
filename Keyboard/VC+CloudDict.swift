@@ -316,22 +316,16 @@ extension KeyboardViewController {
         }
     }
 
-    /// Merge stored cloud words into a candidate
-    /// list: evidence-gated (CandidatePipeline
-    /// .cloudWordPassesGate), then head-claim words
-    /// (above the floor band) straight into the
-    /// visible head -- index 1, or index 0 for a
-    /// strong full-coverage word when no local
-    /// exact word holds the top slot. At most one
-    /// floor-band word merges, only into a true
-    /// coverage gap, placed inside the partial tier
-    /// by score instead of claiming its head. Never
-    /// duplicates a word the list already shows (a
-    /// local word keeps its local identity; the
-    /// marker means the cloud supplied it). Shared
-    /// by the strip list and the expanded grid so
-    /// the marker and position agree on every
-    /// presentation path. Returns merged count.
+    /// Merge stored cloud words by score only
+    /// (root cure R3/R4): cloud scores ride the
+    /// same log-frequency scale, so a cloud word
+    /// inserts where its score lands among local
+    /// rows of its coverage tier -- no evidence
+    /// gate, no index claim. At most 3 merge
+    /// (visibility budget, not ranking); a local
+    /// duplicate keeps its local identity and
+    /// gains the yellow marker. Shared by strip
+    /// and expand grid. Returns merged count.
     @discardableResult
     func mergeCloudDictCandidates(
         into list: inout [Candidate]
@@ -341,101 +335,27 @@ extension KeyboardViewController {
               buffer.hasPrefix(stored),
               !cloudDictCandidates.isEmpty
         else { return 0 }
-        // Confirmation marking first: a cloud word
-        // that duplicates a local candidate flags it
-        // for the yellow marker (order/score/source
-        // unchanged), so a lookup confirming the
-        // local word is visible instead of silent.
         for index in CandidatePipeline
             .cloudConfirmedIndices(
                 list: list,
                 cloudWords: cloudDictCandidates) {
             list[index].cloudConfirmed = true
         }
-        var seen = MergeTable<String, Bool>(
-            policy: .firstWins)
-        seen.reserveCapacity(
-            list.count + cloudDictCandidates.count)
-        var exactBest: [Int: Int] = [:]
-        var localFullBest: Int? = nil
-        for candidate in list {
-            seen.offer(candidate.text, true)
-            if candidate.source == .exact {
-                exactBest[candidate.consumed] = max(
-                    exactBest[candidate.consumed]
-                        ?? candidate.score,
-                    candidate.score)
-            }
-            if candidate.source != .cloudDict,
-               !candidate.source.isCorrection,
-               candidate.consumed == buffer.count {
-                localFullBest = max(
-                    localFullBest ?? candidate.score,
-                    candidate.score)
-            }
-        }
-        let gated = cloudDictCandidates
-            .filter {
-                CandidatePipeline.cloudWordPassesGate(
-                    score: $0.score,
-                    lowEvidence: $0.lowEvidence,
-                    consumed: $0.consumed,
-                    bufferCount: buffer.count,
-                    localExactBest:
-                        exactBest[$0.consumed],
-                    localFullBest: localFullBest)
-            }
-            .sorted { $0.score > $1.score }
-        let headBest = gated.first { $0.score > 3800 }
-        var insertAt = CandidatePipeline
-            .cloudInsertIndex(
-                bestConsumed: headBest?.consumed,
-                bestScore: headBest?.score ?? 0,
-                bufferCount: buffer.count,
-                listCount: list.count,
-                topIsExactFull: list.first.map {
-                    $0.source == .exact
-                        && $0.consumed == buffer.count
-                } ?? false,
-                topScore: list.first?.score ?? 0)
+        var seen = Set(list.map(\.text))
         var merged = 0
-        for cloud in gated where cloud.score > 3800 {
+        for cloud in cloudDictCandidates
+            .sorted(by: { $0.score > $1.score }) {
             guard merged < 3,
-                  seen.offer(cloud.text, true)
-            else { continue }
-            list.insert(cloud, at: insertAt)
-            insertAt += 1
-            merged += 1
-        }
-        // One floor word at most, inside the partial
-        // tier by score: before the first partial
-        // candidate it outscores, never at index 1
-        // or the partial tier's head by construction.
-        // (A full-coverage floor word in a coverage
-        // gap is still lifted into the full tier by
-        // finalize below -- the coverage invariant
-        // outranks its floor evidence; it is the only
-        // full-coverage word there is.)
-        for cloud in gated where cloud.score <= 3800 {
-            guard merged < 3,
-                  seen.offer(cloud.text, true)
+                  cloud.consumed <= buffer.count,
+                  seen.insert(cloud.text).inserted
             else { continue }
             let at = list.firstIndex {
-                $0.consumed != buffer.count
-                    && $0.score < cloud.score
+                $0.score < cloud.score
             } ?? list.count
             list.insert(cloud, at: at)
             merged += 1
-            break
         }
         if merged > 0 {
-            // The merge runs after the engine list was
-            // disciplined; a partial cloud row inserted
-            // near the head would sit above full rows
-            // below it. Re-run the one partition so the
-            // invariant holds for the merged list too
-            // (stable: deliberate cloud placement among
-            // full rows is preserved).
             list = CandidatePipeline.finalize(
                 list, bufferCount: buffer.count)
         }

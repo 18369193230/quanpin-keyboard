@@ -107,49 +107,23 @@ extension KeyboardViewController {
                         candidate.learnPinned))
             }
         }
-        // English mixed input, Engine's position rules
-        // on the raw buffer: common-English raw letters
-        // second (or last when nothing Chinese
-        // matched), then Chinese+English mixed second,
-        // pushing raw to third. Space still commits
-        // the Chinese first candidate.
-        // Code-space correction lane: evidence gate
-        // on best full-coverage exact score (not
-        // list head, which may be a single char or
-        // beam composition). Even buffers gate at
-        // 6000 (2026-12-24 audit: 5200 hid the
-        // correction from the top 5 whenever the
-        // garbled reading was a mid-frequency word;
-        // 6000 keeps strong exact unchallenged,
-        // clean top1 unchanged offline). Odd
-        // buffers are also the normal mid-typing
-        // state, where the exact prefix reading is
-        // real evidence, so they keep the tighter
-        // 5200 gate (odd-prefix steal 0.5% offline
-        // vs 2.3% at 6000).
-        let bestExact = result.filter {
-            $0.source == .exact
-                && $0.consumed == buffer.count
-        }.map(\.score).max() ?? 0
-        let gate = buffer.count % 2 == 1 ? 5200 : 6000
-        if bestExact >= gate {
-            PerfLog.recordCounters([("codeCorrGateSkip", 1)])
-        } else {
-            let counts = CandidatePipeline
-                .mergeCodeCorrections(
-                    into: &result,
-                    bufferCount: buffer.count,
-                    bestExact: bestExact,
-                    words: QuanpinEngine.shared
-                        .codeCorrectionWords(
-                            codeBuffer: buffer))
-            PerfLog.recordCounters([
-                ("codeCorrRun", 1),
-                ("codeCorrMerged", counts.merged),
-                ("codeCorrInHead16", counts.inHead),
-                ("codeCorrTop1", counts.top1),
-            ])
-        }
+        // Code-space correction: always generated,
+        // priced by channel penalty on the one
+        // scale (root cure R3 -- the bestExact gate
+        // was a second pricing of the same edit).
+        let counts = CandidatePipeline
+            .mergeCodeCorrections(
+                into: &result,
+                bufferCount: buffer.count,
+                words: QuanpinEngine.shared
+                    .codeCorrectionWords(
+                        codeBuffer: buffer))
+        PerfLog.recordCounters([
+            ("codeCorrRun", 1),
+            ("codeCorrMerged", counts.merged),
+            ("codeCorrInHead16", counts.inHead),
+            ("codeCorrTop1", counts.top1),
+        ])
         // No full-coverage reading (vmuiih -> only
         // 子): surface the best prefix reading so
         // segment commit stays reachable instead of
@@ -168,9 +142,17 @@ extension KeyboardViewController {
                 $0.text == cand.text
                     && $0.consumed == cand.consumed
             }) {
-                result.insert(cand, at: min(1, result.count))
+                let at = result.firstIndex {
+                    $0.score < cand.score
+                } ?? result.count
+                result.insert(cand, at: at)
             }
         }
+        // English/mixed by score (root cure R4):
+        // raw English carries its calibrated score
+        // (3500, lowEvidence), mixed carries the
+        // Chinese prefix score; both insert where
+        // the score lands, no index claim.
         let english = QuanpinEngine
             .admittedEnglish(buffer)
         if (english != nil || result.isEmpty),
@@ -178,25 +160,26 @@ extension KeyboardViewController {
                $0.text == (english ?? buffer)
                    && $0.consumed == buffer.count
            }) {
-            result.insert(
-                Candidate(text: english ?? buffer,
-                          consumed: buffer.count,
-                          score: 3500,
-                          lowEvidence: true),
-                at: english != nil
-                    ? min(1, result.count)
-                    : result.count)
+            let cand = Candidate(
+                text: english ?? buffer,
+                consumed: buffer.count, score: 3500,
+                lowEvidence: true)
+            let at = result.firstIndex {
+                $0.score < cand.score
+            } ?? result.count
+            result.insert(cand, at: at)
         }
-        let mixed = shuangpinMixedCandidates(
+        for cand in shuangpinMixedCandidates(
             buffer, wholeEnglish: english != nil)
-            .filter { candidate in
+            .filter({ candidate in
                 !result.contains {
                     $0.text == candidate.text
                 }
-            }
-        if !mixed.isEmpty {
-            result.insert(contentsOf: mixed,
-                          at: min(1, result.count))
+            }) {
+            let at = result.firstIndex {
+                $0.score < cand.score
+            } ?? result.count
+            result.insert(cand, at: at)
         }
         // Learned phrases last so a strong personal
         // phrase (including a learned mixed pick)

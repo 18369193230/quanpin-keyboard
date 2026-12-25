@@ -222,3 +222,7 @@
 - R4：位置宣称清理（P4）——英文/mixed/云位置改分数或约束，删 insert-index。
 - R5：车道隔离退役（P5）——rerank 只按 consumed 分组，编辑代价按 nat 定价进 blend，注入+clean 双守卫。
 - 词库侧：分层与权重已对齐万象口径（重标定包），后续扩词只进对应层、权重同尺，不新开车道。
+
+### 11.4 一次改完（1.0.84，2026-12-25 用户拍板不分五步）
+
+R2–R5 一批落地：rerank 删车道隔离/flip gate/promotion margin/gram 与 beam 两晋升，blend 单权重 200/nat+对比式学习项；云词删三档门与 index 宣称、按分合并（最多 3 个可见性预算）；英文/mixed 删 index 宣称按分插入；双拼码位纠错删 bestExact 门与 cap 二次定价、纯 channel price；coverage 分区删云豁免（展示层只管覆盖层级，层内纯分序）；pin 硬保首选保留（产品规则）。生成侧 corrIntent/typoRun/coherent 丢弃保留为计算预算（决定算不算，不决定排哪），typingInProgress 是证据特征。intercept 已是证据连续缩放（1.0.81），corr boost 三段跳变改连续特征（见代码与 tools 镜像）。

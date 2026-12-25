@@ -3084,20 +3084,25 @@ class QuanpinEngine:
             if corr_rows and beam_top_norm is not None:
                 corr_top = max(
                     sc for _t, sc, _c in corr_rows)
-                if CORR_SEG_MARGIN \
-                        <= corr_top - beam_top_norm \
-                        <= CORR_SEG_MARGIN_MAX \
-                        and beam_top_norm \
-                        <= CORR_SEG_CLEAN_MAX:
-                    corr_boosted = True
-                    corr_int = CORR_SEG_BOOST_COH_INT \
-                        if coherent_norm is not None \
-                        and coherent_norm \
-                        >= beam_top_norm - CORR_SEG_COH_WINDOW \
-                        else CORR_SEG_BOOST_INT
-            # Offer tier follows the admission (see
-            # CORR_OFFER_CAP): boosted = full pool,
-            # base intercept = kept head only.
+                margin = corr_top - beam_top_norm
+                ramp = lambda x: min(1.0, max(0.0, x / 100))
+                strength = ramp(margin - 150) \
+                    * ramp(CORR_SEG_MARGIN_MAX - margin) \
+                    * min(1.0, max(0.0,
+                        (600 - beam_top_norm) / 400))
+                coherent = 0.0
+                if coherent_norm is not None:
+                    coherent = min(1.0, max(0.0,
+                        (coherent_norm - beam_top_norm
+                         + CORR_SEG_COH_WINDOW)
+                        / CORR_SEG_COH_WINDOW))
+                boost = CORR_SEG_BOOST_INT - coherent * (
+                    CORR_SEG_BOOST_INT
+                    - CORR_SEG_BOOST_COH_INT)
+                corr_int = int(TYPO_SEG_BEAM_INT
+                    + strength * (boost
+                        - TYPO_SEG_BEAM_INT))
+                corr_boosted = strength > 0.5
             offer_cap = CORR_OFFER_CAP if corr_boosted \
                 else CORR_OFFER_CAP_SEG_BASE
             for text, score, _c in corr_rows[:offer_cap]:

@@ -121,21 +121,12 @@ final class ReplayTests: XCTestCase {
             return candidate
         }
         // Same code-correction merge as the strip
-        // (VC+Candidates): even buffer, lane skipped
-        // when a strong exact reading already leads.
-        let bestExact = mapped
-            .filter {
-                $0.source == .exact
-                    && $0.consumed == code.count
-            }
-            .map(\.score).max() ?? 0
-        if code.count % 2 == 0, bestExact < 5200 {
-            _ = CandidatePipeline.mergeCodeCorrections(
-                into: &mapped, bufferCount: code.count,
-                bestExact: bestExact,
-                words: QuanpinEngine.shared
-                    .codeCorrectionWords(codeBuffer: code))
-        }
+        // (VC+Candidates): always generated, pure
+        // channel price, score order.
+        _ = CandidatePipeline.mergeCodeCorrections(
+            into: &mapped, bufferCount: code.count,
+            words: QuanpinEngine.shared
+                .codeCorrectionWords(codeBuffer: code))
         return CoverageDiscipline.disciplined(
             mapped, bufferCount: code.count) { $0 }
     }

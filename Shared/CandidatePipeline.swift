@@ -70,71 +70,6 @@ enum CandidatePipeline {
         return (cached.count, absorb)
     }
 
-    /// Cloud-dictionary quality gate, before any
-    /// position claim. One evidence rule per band,
-    /// on the shared log-frequency scale: a strong
-    /// word (score>=4500, lowEvidence off) always
-    /// earns the head; a floor word (score<=3800,
-    /// the server floor, lowEvidence on) carries no
-    /// frequency evidence and merges only into a
-    /// true coverage gap (no local full-coverage
-    /// candidate, localFullBest nil) -- partial
-    /// floor words used to pass whenever their
-    /// consumed length had no local full row, which
-    /// is almost always, and the old third branch's
-    /// 3800 threshold passed floor words by
-    /// construction (fhyidm: six kept, all 3800,
-    /// three merged at the partial tier's head);
-    /// a mid word (3800<score<4500) must beat the
-    /// best local exact word at its consumed
-    /// length, or, with none there, the best local
-    /// full-coverage score it would sit beside.
-    static func cloudWordPassesGate(
-        score: Int, lowEvidence: Bool, consumed: Int,
-        bufferCount: Int, localExactBest: Int?,
-        localFullBest: Int?
-    ) -> Bool {
-        guard consumed <= bufferCount else { return false }
-        if score >= 4500 { return !lowEvidence }
-        if lowEvidence || score <= 3800 {
-            return localFullBest == nil
-        }
-        return score > (localExactBest
-            ?? localFullBest ?? Int.min)
-    }
-
-    /// Where gated head-claim cloud words (score
-    /// above the floor band) enter the list. Head
-    /// position (index 1) is the aggressive claim a
-    /// gated word earns; index 0 additionally
-    /// requires a strong full-coverage word and no
-    /// local exact full-coverage word on top: cloud
-    /// scores are not calibrated against the local
-    /// scale (2026-12-18 log: a cloud row scored
-    /// 5911 for a rare homophone and displaced the
-    /// local exact top word at 5633), so an
-    /// uncalibrated cloud score never outranks a
-    /// local exact word on score alone; it still
-    /// lands at index 1, visible. A partial word
-    /// inserted at index 1 is partitioned below the
-    /// full tier by finalize, at the partial tier's
-    /// head -- no separate insert index needed.
-    /// Floor-band words never come here: the merge
-    /// places its one floor word inside the partial
-    /// tier by score. Pure form for tests.
-    static func cloudInsertIndex(
-        bestConsumed: Int?, bestScore: Int,
-        bufferCount: Int, listCount: Int,
-        topIsExactFull: Bool, topScore: Int
-    ) -> Int {
-        if bestConsumed == bufferCount,
-           bestScore >= 4500, listCount > 0,
-           !topIsExactFull, bestScore > topScore {
-            return 0
-        }
-        return min(1, listCount)
-    }
-
     /// Cloud lookup extension tolerance: an in-flight
     /// lookup survives while the buffer only extends
     /// its snapshot in the same mode (the response
@@ -182,41 +117,13 @@ enum CandidatePipeline {
         return out
     }
 
-    /// Whether a gated cloud word holds a head-tier
-    /// slot at this buffer length. Coverage decides,
-    /// not age: a cloud word covering at least half
-    /// the buffer is a live segment candidate and
-    /// keeps the merge position; one covering less
-    /// than half has been typed past and returns to
-    /// the partial tier with every other partial
-    /// candidate (still reachable, never deleted).
-    /// 2026-12-19 log: 式神/十神 c4 held ranks 2-3
-    /// at buffer 10 while typing 是什么样子， because
-    /// the head-tier exemption ignored coverage.
-    static func cloudHoldsHeadSlot(
-        consumed: Int, bufferCount: Int
-    ) -> Bool {
-        consumed * 2 >= bufferCount
-    }
-
     /// Pure predicate form for tests.
     static func invariantHolds(
         _ list: [Candidate], bufferCount: Int
     ) -> Bool {
-        // Cloud partial holds head only into a
-        // coverage gap (see CoverageDiscipline).
-        let hasLocalFull = list.contains {
-            $0.consumed == bufferCount
-                && $0.source != .cloudDict
-        }
         var seenPartial = false
         for c in list {
-            if c.consumed == bufferCount
-                || (c.source == .cloudDict
-                    && !hasLocalFull
-                    && cloudHoldsHeadSlot(
-                        consumed: c.consumed,
-                        bufferCount: bufferCount)) {
+            if c.consumed == bufferCount {
                 if seenPartial { return false }
             } else {
                 seenPartial = true
@@ -225,59 +132,32 @@ enum CandidatePipeline {
         return true
     }
 
-    /// The one rerank blend formula, shared by
-    /// runRerank ordering and the PerfLog bl= field
-    /// (detail receives the blends ordering already
-    /// computed; it never recomputes). Constants
-    /// live here, not at call sites: model weight
-    /// 200 per nat for every lane (the per-lane
-    /// split was three copies of 200), exact-lane
-    /// extra 234 (= 434 - 200, the dictionary
-    /// score's log-prior slope 1000/ln(10) above the
-    /// base weight) on logp centred on the group's
-    /// exact mean once context reaches a clause
-    /// (6 chars; below that the model score is
-    /// mostly prior), logp bounded to +/-6 nats
-    /// around the group median (raw logp unbounded
-    /// below let a register outlier at -20 nats
-    /// take a -4000 penalty and bury the engine
-    /// leader; 6 nats is beyond the flip gate's
-    /// decisive-lead tiers, so only the tail is
-    /// clipped). Exact-like lanes drop the model
-    /// term at empty context. An unscored slot
-    /// (logp nil, gram-only group) gets no model
-    /// term and no exact extra: pricing nil as
-    /// model 0 paid it 234 * (0 - exactMean), a
-    /// large positive bonus for having no score.
-    /// Learned boost L (= learnInScore) is inside
-    /// the engine score; the blend keeps alpha
-    /// (alpha = 0.5) and deducts (1 - alpha) * L,
-    /// so with L continuous in pick count the net
-    /// learned term alpha * L moves continuously
-    /// instead of jumping at pin thresholds.
+    /// The one rerank blend, one scale for every
+    /// lane (root cure R5, 2026-12-25): engine
+    /// score (log-frequency points, channel/edit
+    /// penalties already priced in) + model logp at
+    /// one weight (200/nat, fitted; the exact-lane
+    /// 234 extra and the context/beam-prior branches
+    /// were lane-identity patches and are deleted)
+    /// + gram term + contrastive learning: the
+    /// engine score carries L, the blend keeps
+    /// alpha*(L - groupMeanL), so learning expresses
+    /// relative preference inside the group and
+    /// never lifts the whole group. Logp bounded to
+    /// +/-6 nats around the group median (tail clip
+    /// only). Unscored slot: no model term.
     static func rerankBlend(
         engineScore: Int, logp: Double?,
-        groupMedian: Double, beamPriorFactor: Double,
-        exactLike: Bool, contextCount: Int,
-        exactMeanLogp: Double, gramTerm: Double,
-        boost: Double
+        groupMedian: Double, gramTerm: Double,
+        boost: Double, groupMeanBoost: Double
     ) -> Double {
-        let learnAlpha = 0.5
         let model = logp.map {
             groupMedian
                 + min(6, max(-6, $0 - groupMedian))
         }
-        var key = Double(engineScore)
-            + (model ?? 0) * 200 * beamPriorFactor
-        if exactLike {
-            if contextCount == 0 {
-                key = Double(engineScore)
-            } else if contextCount >= 6, let model {
-                key += 234 * (model - exactMeanLogp)
-            }
-        }
-        return key + gramTerm
-            - (1 - learnAlpha) * boost
+        return Double(engineScore)
+            + (model ?? 0) * 200 + gramTerm
+            - 0.5 * boost - 0.5 * groupMeanBoost
     }
 
     /// Beam corrected-edge intent: illegal-segment
@@ -394,100 +274,18 @@ enum CandidatePipeline {
                 })
     }
 
-    /// Flip gate: a challenger overtakes an
-    /// engine-earlier visible incumbent only on
-    /// a clear verdict (margin/lead scaled by
-    /// context, engine gap, evidence, length).
-    static func flipAllowed(
-        contextCount: Int, engineGap: Int,
-        blendMargin: Double, modelLead: Double?,
-        challengerLowEvidence: Bool,
-        challengerWordCount: Int,
-        incumbentWordCount: Int,
-        incumbentPinned: Bool = false
-    ) -> Bool {
-        let base: Double = contextCount == 0 ? 500
-            : contextCount < 6 ? 350 : 150
-        var needed = base + Double(max(0, engineGap))
-            * (contextCount < 6 ? 0.25 : 0.1)
-        if challengerLowEvidence { needed += 300 }
-        // A pinned incumbent is the user's own taught
-        // word: near challengers do not displace it;
-        // a decisive context verdict still can.
-        if incumbentPinned { needed += 1000 }
-        needed += Double(max(
-            0, challengerWordCount - incumbentWordCount)) * 50
-        guard blendMargin >= needed else { return false }
-        guard let modelLead else { return true }
-        var neededLead: Double = contextCount == 0 ? 4
-            : contextCount < 6 ? 3 : 1.5
-        if challengerLowEvidence { neededLead += 1 }
-        if incumbentPinned { neededLead += 2 }
-        return modelLead >= neededLead
-    }
-
-    /// Gated group order (stable topological):
-    static func gatedGroupOrder(
-        ranked: [Int],
-        flip: (Int, Int) -> Bool
-    ) -> (order: [Int], blocked: Int,
-          blockedTop1: Int) {
-        var blockedBy: [Int: Set<Int>] = [:]
-        var blocked = 0
-        var blockedTop1 = 0
-        let leader = ranked.min()
-        for (position, challenger) in ranked.enumerated() {
-            for incumbent in ranked[(position + 1)...]
-            where incumbent < challenger {
-                if !flip(challenger, incumbent) {
-                    blockedBy[challenger, default: []]
-                        .insert(incumbent)
-                    blocked += 1
-                    if incumbent == leader {
-                        blockedTop1 += 1
-                    }
-                }
-            }
-        }
-        var out: [Int] = []
-        var remaining = ranked
-        while !remaining.isEmpty {
-            let at = remaining.firstIndex {
-                (blockedBy[$0] ?? []).isSubset(of: out)
-            } ?? 0
-            out.append(remaining.remove(at: at))
-        }
-        return (out, blocked, blockedTop1)
-    }
-
     static func mergeCodeCorrections(
         into list: inout [Candidate],
-        bufferCount: Int, bestExact: Int,
+        bufferCount: Int,
         words: [(String, Int)]
     ) -> (merged: Int, inHead: Int, top1: Int) {
         var merged = 0, inHead = 0, top1 = 0
         for (word, rawScore) in words {
-            // Evidence-graded cap (2026-12-24 audit):
-            // the flat bestExact-200 cap pinned every
-            // correction under the typed reading even
-            // when that reading was a weak garble and
-            // the correction a far stronger word
-            // (removing it: typo top1 +7pt, weak-word
-            // clean top1 -3pt). The margin itself is
-            // the evidence: excess over the old cap
-            // is spent at 1/4 rate, capped +600, so a
-            // correction barely stronger than a weak
-            // clean word stays under it (weak clean
-            // top1 loss 0 offline) while a decisive
-            // margin crosses. Strong exact never
-            // reaches here (caller gate).
-            let score: Int
-            if bestExact > 0, rawScore > bestExact - 200 {
-                score = bestExact - 200 + min(
-                    600, (rawScore - bestExact + 200) / 4)
-            } else {
-                score = rawScore
-            }
+            // Pure channel price (root cure R3):
+            // the edit penalty already rides rawScore;
+            // the bestExact-anchored cap was a second,
+            // lane-identity pricing of the same edit.
+            let score = rawScore
             list.removeAll {
                 $0.text == word && $0.source != .exact
             }

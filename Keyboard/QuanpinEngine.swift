@@ -5862,28 +5862,41 @@ final class QuanpinEngine {
             // variant exists (a composition typo has
             // none); the coherence margin decides the
             // intercept (see corrSegMargin).
+            // Continuous evidence feature (root cure
+            // R2/R3): margin, clean weakness and
+            // coherence scale the intercept between
+            // base and boost; no three-step jump.
             var corrIntercept = Self.typoSegBeamIntercept
             var corrBoosted = false
             if let corrTop = corrRows.map(\.1).max(),
-               let beamTopNorm,
-               corrTop - beamTopNorm
-                   >= Self.corrSegMargin,
-               corrTop - beamTopNorm
-                   <= Self.corrSegMarginMax,
-               beamTopNorm <= Self.corrSegCleanMax {
-                corrBoosted = true
-                corrIntercept = beamCoherentNorm.map {
-                    $0 >= beamTopNorm
-                        - Self.corrSegCoherentWindow
-                } == true
-                    ? Self.corrSegBoostCoherentIntercept
-                    : Self.corrSegBoostIntercept
+               let beamTopNorm {
+                let margin = corrTop - beamTopNorm
+                let ramp = { (x: Int) in
+                    min(1.0, max(0.0, Double(x) / 100))
+                }
+                let strength = ramp(margin - 150)
+                    * ramp(Self.corrSegMarginMax - margin)
+                    * min(1.0, max(0.0,
+                        Double(600 - beamTopNorm) / 400))
+                let coherent = beamCoherentNorm.map {
+                    min(1.0, max(0.0,
+                        Double($0 - beamTopNorm
+                            + Self.corrSegCoherentWindow)
+                            / Double(
+                                Self.corrSegCoherentWindow)))
+                } ?? 0
+                let boost = Double(
+                    Self.corrSegBoostIntercept)
+                    - coherent * Double(
+                        Self.corrSegBoostIntercept
+                        - Self
+                            .corrSegBoostCoherentIntercept)
+                corrIntercept = Int(
+                    Double(Self.typoSegBeamIntercept)
+                    + strength * (boost - Double(
+                        Self.typoSegBeamIntercept)))
+                corrBoosted = strength > 0.5
             }
-            // Offer tier follows the admission: boosted
-            // corrections are the intended reading and
-            // keep the full pool; base-intercept extras
-            // stay out of the expand grid (see
-            // beamCorrOfferCap).
             let corrOfferCap = corrBoosted
                 ? Self.beamCorrOfferCap
                 : Self.beamCorrOfferCapSegBase
@@ -6222,36 +6235,30 @@ final class QuanpinEngine {
             placed.append(contentsOf: tail)
             ranked = placed
         }
-        // English mixed input, Engine's position rules
-        // on the pinyin buffer (merged path runs the
-        // same lanes on the raw code buffer before
-        // decoding): common-English raw letters second,
-        // then Chinese+English mixed second, pushing
-        // raw to third. Space still commits the
-        // Chinese first candidate.
+        // English/mixed by score (root cure R4):
+        // raw English 3500 lowEvidence, mixed the
+        // Chinese prefix score; insert where the
+        // score lands, no index claim.
         if boundaries == nil {
             var texts = Set(ranked.map(\.text))
             let english = Self.admittedEnglish(buf)
+            var extra: [Candidate] = []
             if (english != nil || ranked.isEmpty),
                !texts.contains(english ?? buf) {
-                ranked.insert(
-                    Candidate(text: english ?? buf,
-                              consumed: n, score: 3500,
-                              lowEvidence: true),
-                    at: english != nil
-                        ? min(1, ranked.count)
-                        : ranked.count)
+                extra.append(Candidate(
+                    text: english ?? buf,
+                    consumed: n, score: 3500,
+                    lowEvidence: true))
                 texts.insert(english ?? buf)
             }
-            let mixed = mixedCandidates(
+            extra += mixedCandidates(
                 buf, wholeEnglish: english != nil
-            ).filter {
-                !texts.contains($0.text)
-            }
-            if !mixed.isEmpty {
-                ranked.insert(
-                    contentsOf: mixed,
-                    at: min(1, ranked.count))
+            ).filter { !texts.contains($0.text) }
+            for cand in extra {
+                let at = ranked.firstIndex {
+                    $0.score < cand.score
+                } ?? ranked.count
+                ranked.insert(cand, at: at)
             }
         }
         // Full-set cap must clear the whole first-

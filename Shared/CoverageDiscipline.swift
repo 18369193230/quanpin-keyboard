@@ -39,26 +39,17 @@ enum CoverageDiscipline {
         _ list: [T], bufferCount: Int,
         candidate: (T) -> Candidate?
     ) -> [T] {
-        // Cloud partial = local partial discipline;
-        // yellow visibility via the coverage gap.
-        let hasLocalFull = list.contains { item in
-            guard let cand = candidate(item)
-            else { return false }
-            return cand.consumed == bufferCount
-                && cand.source != .cloudDict
-        }
+        // Coverage is a display tier only (root
+        // cure): every source, cloud included,
+        // follows the same consumed rule; order
+        // inside a tier is pure score order from
+        // upstream. No source exemption.
         var full: [T] = []
         var partial: [T] = []
         full.reserveCapacity(list.count)
         for item in list {
             if let cand = candidate(item),
-               cand.consumed == bufferCount
-                   || (cand.source == .cloudDict
-                       && !hasLocalFull
-                       && CandidatePipeline
-                           .cloudHoldsHeadSlot(
-                               consumed: cand.consumed,
-                               bufferCount: bufferCount)) {
+               cand.consumed == bufferCount {
                 full.append(item)
             } else {
                 partial.append(item)

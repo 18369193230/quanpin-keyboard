@@ -144,18 +144,8 @@ final class ShuangpinTests: XCTestCase {
             // beside local full readings cloud
             // partial follows local partial
             // discipline (2026-12-19 audit).
-            let hasLocalFull = list.contains {
-                $0.consumed == n
-                    && $0.source != .cloudDict
-            }
             func headTier(_ c: Candidate) -> Bool {
                 c.consumed == n
-                    || (c.source == .cloudDict
-                        && !hasLocalFull
-                        && CandidatePipeline
-                            .cloudHoldsHeadSlot(
-                                consumed: c.consumed,
-                                bufferCount: n))
             }
             let firstPartial = out.firstIndex {
                 !headTier($0)
