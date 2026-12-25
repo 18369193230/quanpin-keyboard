@@ -92,6 +92,15 @@ struct CloudDictionary: Codable {
     var isAddon: Bool { kind == "addon" }
     var isPoetry: Bool { kind == "poetry" }
     var isEnWords: Bool { kind == "enwords" }
+    var isBase: Bool { kind == nil || kind == "base" }
+    /// Manifest-driven packs: a new pack of a known
+    /// kind needs only a manifest entry, no app
+    /// update. An unknown kind (future pack type)
+    /// is ignored safely instead of falling through
+    /// to the base-DB importer.
+    var isKnownKind: Bool {
+        isBase || isAddon || isPoetry || isEnWords
+    }
     /// Incremental updates: small JSON patches chained from an older
     /// version to this one, so updating never re-downloads the full DB.
     let patches: [DictionaryPatch]?
@@ -147,6 +156,47 @@ private struct AddonState: Codable {
 
 private struct DictionaryCatalog: Codable {
     let dictionaries: [CloudDictionary]
+}
+
+extension CloudDictionary {
+    /// Decode a manifest, dropping unknown-kind packs.
+    static func decodeCatalog(
+        _ data: Data
+    ) -> [CloudDictionary]? {
+        guard let catalog = try? JSONDecoder()
+            .decode(DictionaryCatalog.self, from: data)
+        else { return nil }
+        return catalog.dictionaries.filter(\.isKnownKind)
+    }
+
+    /// Packs needing import, base first. One pure
+    /// selection for the app page and the keyboard
+    /// gear panel (the panel copy had drifted: it
+    /// treated enwords as a base pack).
+    static func pendingPacks(
+        catalog: [CloudDictionary],
+        hasBase: Bool,
+        importedVersion: (CloudDictionary) -> String?
+    ) -> [CloudDictionary] {
+        let known = catalog.filter(\.isKnownKind)
+        var pending: [CloudDictionary] = []
+        if !hasBase {
+            if let base = known.first(where: \.isBase) {
+                pending.append(base)
+            }
+        } else {
+            pending += known.filter {
+                $0.isBase
+                    && importedVersion($0) != nil
+                    && importedVersion($0) != $0.version
+            }
+        }
+        pending += known.filter {
+            !$0.isBase
+                && importedVersion($0) != $0.version
+        }
+        return pending
+    }
 }
 
 /// Dictionary/learning substrate shared by both modes:
@@ -1636,24 +1686,52 @@ final class Engine {
         ) { _ in }
     }
 
+    /// Last good manifest, persisted so the pack page
+    /// still lists installed packs offline instead of
+    /// going blank when the catalog fetch fails.
+    private var catalogCacheURL: URL {
+        dictsURL.appendingPathComponent(
+            "catalog-cache.json")
+    }
+
+    func cachedCatalog() -> [CloudDictionary] {
+        guard let data = try? Data(
+            contentsOf: catalogCacheURL),
+              let catalog = CloudDictionary
+                .decodeCatalog(data)
+        else { return [] }
+        return catalog
+    }
+
     func fetchCatalog(completion: @escaping (Result<[CloudDictionary], Error>) -> Void) {
         var request = URLRequest(url: Self.catalogURL)
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.timeoutInterval = 20
-        URLSession.shared.dataTask(with: request) { data, _, error in
+        URLSession.shared.dataTask(with: request) { [weak self] data, _, error in
             DispatchQueue.main.async {
-                if let error {
+                if let data,
+                   let catalog = CloudDictionary
+                       .decodeCatalog(data) {
+                    if let self {
+                        try? FileManager.default
+                            .createDirectory(
+                                at: self.dictsURL,
+                                withIntermediateDirectories: true)
+                        try? data.write(
+                            to: self.catalogCacheURL,
+                            options: .atomic)
+                    }
+                    completion(.success(catalog))
+                    return
+                }
+                let cached = self?.cachedCatalog() ?? []
+                if !cached.isEmpty {
+                    completion(.success(cached))
+                } else if let error {
                     completion(.failure(error))
-                    return
-                }
-                guard let data,
-                      let catalog = try? JSONDecoder()
-                          .decode(DictionaryCatalog.self, from: data)
-                else {
+                } else {
                     completion(.failure(EngineError.badCatalog))
-                    return
                 }
-                completion(.success(catalog.dictionaries))
             }
         }.resume()
     }
@@ -1696,6 +1774,12 @@ final class Engine {
                     at: self.pendingImportURL)
             }
             completion(result)
+        }
+        guard dictionary.isKnownKind else {
+            DispatchQueue.main.async {
+                completion(.failure(EngineError.badCatalog))
+            }
+            return
         }
         if dictionary.isPoetry {
             importPoetry(dictionary, progress: progress,

@@ -1499,22 +1499,12 @@ extension KeyboardViewController {
         Engine.shared.fetchCatalog { result in
             guard case .success(let dictionaries) = result
             else { return }
-            let needsBase = !Engine.shared.hasDictionary
-            var pending: [CloudDictionary] = []
-            if needsBase, let base = dictionaries.first(
-                where: { !$0.isAddon && !$0.isPoetry }) {
-                pending.append(base)
-            } else {
-                pending += dictionaries.filter {
-                    !$0.isAddon && !$0.isPoetry
-                        && Engine.shared.importedVersion($0) != nil
-                        && Engine.shared.importedVersion($0) != $0.version
-                }
-            }
-            pending += dictionaries.filter {
-                ($0.isAddon || $0.isPoetry)
-                    && Engine.shared.importedVersion($0) != $0.version
-            }
+            let pending = CloudDictionary.pendingPacks(
+                catalog: dictionaries,
+                hasBase: Engine.shared.hasDictionary,
+                importedVersion: {
+                    Engine.shared.importedVersion($0)
+                })
             func step(_ index: Int) {
                 guard index < pending.count else { return }
                 if pending[index].isAddon,

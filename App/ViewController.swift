@@ -70,6 +70,7 @@ private struct HomeView: View {
     @State private var dictionaryProgressText = ""
     @State private var dictionaryPaused = false
     @State private var dictionaryCatalogLoading = false
+    @State private var dictionaryCatalogFetched = false
     /// Pack currently downloading/importing, for the
     /// per-row status and the pause button label.
     @State private var activeDictionaryID: String?
@@ -843,12 +844,16 @@ private struct HomeView: View {
     /// Listing only; importing still starts from the
     /// update button (or the resumed chain).
     private func loadDictionaryCatalogIfNeeded() {
+        if dictionaries.isEmpty {
+            dictionaries = Engine.shared.cachedCatalog()
+        }
         refreshDictionaryPending()
-        guard dictionaries.isEmpty,
+        guard !dictionaryCatalogFetched,
               !dictionaryCatalogLoading,
               SharedContainer.isAvailable
         else { return }
         dictionaryCatalogLoading = true
+        dictionaryCatalogFetched = true
         Engine.shared.fetchCatalog { result in
             dictionaryCatalogLoading = false
             switch result {
@@ -1429,24 +1434,12 @@ private struct HomeView: View {
     private func pendingDictionaries(
         _ catalog: [CloudDictionary]
     ) -> [CloudDictionary] {
-        var pending: [CloudDictionary] = []
-        if !Engine.shared.hasDictionary {
-            if let base = catalog.first(where: { !$0.isAddon && !$0.isPoetry && !$0.isEnWords }) {
-                pending.append(base)
-            }
-        } else {
-            pending += catalog.filter {
-                !$0.isAddon && !$0.isPoetry && !$0.isEnWords
-                    && Engine.shared.importedVersion($0) != nil
-                    && Engine.shared.importedVersion($0)
-                        != $0.version
-            }
-        }
-        pending += catalog.filter {
-            ($0.isAddon || $0.isPoetry || $0.isEnWords)
-                && Engine.shared.importedVersion($0) != $0.version
-        }
-        return pending
+        CloudDictionary.pendingPacks(
+            catalog: catalog,
+            hasBase: Engine.shared.hasDictionary,
+            importedVersion: {
+                Engine.shared.importedVersion($0)
+            })
     }
 
     /// Import pending dictionaries one at a time (imports
