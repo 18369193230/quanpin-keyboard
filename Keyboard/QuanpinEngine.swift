@@ -5260,7 +5260,7 @@ final class QuanpinEngine {
             // initial. Jianpin starts here.
             if Self.syllables.contains(buf) {
                 for row in byPinyin(buf,
-                                    limit: fullSet ? 400 : 60) {
+                                    limit: fullSet ? 1200 : 60) {
                     offer(row.word, row.freq, 1,
                           .exact, row.freqIsNeutral)
                 }
@@ -5602,11 +5602,12 @@ final class QuanpinEngine {
                 // in the expand grid and the 单字 tab,
                 // which filters this same set by the
                 // first unit. Fetch the first syllable's
-                // exact singles whole (max 135 in the
-                // pack; 400 leaves headroom) -- expand
+                // exact singles whole (yi reaches 875
+                // with the rare-char pack; 1200 leaves
+                // headroom) -- expand
                 // only, async, never per keystroke.
                 let consumed = first.count
-                for row in byPinyin(first, limit: 400)
+                for row in byPinyin(first, limit: 1200)
                 where row.word.count == 1 {
                     offer(row.word,
                           row.freq + (consumed < n
@@ -6262,12 +6263,13 @@ final class QuanpinEngine {
             }
         }
         // Full-set cap must clear the whole first-
-        // syllable single-char set (135 max) on top
+        // syllable single-char set (875 max with
+        // the rare-char pack) on top
         // of the span/beam lanes, or rare singles
         // truncate off the tail on long buffers.
         // Expand-only and lazy-materialised; the
         // candidate cache byte quota still bounds it.
-        ranked = Array(ranked.prefix(fullSet ? 1000 : 80))
+        ranked = Array(ranked.prefix(fullSet ? 1600 : 80))
         candidateCache[cacheKey] = ranked
         PerfLog.recordStage("qp-finish", stageT0)
         flushStatsLocked()

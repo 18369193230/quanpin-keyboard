@@ -269,6 +269,16 @@ final class EngineInvariantTests: XCTestCase {
         XCTAssertEqual(
             Engine.shared.frequencyScore("de", "的", 7886),
             7886)
+        // Rare-char addon row (natural-rare, stored
+        // on the frequency scale, no shadow in this
+        // process): priced as stored, never lifted
+        // to the neutral floor among daily words.
+        XCTAssertEqual(
+            Engine.shared.frequencyScore("da", "龘", 1686),
+            1686)
+        XCTAssertFalse(
+            Engine.shared.frequencyScoreIsNeutral(
+                "da", "龘", 1686))
     }
 
     func testExactAddonLimit_fetchLimit_capsAddonPage() {

@@ -1355,6 +1355,13 @@ final class Engine {
                || shadow <= EngineConstants.dailyScoreCeiling {
             return false
         }
+        // Rare-char addon rows carry a real low
+        // frequency score (<= ceiling), not source
+        // priority: that is evidence, not neutral.
+        if overlay.frequency(hash) == nil,
+           stored <= EngineConstants.dailyScoreCeiling {
+            return false
+        }
         return true
     }
 
@@ -1420,6 +1427,17 @@ final class Engine {
         if let shadow = overlay.frequency(hash),
            code.count <= 2 || shadow <= EngineConstants.dailyScoreCeiling {
             return shadow
+        }
+        // No shadow and stored at/below the daily
+        // ceiling: the pack priced this row on the
+        // frequency scale itself (natural-rare
+        // single chars, 600-2600), so use it as-is
+        // instead of lifting rare chars to the
+        // neutral floor among daily words. Priority
+        // packs store 8100-9200 and still flatten.
+        if overlay.frequency(hash) == nil,
+           stored <= EngineConstants.dailyScoreCeiling {
+            return stored
         }
         return Self.symbolFrequency(word, stored)
             ?? Self.neutralFrequency
