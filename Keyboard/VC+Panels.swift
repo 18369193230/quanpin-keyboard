@@ -1445,6 +1445,16 @@ extension KeyboardViewController {
             guard let self else { return }
             self.feedback()
             self.commitBuffer(clearCalc: false)
+            // Operator-first from the symbol panel
+            // seeds from a number already in the
+            // field, same as appendCalc.
+            if self.calcBuffer.isEmpty, symbol.count == 1,
+               "+-×÷%*/".contains(symbol),
+               let seed = Calculator.trailingExpression(
+                   in: self.textDocumentProxy
+                       .documentContextBeforeInput ?? "") {
+                self.calcBuffer = seed
+            }
             self.insertPairedSymbol(symbol)
             if !self.calcBuffer.isEmpty, symbol.count == 1,
                "+-×÷%().0123456789".contains(symbol) {

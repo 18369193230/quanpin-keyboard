@@ -1026,15 +1026,7 @@ extension KeyboardViewController {
     }
 
     private func computeCalcCandidates() -> [String] {
-        let expression = calcBuffer.hasSuffix("=")
-            ? String(calcBuffer.dropLast()) : calcBuffer
-        let operators: Set<Character> = ["+", "-", "×", "÷", "%", "*", "/"]
-        guard expression.contains(where: { operators.contains($0) }),
-              let last = expression.last, last.isNumber || last == ")",
-              let value = Calculator.evaluate(expression)
-        else { return [] }
-        let result = Calculator.format(value)
-        return ["\(expression)=\(result)", result]
+        Calculator.candidates(expression: calcBuffer)
     }
 
     func checkPendingPaste() {
@@ -1604,11 +1596,15 @@ extension KeyboardViewController {
         return button
     }
 
-    /// Replace the typed expression in the text field with the candidate.
+    /// Replace the typed expression in the text field
+    /// with the candidate. The result stays as
+    /// calcBuffer (mirrored in the field suffix), so
+    /// typing an operator next continues calculating
+    /// from it instead of starting operator-first.
     func selectCalcCandidate(_ title: String) {
         for _ in calcBuffer { textDocumentProxy.deleteBackward() }
         textDocumentProxy.insertText(title)
-        calcBuffer = ""
+        calcBuffer = title
         refreshTopBar()
     }
 

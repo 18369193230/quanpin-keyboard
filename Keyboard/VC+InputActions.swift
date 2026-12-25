@@ -162,6 +162,41 @@ extension KeyboardViewController {
     /// candidate-bar calculation.
     func appendCalc(_ text: String) {
         commitBuffer(clearCalc: false)
+        let operators: Set<Character> = [
+            "+", "-", "×", "÷", "%", "*", "/"]
+        if calcBuffer.contains("=") {
+            // A selected "expr=result" title sits in
+            // the field; continuing with an operator
+            // recalculates from the result, so swap
+            // the title for the bare result first. A
+            // digit starts a fresh calculation and
+            // leaves the title as field text.
+            if text.count == 1,
+               let ch = text.first,
+               operators.contains(ch) {
+                let result = Calculator.resultPart(
+                    of: calcBuffer)
+                for _ in calcBuffer {
+                    textDocumentProxy.deleteBackward()
+                }
+                textDocumentProxy.insertText(result)
+                calcBuffer = result
+            } else {
+                calcBuffer = ""
+            }
+        } else if calcBuffer.isEmpty,
+                  text.count == 1,
+                  let ch = text.first,
+                  operators.contains(ch),
+                  let seed = Calculator
+                      .trailingExpression(
+                          in: textDocumentProxy
+                              .documentContextBeforeInput
+                              ?? "") {
+            // A number/expression already in the
+            // input box is the left operand.
+            calcBuffer = seed
+        }
         textDocumentProxy.insertText(autoSpaced(text))
         calcBuffer += text
         // Pure digit entry with no calculation result and no strip
@@ -218,7 +253,7 @@ extension KeyboardViewController {
             selectCalcCandidate(first)
             let undo: () -> Void = { [weak self] in
                 guard let self, self.buffer.isEmpty,
-                      self.calcBuffer.isEmpty,
+                      self.calcBuffer == first,
                       (self.textDocumentProxy
                         .documentContextBeforeInput ?? "")
                         .hasSuffix(first) else { return }

@@ -264,14 +264,14 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(result.blocked, 0)
     }
 
-    func testMergeCodeCorrections_beamWindow_placement() {
-        // Correction far below a clean composition
-        // stays behind it; within the intercept
-        // window it goes first.
-        let beam = Candidate(
+    func testMergeCodeCorrections_scoreOrderOnly() {
+        // One scale: position follows score for
+        // every lane; a correction never jumps a
+        // higher-scored beam row by identity, and
+        // a higher-scored correction heads it.
+        var list = [Candidate(
             text: "阵地有", consumed: 6, score: 4650,
-            source: .beamClean)
-        var list = [beam]
+            source: .beamClean)]
         _ = CandidatePipeline.mergeCodeCorrections(
             into: &list, bufferCount: 6, bestExact: 0,
             words: [("本地游", 2902)])
@@ -282,8 +282,16 @@ final class PipelineTests: XCTestCase {
             source: .beamClean)]
         _ = CandidatePipeline.mergeCodeCorrections(
             into: &near, bufferCount: 6, bestExact: 0,
-            words: [("本地游", 2902)])
+            words: [("本地游", 3202)])
         XCTAssertEqual(near.map(\.text),
+                       ["阵地有", "本地游"])
+        var ahead = [Candidate(
+            text: "阵地有", consumed: 6, score: 3500,
+            source: .beamClean)]
+        _ = CandidatePipeline.mergeCodeCorrections(
+            into: &ahead, bufferCount: 6, bestExact: 0,
+            words: [("本地游", 3602)])
+        XCTAssertEqual(ahead.map(\.text),
                        ["本地游", "阵地有"])
     }
 

@@ -497,24 +497,24 @@ enum CandidatePipeline {
             let candidate = Candidate(
                 text: word, consumed: bufferCount,
                 score: score, source: .corrected)
-            // Ahead of beam stitchings only within
-            // an evidence window: beam scores carry
-            // a composition intercept (up to 3400)
-            // the correction price does not, so raw
-            // score comparison alone would bury
-            // every correction -- but the old rule
-            // jumped ALL beam rows unconditionally,
-            // putting a 2902 floor-band correction
-            // over a 4650 clean composition. Within
-            // 1000 points the intercept explains the
-            // gap and the correction goes first;
-            // beyond it the clean reading stands and
-            // gram/rerank evidence must promote.
+            // One scale, score order only (root
+            // step, 2026-12-25): the old rule jumped
+            // every beam row within a 1000-point
+            // window, so position contradicted score
+            // (niha: correction 4134 headed beam
+            // 4474) and rerank, which prices by
+            // score, could not see why. The window
+            // existed because the correction price
+            // missed the exact lane's multi-syllable
+            // term; that term now rides the price
+            // itself (codeCorrectionWords), and the
+            // channel penalty is the only correction
+            // feature. Lane identity no longer
+            // reorders here; display discipline
+            // (coverage partition) only decides
+            // visibility tiers downstream.
             let at = list.firstIndex {
                 $0.score < score
-                    || ($0.source == .beamClean
-                        && $0.consumed == bufferCount
-                        && $0.score < score + 1000)
             } ?? list.count
             list.insert(candidate, at: at)
             merged += 1

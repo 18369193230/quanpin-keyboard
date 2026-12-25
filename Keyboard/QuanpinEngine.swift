@@ -5093,7 +5093,16 @@ final class QuanpinEngine {
                 guard let penalty =
                     codeCorrPenalty[row.pinyin]
                 else { continue }
-                let score = row.freq - penalty
+                // Same price as the exact lane: a
+                // multi-syllable whole word carries
+                // exactMultiBonus there; correction
+                // variants decode to >= 2 syllables
+                // by construction, so the term rides
+                // here too instead of a merge-time
+                // lane window compensating for its
+                // absence (2026-12-25 root step).
+                let score = row.freq
+                    + Self.exactMultiBonus - penalty
                 if score > (codeCorrBest[row.word]
                     ?? Int.min) {
                     codeCorrBest[row.word] = score
