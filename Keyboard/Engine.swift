@@ -961,8 +961,6 @@ final class Engine {
             + " lastLearned \(lastLearned.count)"
     }
 
-    }
-
     /// Learned phrases for an exact code, best first
     /// (merged-engine adapter: personal phrases and
     /// learned mixed picks surface over the quanpin
