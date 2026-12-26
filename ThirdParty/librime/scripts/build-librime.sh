@@ -174,7 +174,7 @@ EOF
     for obj in "$merge/$tag"/*.o; do
       mv "$obj" "$merge/${tag}__$(basename "$obj")"
     done
-    rmdir "$merge/$tag"
+    rm -rf "$merge/$tag"  # ar leaves __.SYMDEF behind
   done
   rm -f "$out"
   "$ar" rcs "$out" "$merge"/*.o
