@@ -519,6 +519,22 @@ final class DictionaryDownloader: NSObject,
             at: payloadURL(key))
     }
 
+    /// Put a verified payload back into the cache:
+    /// import failed downstream (not a corrupt
+    /// download), so a retry must reuse these bytes
+    /// instead of re-downloading tens of MB. The
+    /// next download() hits the payload cache above.
+    func cachePayload(_ payload: URL, for url: URL) {
+        let key = Self.key(for: url)
+        try? FileManager.default.createDirectory(
+            at: downloadsURL,
+            withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(
+            at: payloadURL(key))
+        try? FileManager.default.moveItem(
+            at: payload, to: payloadURL(key))
+    }
+
     private func reportProgress(_ job: Job) {
         let received = partSize(job.key)
         let total = Self.transferTotal(job.meta)

@@ -39,6 +39,23 @@ jobs:
             nm "$a" | grep -q rime_query_candidates
           done
 
+
+      # Seed base packs inside the host app: the 1.0.87
+      # import bug deleted already-downloaded packs, so
+      # the fix build installs quanpin+ziranma from the
+      # bundle with no re-download (client verifies sha
+      # against the manifest entry, version must match).
+      - name: Fetch seed packs
+        run: |
+          mkdir -p SeedPacks
+          for id in rime-wanxiang-quanpin rime-wanxiang-ziranma; do
+            f="$id-2026.12.26.1.tar.gz"
+            curl -fsSL "https://jtcdm.xyz/shuangpin/$f" -o "SeedPacks/$f"
+            ls -la "SeedPacks/$f"
+          done
+          gzip -dc SeedPacks/rime-wanxiang-quanpin-2026.12.26.1.tar.gz | shasum -a 256 | grep -q e3a60ed6cc43b60fa6992fccc4cb3d80679ceeeab3fee41681899f1a8ea02f9f
+          gzip -dc SeedPacks/rime-wanxiang-ziranma-2026.12.26.1.tar.gz | shasum -a 256 | grep -q 53ec44a3badefdbf8bb3661d2a16508db31652e12610f4e2cd791c37bfec25ac
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
@@ -80,6 +97,9 @@ jobs:
       - name: Embed entitlements (ad-hoc sign)
         run: |
           APP=build/Build/Products/Release-iphoneos/Shuangpin.app
+          mkdir -p "$APP/SeedPacks"
+          cp SeedPacks/*.tar.gz "$APP/SeedPacks/"
+          ls -la "$APP/SeedPacks"
           codesign -f -s - --entitlements Keyboard/ShuangpinKeyboard.entitlements \
             "$APP/PlugIns/ShuangpinKeyboard.appex"
           codesign -f -s - --entitlements App/Shuangpin.entitlements "$APP"

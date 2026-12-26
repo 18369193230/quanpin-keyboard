@@ -107,12 +107,23 @@ struct RimePackEntry: Codable, Equatable {
     }
 }
 
-enum RimePackError: Error {
+enum RimePackError: LocalizedError {
     case badEntry
     case shaMismatch
     case badBundle
     case compileFailed
     case grammarBaseMismatch
+
+    var errorDescription: String? {
+        switch self {
+        case .badEntry: return "词库条目无效"
+        case .shaMismatch: return "词库文件校验失败"
+        case .badBundle: return "词库包格式无效"
+        case .compileFailed: return "词库编译失败"
+        case .grammarBaseMismatch:
+            return "语法模型与词库版本不匹配"
+        }
+    }
 }
 
 /// Streaming ustar extraction, flat names only. The
@@ -145,19 +156,22 @@ enum RimeTar {
                 throw RimePackError.badBundle
             }
             let type = header[156]
+            // Directory entries first: server bundles are
+            // `tar -C dir .`, whose first entry is "./"
+            // (lastPathComponent "."). Checking the flat
+            // name guard before this rejected every real
+            // bundle as badBundle (1.0.87 quanpin import).
+            if type == UInt8(ascii: "5") {
+                try skip(input, padded(size))
+                continue
+            }
             // Regular files only, flat names only: a
             // bundle must never write outside staging.
             let base = (path as NSString).lastPathComponent
-            guard type == 0 || type == UInt8(ascii: "0")
-                    || type == UInt8(ascii: "5"),
+            guard type == 0 || type == UInt8(ascii: "0"),
                   !base.isEmpty, base != ".", base != "..",
                   !base.contains("/") else {
                 throw RimePackError.badBundle
-            }
-            if type == UInt8(ascii: "5") {
-                // Directory entry (tar -C dir .): skip.
-                try skip(input, padded(size))
-                continue
             }
             let destination =
                 directory.appendingPathComponent(base)
@@ -284,11 +298,56 @@ final class RimePackManager {
     func install(
         _ entry: RimePackEntry,
         progress: DictionaryDownloader.Progress? = nil,
+        allowSeed: Bool = true,
         completion: @escaping (Result<Void, Error>) -> Void
     ) {
         guard entry.isRime,
               let url = URL(string: entry.url) else {
             completion(.failure(RimePackError.badEntry))
+            return
+        }
+        // Bundled seed (host app only, CI copies the
+        // current base packs into SeedPacks/): install
+        // without any download. The 1.0.87 import bug
+        // deleted the already-downloaded payload, so
+        // the fix build must not make the user fetch
+        // the same packs again. Version must match
+        // the manifest entry exactly; sha is verified
+        // in installPayload like a downloaded payload,
+        // and a bad seed falls through to download.
+        if allowSeed, let seed = Self.bundledSeed(entry) {
+            queue.async { [weak self] in
+                guard let self else { return }
+                let payload = FileManager.default
+                    .temporaryDirectory
+                    .appendingPathComponent(
+                        "rime-seed-\(UUID().uuidString)")
+                let outcome: Result<Void, Error>
+                do {
+                    try GzipFile.decompress(
+                        from: seed, to: payload)
+                    outcome = self.installPayload(
+                        entry, payload: payload)
+                } catch {
+                    outcome = .failure(error)
+                }
+                try? FileManager.default
+                    .removeItem(at: payload)
+                if case .success = outcome {
+                    DispatchQueue.main.async {
+                        progress?(1, Int64(entry.bytes),
+                                  Int64(entry.bytes))
+                        completion(outcome)
+                    }
+                    return
+                }
+                DispatchQueue.main.async {
+                    self.install(entry,
+                                 progress: progress,
+                                 allowSeed: false,
+                                 completion: completion)
+                }
+            }
             return
         }
         DictionaryDownloader.shared.download(
@@ -306,14 +365,25 @@ final class RimePackManager {
                 self.queue.async {
                     let outcome = self.installPayload(
                         entry, payload: payload)
-                    try? FileManager.default
-                        .removeItem(at: payload)
-                    if case .failure = outcome {
-                        // Corrupt payload must not wedge
-                        // updates: drop the download
-                        // state so a retry refetches.
+                    switch outcome {
+                    case .success:
+                        try? FileManager.default
+                            .removeItem(at: payload)
+                    case .failure(RimePackError.shaMismatch):
+                        // Corrupt bytes: drop everything
+                        // so a retry refetches clean.
+                        try? FileManager.default
+                            .removeItem(at: payload)
                         DictionaryDownloader.shared
                             .discard(for: url)
+                    case .failure:
+                        // Verified bytes, import failed:
+                        // keep the payload cached so the
+                        // retry reuses the download
+                        // instead of fetching it again
+                        // (1.0.87 deleted it here).
+                        DictionaryDownloader.shared
+                            .cachePayload(payload, for: url)
                     }
                     DispatchQueue.main.async {
                         completion(outcome)
@@ -321,6 +391,19 @@ final class RimePackManager {
                 }
             }
         }
+    }
+
+    /// Seed pack bundled in the host app by CI
+    /// (SeedPacks/<id>-<version>.tar.gz), if present.
+    static func bundledSeed(
+        _ entry: RimePackEntry
+    ) -> URL? {
+        let seed = Bundle.main.bundleURL
+            .appendingPathComponent("SeedPacks")
+            .appendingPathComponent(
+                "\(entry.id)-\(entry.version).tar.gz")
+        return FileManager.default.fileExists(
+            atPath: seed.path) ? seed : nil
     }
 
     /// Synchronous core (install queue): verify,

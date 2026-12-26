@@ -118,11 +118,21 @@ final class RimePackTests: XCTestCase {
             try? FileManager.default.removeItem(at: dir)
         }
         let tarURL = dir.appendingPathComponent("p.tar")
-        try tarData([
-            ("wanxiang_qp.table.bin", Data([1, 2, 3])),
-            ("wanxiang_quanpin.schema.yaml",
+        // Server bundles are `tar -C dir .`: a "./"
+        // directory entry first, "./"-prefixed files.
+        // 1.0.87 rejected that as badBundle on import.
+        var bundle = Data(count: 512)
+        bundle.replaceSubrange(
+            0..<2, with: Array("./".utf8))
+        bundle.replaceSubrange(
+            124..<135, with: Array("00000000000".utf8))
+        bundle[156] = UInt8(ascii: "5")
+        bundle.append(tarData([
+            ("./wanxiang_qp.table.bin", Data([1, 2, 3])),
+            ("./wanxiang_quanpin.schema.yaml",
              Data("schema: {}".utf8)),
-        ]).write(to: tarURL)
+        ]))
+        try bundle.write(to: tarURL)
         let out = dir.appendingPathComponent("out")
         let names = try RimeTar.extract(tarURL, to: out)
         XCTAssertEqual(
