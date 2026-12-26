@@ -64,7 +64,7 @@ final class ProbeTests: XCTestCase {
             .split(separator: "\n")
         XCTAssertTrue(
             lines.contains(
-                "owners: bg=off bgBitmap=0KB"
+                "owners: engine=rime bg=off bgBitmap=0KB"
                     + " bgLayer=detached views=42"
                     + " model=unloaded trees=-1"
                     + " pool=-1 strip=-1 skel=-1"

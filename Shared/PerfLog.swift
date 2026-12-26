@@ -146,7 +146,7 @@ enum PerfLog {
         treesBuilt: Int = -1, poolButtons: Int = -1,
         stripButtons: Int = -1, skeletonVCs: Int = -1,
         dictIndex: String = "?", rerankThreads: Int = -1,
-        engine: String = "librime-fork"
+        engine: String = "rime"
     ) -> String {
         // trees/pool/strip (2026-12-17 typing log
         // mem 60.5/frag 71.3/vc=4): vc alone cannot
@@ -173,7 +173,7 @@ enum PerfLog {
             + " skel=\(skeletonVCs)"
             + " dictIdx=\(dictIndex)"
             + " rrThreads=\(rerankThreads)"
-        return String(line.prefix(240))
+        return String(line.prefix(200))
     }
     // Panel open/close footprint snapshots (last 12), so a
     // footprint jump can be attributed to a panel transition
