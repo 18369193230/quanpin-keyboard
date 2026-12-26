@@ -1530,63 +1530,15 @@ final class Engine {
         }
     }
 
-    /// Learn the words inside a committed sentence (greedy longest
-    /// dictionary match), so sentence picks also train word frequency.
-    func learnSentence(_ text: String) {
-        accessLock.lock()
-        defer { accessLock.unlock() }
-        learnSentenceUnlocked(text)
-    }
-
-    private func learnSentenceUnlocked(_ text: String) {
-        guard text.count >= 3 else { return }
-        let chars = Array(text)
-        var previousWord = ""
-        var i = 0
-        while i < chars.count {
-            var matched: String?
-            for length in stride(from: min(4, chars.count - i), through: 2, by: -1) {
-                let word = String(chars[i..<(i + length)])
-                let rows = query(columns: "word, score",
-                                 condition: "word = ?",
-                                 bind: word, limit: 1,
-                                 ordered: false)
-                if !rows.isEmpty { matched = word; break }
-            }
-            if let matched {
-                if matched != text { learnWordUnlocked(matched) }
-                // Train the pair too: beam context and association
-                // both read bigrams, and a picked sentence is the
-                // clearest signal its words belong together.
-                if !previousWord.isEmpty {
-                    learnBigramUnlocked(previous: previousWord, next: matched)
-                }
-                previousWord = matched
-                i += matched.count
-            } else {
-                previousWord = ""
-                i += 1
-            }
-        }
-    }
-
-    func learn(_ word: String) {
-        accessLock.lock()
-        defer { accessLock.unlock() }
-        learnWordUnlocked(word)
-    }
-
-    private func learnWordUnlocked(_ word: String) {
-        // Code-keyed only: resolve the word's dictionary code
-        // instead of feeding the legacy word-only counts,
-        // whose boost crossed readings.
-        let rows = query(columns: "code, score",
-                         condition: "word = ?",
-                         bind: word, limit: 1)
-        if let code = rows.first?.0, code.count >= 2 {
-            learnCodeUnlocked(code: code, word: word)
-        }
-    }
+    /// Sentence-internal word learning used to segment
+    /// by SQLite dictionary match; the rime table is
+    /// code->word with no word index, and per-char
+    /// reverse lookup matches any known-char string, so
+    /// it cannot segment. The pick itself is already
+    /// learned whole (learnCode/learnPhrase) plus the
+    /// previous-word bigram in learnSelection; internal
+    /// pairs are the known loss of the engine cut.
+    func learnSentence(_ text: String) {}
 
     /// Remember that this word was picked under this code.
     func learn(code: String, word: String) {
@@ -1840,7 +1792,6 @@ final class Engine {
         }
         learnPhraseUnlocked(code: code, text: text)
         if !mixed {
-            learnSentenceUnlocked(text)
             learnBigramUnlocked(previous: previousWord, next: text)
         }
     }
