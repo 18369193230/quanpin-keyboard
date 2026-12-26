@@ -5,7 +5,8 @@ import Foundation
 /// (VimeML model, wanxiang gram, dictionary text packs):
 /// progress reporting, the blocking download bridge,
 /// SHA-256 verification and atomic file swap used to be
-/// copy-pasted per package (ModelInstaller and GramModel
+/// copy-pasted per package (ModelInstaller and the
+/// retired gram installer
 /// each carried a DownloadDelegate + sha256Hex, Engine a
 /// third sha256 and four replace-or-move blocks).
 /// Package-specific install steps (unzip/compile, index

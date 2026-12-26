@@ -8,21 +8,29 @@ import Foundation
 
 /// Score-band constants identical in both modes
 /// (were literal 7000/4000 copies free to drift).
+/// Cold-start model-prewarm gate decision: wait
+/// while the substrate build runs, load once ready,
+/// load anyway after the attempt cap so a wedged
+/// substrate cannot defer the model forever.
+enum PrewarmGate {
+    enum Decision { case load, wait }
+    static let maxAttempts = 40
+    static func decision(
+        substrateReady: Bool, attempt: Int
+    ) -> Decision {
+        if !substrateReady, attempt < maxAttempts {
+            return .wait
+        }
+        return .load
+    }
+}
+
 enum EngineConstants {
-    /// Daily band ceiling: fetches read it as a
-    /// second page so addon scores (8100-9200)
-    /// cannot fill a LIMIT and bury daily words.
-    static let dailyScoreCeiling = 7000
     /// Association admission floor for every lane
     /// (dictionary collocation, cloud phrases). The
     /// local model no longer generates association
     /// (user decision 2026-12-17); it only reranks.
     static let associationFloor = 4000
-    /// Dictionary-collocation remainder gates;
-    /// distinct from the addon neutral floor (3500
-    /// in Engine) despite today's equal value.
-    static let associationRestFloor = 3500
-    static let associationSingleRestFloor = 4500
 }
 
 /// Single entry for arena pressure relief

@@ -1,0 +1,247 @@
+import XCTest
+@testable import Shuangpin
+
+/// Rime packs (ENGINE-DESIGN §4) + learning import
+/// (§5): manifest kinds, tar bundle extraction,
+/// fuzzy schema generation, snapshot migration.
+final class RimePackTests: XCTestCase {
+    private func entry(
+        _ id: String, kind: String,
+        version: String = "2026.12.26.1"
+    ) -> RimePackEntry {
+        RimePackEntry(
+            id: id, name: id, version: version,
+            url: "https://example.invalid/\(id).tar",
+            sha256: "", bytes: 0, entries: 0,
+            description: nil, kind: kind,
+            requiresBaseVersion: nil)
+    }
+
+    func testDecodeCatalog_rimeKindsOnly() {
+        let json = """
+        {"dictionaries":[
+          {"id":"natural-standard","name":"基础",
+           "version":"1","url":"u","sha256":"",
+           "bytes":1,"entries":1},
+          {"id":"rime-wanxiang-quanpin","name":"万象全拼",
+           "version":"2026.12.26.1","url":"u","sha256":"",
+           "bytes":1,"entries":1,"kind":"rime-base"},
+          {"id":"rime-wanxiang-grammar","name":"语法",
+           "version":"2026.12.26.1","url":"u","sha256":"",
+           "bytes":1,"entries":0,"kind":"rime-grammar",
+           "requires_base_version":"2026.12.26.1"},
+          {"id":"future1","name":"未来","version":"1",
+           "url":"u","sha256":"","bytes":1,"entries":1,
+           "kind":"hologram"}
+        ]}
+        """
+        let catalog = RimePackEntry.decodeCatalog(
+            Data(json.utf8))
+        XCTAssertEqual(
+            catalog?.map(\.id),
+            ["rime-wanxiang-quanpin",
+             "rime-wanxiang-grammar"])
+        XCTAssertEqual(
+            catalog?.last?.requiresBaseVersion,
+            "2026.12.26.1")
+        // The app decoder drops the legacy base kind
+        // and keeps rime entries; pendingPacks routes
+        // them bases-first, grammar last.
+        let legacy = CloudDictionary.decodeCatalog(
+            Data(json.utf8))
+        XCTAssertEqual(legacy?.count, 2)
+        let pending = CloudDictionary.pendingPacks(
+            catalog: legacy ?? [], hasBase: false,
+            importedVersion: { _ in nil })
+        XCTAssertEqual(
+            pending.map(\.id),
+            ["rime-wanxiang-quanpin",
+             "rime-wanxiang-grammar"])
+    }
+
+    func testPending_bothBasesThenPackThenGrammar() {
+        let catalog = [
+            entry("rime-wanxiang-grammar",
+                  kind: "rime-grammar"),
+            entry("rime-wanxiang-rare", kind: "rime-pack"),
+            entry("rime-wanxiang-ziranma",
+                  kind: "rime-base"),
+            entry("rime-wanxiang-quanpin",
+                  kind: "rime-base"),
+        ]
+        let pending = RimePackEntry.pending(
+            catalog: catalog,
+            installedVersion: {
+                $0 == "rime-wanxiang-quanpin"
+                    ? "2026.12.26.1" : nil
+            })
+        XCTAssertEqual(
+            pending.map(\.id),
+            ["rime-wanxiang-ziranma",
+             "rime-wanxiang-rare",
+             "rime-wanxiang-grammar"])
+    }
+
+    /// Minimal ustar writer for extraction tests.
+    private func tarData(
+        _ files: [(String, Data)]
+    ) -> Data {
+        var tar = Data()
+        for (name, body) in files {
+            var header = Data(count: 512)
+            header.replaceSubrange(
+                0..<name.utf8.count,
+                with: Array(name.utf8))
+            let size = String(body.count, radix: 8)
+            let sizeField = String(
+                repeating: "0",
+                count: 11 - size.count) + size
+            header.replaceSubrange(
+                124..<135, with: Array(sizeField.utf8))
+            header[156] = UInt8(ascii: "0")
+            tar.append(header)
+            tar.append(body)
+            let pad = (512 - body.count % 512) % 512
+            tar.append(Data(count: pad))
+        }
+        tar.append(Data(count: 1024))
+        return tar
+    }
+
+    func testTarExtract_flatFilesAndTraversalGuard()
+        throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(
+            at: dir, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let tarURL = dir.appendingPathComponent("p.tar")
+        try tarData([
+            ("wanxiang_qp.table.bin", Data([1, 2, 3])),
+            ("wanxiang_quanpin.schema.yaml",
+             Data("schema: {}".utf8)),
+        ]).write(to: tarURL)
+        let out = dir.appendingPathComponent("out")
+        let names = try RimeTar.extract(tarURL, to: out)
+        XCTAssertEqual(
+            names,
+            ["wanxiang_qp.table.bin",
+             "wanxiang_quanpin.schema.yaml"])
+        XCTAssertEqual(
+            try Data(contentsOf: out.appendingPathComponent(
+                "wanxiang_qp.table.bin")),
+            Data([1, 2, 3]))
+        // A traversal name is flattened to its last
+        // component, never written outside staging.
+        let evilURL = dir.appendingPathComponent("e.tar")
+        try tarData([("../evil.txt", Data([9]))])
+            .write(to: evilURL)
+        let evilOut = dir.appendingPathComponent("evil")
+        XCTAssertEqual(
+            try RimeTar.extract(evilURL, to: evilOut),
+            ["evil.txt"])
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: dir.appendingPathComponent(
+                "evil.txt").path))
+    }
+
+    func testSchemaWithFuzzy_togglesCommentLines() {
+        let yaml = """
+        speller:
+          algebra:
+            __patch:
+              # - wanxiang_algebra:/模糊音_nl
+              - wanxiang_algebra:/模糊音_z_zh
+              # - wanxiang_algebra:/模糊音_an_ang
+              - wanxiang_algebra:/base/全拼
+        """
+        let updated = RimePackManager.schemaWithFuzzy(
+            yaml, enabled: ["l_n", "an_ang"])
+        XCTAssertTrue(updated.contains(
+            "\n      - wanxiang_algebra:/模糊音_nl"))
+        XCTAssertTrue(updated.contains(
+            "\n      # - wanxiang_algebra:/模糊音_z_zh"))
+        XCTAssertTrue(updated.contains(
+            "\n      - wanxiang_algebra:/模糊音_an_ang"))
+        XCTAssertTrue(updated.contains(
+            "- wanxiang_algebra:/base/全拼"))
+        // Idempotent: same switches, same text (no
+        // spurious prism rebuild).
+        XCTAssertEqual(
+            RimePackManager.schemaWithFuzzy(
+                updated, enabled: ["l_n", "an_ang"]),
+            updated)
+    }
+
+    func testLearningMigration_snapshotAndIdempotent()
+        throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        let learning = root.appendingPathComponent("l")
+        let rime = root.appendingPathComponent("r")
+        try FileManager.default.createDirectory(
+            at: learning, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.removeItem(at: root)
+        }
+        // nihk = ni hao (shuangpin), odd code = skip.
+        try JSONEncoder().encode(
+            ["nihk": ["你好": 3], "nih": ["你": 1]])
+            .write(to: learning.appendingPathComponent(
+                "user_code_counts.json"))
+        try JSONEncoder().encode(["世界": 2, "查无": 5])
+            .write(to: learning.appendingPathComponent(
+                "user_counts.json"))
+        let resolve: LearningMigration.ReadingResolver = {
+            word, toneless in
+            switch word {
+            case "你好": return ["nǐ", "hǎo"]
+            case "世界": return ["shì", "jiè"]
+            default: return nil
+            }
+        }
+        let report = LearningMigration.runIfNeeded(
+            learningDir: learning, rimeDir: rime,
+            now: 1_800_000_000, resolve: resolve)
+        XCTAssertEqual(report?.imported, 2)
+        XCTAssertEqual(report?.fromCodeCounts, 1)
+        XCTAssertEqual(report?.fromUserCounts, 1)
+        XCTAssertEqual(report?.skippedBadCode, 1)
+        XCTAssertEqual(report?.skippedNoReading, 1)
+        let snapshot = try String(
+            contentsOf: rime.appendingPathComponent(
+                "wanxiang_qp.userdb.txt"),
+            encoding: .utf8)
+        XCTAssertTrue(snapshot.contains(
+            "nǐ hǎo \t你好\tc=3"))
+        XCTAssertTrue(snapshot.contains(
+            "shì jiè \t世界\tc=2"))
+        XCTAssertTrue(snapshot.contains("#@/tick\t2"))
+        // Both dictionaries get the same snapshot;
+        // originals untouched; second run is a no-op.
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: rime.appendingPathComponent(
+                "wanxiang_sp.userdb.txt").path))
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: learning.appendingPathComponent(
+                "user_code_counts.json").path))
+        XCTAssertNil(LearningMigration.runIfNeeded(
+            learningDir: learning, rimeDir: rime,
+            now: 1_800_000_100, resolve: resolve))
+    }
+
+    func testTonelessSyllables_shuangpinDecode() {
+        XCTAssertEqual(
+            LearningMigration.tonelessSyllables(
+                code: "nihk"),
+            ["ni", "hao"])
+        XCTAssertNil(
+            LearningMigration.tonelessSyllables(
+                code: "nih"))
+        XCTAssertNil(
+            LearningMigration.tonelessSyllables(
+                code: ""))
+    }
+}

@@ -9,6 +9,36 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # librime fork static xcframework (ThirdParty/librime).
+      # Cached on the vendored tree's content hash: unchanged tree
+      # means no rebuild (macOS runner queue is the bottleneck).
+      # No restore-keys: a stale engine archive must never be reused.
+      - name: Cache librime xcframework
+        id: librime-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ThirdParty/librime/build/librime.xcframework
+            ThirdParty/librime/build/downloads
+          key: librime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ThirdParty/librime/**') }}
+
+      - name: Build librime xcframework
+        if: steps.librime-cache.outputs.cache-hit != 'true'
+        run: ./ThirdParty/librime/scripts/build-librime.sh ios
+
+      - name: Verify librime xcframework
+        run: |
+          XCF=ThirdParty/librime/build/librime.xcframework
+          test -d "$XCF"
+          for a in "$XCF"/ios-arm64/librime.a \
+                   "$XCF"/ios-arm64-simulator/librime.a; do
+            ls -la "$a"
+            lipo -info "$a"
+            nm "$a" | grep -q rime_get_api
+            nm "$a" | grep -q rime_require_module_octagram
+            nm "$a" | grep -q rime_query_candidates
+          done
+
       - name: Install XcodeGen
         run: brew install xcodegen
 

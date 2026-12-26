@@ -1,0 +1,1369 @@
+diff -ruN upstream/src/rime/algo/syllabifier.cc librime-1.17.0/src/rime/algo/syllabifier.cc
+--- upstream/src/rime/algo/syllabifier.cc	2026-06-05 11:32:44.000000000 +0000
++++ librime-1.17.0/src/rime/algo/syllabifier.cc	2026-12-26 01:26:19.123274029 +0000
+@@ -6,7 +6,14 @@
+ // 2012-02-11 GONG Chen <chen.sst@gmail.com>
+ //
+ #include <algorithm>
++#include <cctype>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <map>
+ #include <queue>
++#include <tuple>
++#include <unordered_map>
+ #include <boost/range/adaptor/reversed.hpp>
+ #include <rime/algo/syllabifier.h>
+ #include <rime/dict/corrector.h>
+@@ -24,8 +31,304 @@
+ // 1. 全拼：用戶完整輸入了所有編碼。Penalty = 0
+ // 2. 簡拼：用戶輸入了縮寫，明確希望匹配某個字。Penalty ≈ -2.3
+ // 3. 補全 (Completion)：用戶還沒打完，算法瞎猜的。Penalty ≈ -3.0
+-const double kCompletionPenalty = -2.995732273553991;      // log(0.05)
+-const double kCorrectionCredibility = -4.605170185988091;  // log(0.01)
++const double kCompletionPenalty = -2.995732273553991;  // log(0.05)
++
++// ---------------------------------------------------------------------------
++// Correction edges (fork prototype, ENGINE-DESIGN §2).  Instead of the
++// upstream corrector (sym-delete prism + flat log(0.01) credibility, which
++// cannot price neighbour/confusion/transpose/extra-key edits and gives
++// them the wrong span), we walk the prism trie from each normally-reached
++// vertex with at most one key-level edit per syllable:
++//   confusion / neighbour substitution, omission (dropped key),
++//   extra key (skipped typed char), adjacent transposition (including
++//   cross-syllable, carried by EdgeProperties::pending_in/out).
++// Only normal spellings are expanded (no edit stacked on abbrev/fuzzy).
++// Edge credibility = spelling credibility - edit cost (nat), one log
++// scale with exact/fuzzy/abbrev.  Whole-string budget (<=2 edits, second
++// only systematic or in long input) is enforced during dictionary
++// traversal, where the path is known; generation here is bounded by
++// hard caps below, never by timeouts.
++// ---------------------------------------------------------------------------
++struct CorrCosts {
++  // Fitted on the injection set against clean/merge guards
++  // (initial values were 1.8/2.2/1.6/2.4/2.4/0.8).
++  double confusion = 2.0;
++  double neighbor = 3.2;
++  double transpose = 1.6;
++  double omission = 2.0;
++  double extra = 1.5;
++  double systematic = 0.8;
++};
++
++const CorrCosts& GetCorrCosts() {
++  static const CorrCosts costs = [] {
++    CorrCosts c;
++    // Prototype fitting knob: RIME_CORR_COSTS=conf,nei,trans,omit,extra,sys
++    if (const char* env = std::getenv("RIME_CORR_COSTS")) {
++      double v[6];
++      if (std::sscanf(env, "%lf,%lf,%lf,%lf,%lf,%lf", &v[0], &v[1], &v[2],
++                      &v[3], &v[4], &v[5]) == 6) {
++        c = CorrCosts{v[0], v[1], v[2], v[3], v[4], v[5]};
++      }
++    }
++    return c;
++  }();
++  return costs;
++}
++
++bool CorrectionEdgesEnabled() {
++  static const bool enabled = !std::getenv("RIME_CORR_OFF");
++  return enabled;
++}
++
++const char* NeighborKeys(char c) {
++  // QWERTY adjacency including diagonals (same table the injection-set
++  // generator used, so generation and evaluation agree on "neighbour").
++  switch (c) {
++    case 'q': return "wa";
++    case 'w': return "qeas";
++    case 'e': return "wrsd";
++    case 'r': return "etdf";
++    case 't': return "ryfg";
++    case 'y': return "tugh";
++    case 'u': return "yijh";
++    case 'i': return "uojk";
++    case 'o': return "ipkl";
++    case 'p': return "ol";
++    case 'a': return "qwsz";
++    case 's': return "awedxz";
++    case 'd': return "serfcx";
++    case 'f': return "drtgcv";
++    case 'g': return "ftyhvb";
++    case 'h': return "gyujnb";
++    case 'j': return "huiknm";
++    case 'k': return "jiolm";
++    case 'l': return "kop";
++    case 'z': return "asx";
++    case 'x': return "zsdc";
++    case 'c': return "xdfv";
++    case 'v': return "cfgb";
++    case 'b': return "vghn";
++    case 'n': return "bhjm";
++    case 'm': return "njk";
++    default: return "";
++  }
++}
++
++bool IsConfusionPair(char typed, char intended) {
++  // Phonetic confusion pairs in key space (shuangpin initials zh/ch/sh
++  // are v/i/u); same set as the injection generator.
++  static const char* pairs[] = {"td", "bp", "gk", "vz",
++                                "ic", "us", "ln", "fh"};
++  for (const char* p : pairs) {
++    if ((typed == p[0] && intended == p[1]) ||
++        (typed == p[1] && intended == p[0]))
++      return true;
++  }
++  return false;
++}
++
++int EditSig(EditKind kind, char typed, char intended) {
++  return (static_cast<int>(kind) << 16) |
++         (static_cast<unsigned char>(typed) << 8) |
++         static_cast<unsigned char>(intended);
++}
++
++const size_t kMaxCorrStates = 4096;
++const size_t kMaxCorrStatesPerPos = 256;
++const size_t kMaxCorrEdges = 4096;
++const size_t kMaxCorrDfsVisits = 60000;
++const int kMaxIntendedSpelling = 8;
++
++struct CorrCandidate {
++  size_t end_pos;
++  int spelling_id;
++  EditKind kind;
++  double cost;
++  int sig;
++  char pending_out;
++};
++
++using CorrCandidateMap =
++    map<std::tuple<size_t, int, char>, CorrCandidate>;
++using ChildCache = std::unordered_map<size_t, vector<Prism::Child>>;
++
++class CorrEnumerator {
++ public:
++  CorrEnumerator(const string& input,
++                 const string& delimiters,
++                 Prism& prism,
++                 size_t begin,
++                 char pending_in,
++                 bool allow_length_change,
++                 ChildCache* child_cache,
++                 size_t* visits,
++                 bool* truncated)
++      : input_(input),
++        delimiters_(delimiters),
++        prism_(prism),
++        begin_(begin),
++        pending_in_(pending_in),
++        allow_length_change_(allow_length_change),
++        child_cache_(child_cache),
++        visits_(visits),
++        truncated_(truncated) {}
++
++  void Run(CorrCandidateMap* out) {
++    out_ = out;
++    if (pending_in_) {
++      // The pending char is the intended first char of this syllable;
++      // it was typed (and consumed) by the previous edge's span.
++      for (const auto& child : Children(0)) {
++        if (child.ch == pending_in_) {
++          Dfs(child.node_pos, child.value, 0, 1, kEditTranspose, 0.0, 0,
++              false);
++          break;
++        }
++      }
++    } else {
++      Dfs(0, -1, 0, 0, kEditNone, 0.0, 0, false);
++    }
++  }
++
++ private:
++  const vector<Prism::Child>& Children(size_t node) {
++    auto it = child_cache_->find(node);
++    if (it == child_cache_->end()) {
++      vector<Prism::Child> children;
++      prism_.Children(node, &children);
++      it = child_cache_->emplace(node, std::move(children)).first;
++    }
++    return it->second;
++  }
++
++  void Emit(size_t end_pos, int spelling_id, EditKind kind, double cost,
++            int sig, char pending_out) {
++    auto key = std::make_tuple(end_pos, spelling_id, pending_out);
++    auto it = out_->find(key);
++    if (it == out_->end() || cost < it->second.cost) {
++      (*out_)[key] =
++          CorrCandidate{end_pos, spelling_id, kind, cost, sig, pending_out};
++    }
++  }
++
++  // node/value: prism trie state; k: typed chars consumed from begin_;
++  // intended: intended spelling length so far; kind/cost/sig: the one
++  // edit used in this syllable (kEditNone while unused).
++  // need_exact: an omission/extra edit must be followed by an exact
++  // typed char in the same syllable.  A trailing omission is just an
++  // abbreviation (already priced as abbrev) and a trailing extra key
++  // is the next syllable's leading extra; generating either would
++  // reopen the abbrev back door at correction prices and multiply
++  // alternative parses in clean input.
++  void Dfs(size_t node, int value, size_t k, int intended, EditKind kind,
++           double cost, int sig, bool need_exact) {
++    if (++*visits_ > kMaxCorrDfsVisits) {
++      *truncated_ = true;
++      return;
++    }
++    const CorrCosts& costs = GetCorrCosts();
++    size_t rem = input_.length() - begin_;
++    if (value >= 0 && kind != kEditNone && intended >= 2 && k >= 1 &&
++        !need_exact) {
++      size_t end_pos = begin_ + k;
++      while (end_pos < input_.length() &&
++             delimiters_.find(input_[end_pos]) != string::npos)
++        ++end_pos;
++      Emit(end_pos, value, kind, cost, sig, 0);
++    }
++    if (intended >= kMaxIntendedSpelling)
++      return;
++    // Extra key: skip one typed char without advancing the trie.
++    if (allow_length_change_ && kind == kEditNone && k < rem &&
++        std::isalpha(static_cast<unsigned char>(input_[begin_ + k]))) {
++      char typed = input_[begin_ + k];
++      Dfs(node, value, k + 1, intended, kEditExtra, costs.extra,
++          EditSig(kEditExtra, typed, 0), true);
++    }
++    for (const auto& child : Children(node)) {
++      char c = child.ch;
++      // Exact char.
++      if (k < rem && c == input_[begin_ + k]) {
++        Dfs(child.node_pos, child.value, k + 1, intended + 1, kind, cost,
++            sig, false);
++      }
++      if (kind != kEditNone)
++        continue;  // at most one edit per syllable
++      bool c_alpha = std::isalpha(static_cast<unsigned char>(c));
++      // Substitution: confusion pair (cheaper) or QWERTY neighbour only;
++      // arbitrary substitution is not generated.
++      if (k < rem && c_alpha) {
++        char typed = input_[begin_ + k];
++        if (typed != c &&
++            std::isalpha(static_cast<unsigned char>(typed))) {
++          if (IsConfusionPair(typed, c)) {
++            Dfs(child.node_pos, child.value, k + 1, intended + 1,
++                kEditConfusion, costs.confusion,
++                EditSig(kEditConfusion, typed, c), false);
++          } else if (std::strchr(NeighborKeys(typed), c)) {
++            Dfs(child.node_pos, child.value, k + 1, intended + 1,
++                kEditNeighbor, costs.neighbor,
++                EditSig(kEditNeighbor, typed, c), false);
++          }
++        }
++      }
++      // Omission: intended char the user dropped; consume no input.
++      if (allow_length_change_ && c_alpha) {
++        Dfs(child.node_pos, child.value, k, intended + 1, kEditOmission,
++            costs.omission, EditSig(kEditOmission, 0, c), true);
++      }
++      // Adjacent transposition: typed x y, intended y x.  If y completes
++      // this syllable, x is the next syllable's first intended char
++      // (pending_out); otherwise x continues this syllable.
++      if (k + 1 < rem && c_alpha && c == input_[begin_ + k + 1]) {
++        char typed = input_[begin_ + k];
++        if (typed != c &&
++            std::isalpha(static_cast<unsigned char>(typed))) {
++          int tsig = EditSig(kEditTranspose, typed, c);
++          if (child.value >= 0 && intended + 1 >= 2) {
++            Emit(begin_ + k + 2, child.value, kEditTranspose,
++                 costs.transpose, tsig, typed);
++          }
++          for (const auto& grand : Children(child.node_pos)) {
++            if (grand.ch == typed) {
++              Dfs(grand.node_pos, grand.value, k + 2, intended + 2,
++                  kEditTranspose, costs.transpose, tsig, false);
++              break;
++            }
++          }
++        }
++      }
++    }
++  }
++
++  const string& input_;
++  const string& delimiters_;
++  Prism& prism_;
++  size_t begin_;
++  char pending_in_;
++  bool allow_length_change_;
++  ChildCache* child_cache_;
++  size_t* visits_;
++  bool* truncated_;
++  CorrCandidateMap* out_ = nullptr;
++};
++
++struct CorrState {
++  int edits;
++  double cost;
++  size_t pos;
++  char pending;
++  int sig;
++  bool operator>(const CorrState& other) const {
++    if (edits != other.edits)
++      return edits > other.edits;
++    if (cost != other.cost)
++      return cost > other.cost;
++    return pos > other.pos;
++  }
++};
++
+ 
+ int Syllabifier::BuildSyllableGraph(const string& input,
+                                     Prism& prism,
+@@ -64,26 +367,8 @@
+ 
+     // see where we can go by advancing a syllable
+     vector<Prism::Match> matches;
+-    set<SyllableId> exact_match_syllables;
+     auto current_input = input.substr(begin_pos);
+     prism.CommonPrefixSearch(current_input, &matches);
+-    if (corrector_) {
+-      for (auto& m : matches) {
+-        exact_match_syllables.insert(m.value);
+-      }
+-      Corrections corrections;
+-      corrector_->ToleranceSearch(prism, current_input, &corrections, 5);
+-      for (const auto& m : corrections) {
+-        for (auto accessor = prism.QuerySpelling(m.first);
+-             !accessor.exhausted(); accessor.Next()) {
+-          auto props = accessor.properties();
+-          if (props.type == kNormalSpelling && !props.is_correction) {
+-            matches.push_back({m.first, m.second.length});
+-            break;
+-          }
+-        }
+-      }
+-    }
+ 
+     size_t leading_gap = begin_pos - current_pos;
+     if (!matches.empty()) {
+@@ -114,11 +399,6 @@
+             props.end_pos = end_pos;
+             // add a syllable with properties to the edge's
+             // spelling-to-syllable map
+-            if (corrector_ && exact_match_syllables.find(m.value) ==
+-                                  exact_match_syllables.end()) {
+-              props.is_correction = true;
+-              props.credibility = kCorrectionCredibility;
+-            }
+             auto it = spellings.find(syllable_id);
+             if (it == spellings.end()) {
+               spellings.insert({syllable_id, props});
+@@ -151,12 +431,203 @@
+     }
+   }
+ 
++  // Correction-edge expansion (see CorrEnumerator above).  Runs after the
++  // exact/abbrev/fuzzy graph is built; exact edges are never dropped to
++  // make room for correction edges.
++  set<size_t> correction_vertices;
++  bool correction_ran = false;
++  SpellingType last_type_snapshot = kInvalidSpelling;
++  if (corrector_ && CorrectionEdgesEnabled() && input.length() >= 2) {
++    correction_ran = true;
++    auto farthest_it = graph->vertices.find(farthest);
++    SpellingType farthest_type = farthest_it == graph->vertices.end()
++                                     ? kNormalSpelling
++                                     : farthest_it->second;
++    // Snapshot before correction vertices exist, so a correction parse
++    // cannot trigger pruning of abbrev edges (jianpin protection).
++    last_type_snapshot =
++        (std::max)(farthest_type, kFuzzySpelling);
++    set<size_t> original_vertices;
++    for (const auto& v : graph->vertices)
++      original_vertices.insert(v.first);
++    // Length-changing edits (omission/extra) are only generated when
++    // the typed input does not already parse end-to-end as normal
++    // syllables.  When it does, omission/extra alternative parses are
++    // the main source of graph explosion and grammar-overfit garbage
++    // sentences in clean long input, while a dropped/extra key in
++    // shuangpin (and usually quanpin) breaks the normal parse and
++    // re-enables them.  Span-preserving edits (substitution,
++    // transposition) are always generated.
++    bool allow_length_change =
++        !(farthest == input.length() && farthest_type <= kFuzzySpelling);
++
++    auto insert_edge = [&](size_t start, size_t end, SyllableId syllable_id,
++                           const EdgeProperties& props) -> bool {
++      auto& spellings = graph->edges[start][end];
++      auto it = spellings.find(syllable_id);
++      if (it == spellings.end()) {
++        spellings.insert({syllable_id, props});
++        return true;
++      }
++      if (props.credibility > it->second.credibility + 1e-9) {
++        auto ambiguous = it->second.ambiguous_source_positions;
++        it->second = props;
++        it->second.ambiguous_source_positions = ambiguous;
++        return true;
++      }
++      return false;
++    };
++    auto ensure_vertex = [&](size_t pos, SpellingType type) {
++      if (graph->vertices.find(pos) == graph->vertices.end())
++        graph->vertices[pos] = type;
++      correction_vertices.insert(pos);
++      if (pos > farthest)
++        farthest = pos;
++    };
++
++    ChildCache child_cache;
++    std::priority_queue<CorrState, vector<CorrState>,
++                        std::greater<CorrState>>
++        states;
++    map<std::tuple<size_t, char, int>, double> visited;
++    map<size_t, size_t> states_per_pos;
++    auto enqueue = [&](const CorrState& state) {
++      auto key = std::make_tuple(state.pos, state.pending, state.sig);
++      auto it = visited.find(key);
++      if (it != visited.end() && it->second <= state.cost + 1e-9)
++        return;
++      if (states_per_pos[state.pos] >= kMaxCorrStatesPerPos) {
++        graph->corr_truncated = true;
++        return;
++      }
++      visited[key] = state.cost;
++      ++states_per_pos[state.pos];
++      states.push(state);
++    };
++    for (const auto& v : graph->vertices) {
++      // Only expand from vertices reached by a normal/fuzzy path; an
++      // abbrev-only vertex means the user is jianpin-typing there and
++      // stacking an edit on it is not generated (ENGINE-DESIGN §2.2).
++      if (v.second <= kFuzzySpelling)
++        enqueue(CorrState{0, 0.0, v.first, 0, 0});
++    }
++    set<size_t> exact_generated;
++    size_t corr_edges_inserted = 0;
++    while (!states.empty()) {
++      CorrState state = states.top();
++      states.pop();
++      if (++graph->corr_states > kMaxCorrStates) {
++        graph->corr_truncated = true;
++        break;
++      }
++      size_t begin_pos = state.pos;
++      while (begin_pos < input.length() &&
++             delimiters_.find(input[begin_pos]) != string::npos)
++        ++begin_pos;
++      if (begin_pos >= input.length())
++        continue;
++      // Exact edges out of positions the exact pass never reached
++      // (e.g. the odd offset after a dropped/extra key).
++      if (!state.pending && !original_vertices.count(state.pos) &&
++          !exact_generated.count(state.pos)) {
++        exact_generated.insert(state.pos);
++        vector<Prism::Match> matches;
++        prism.CommonPrefixSearch(input.substr(begin_pos), &matches);
++        for (const auto& m : matches) {
++          if (m.length == 0)
++            continue;
++          size_t end_pos = state.pos + (begin_pos - state.pos) + m.length;
++          while (end_pos < input.length() &&
++                 delimiters_.find(input[end_pos]) != string::npos)
++            ++end_pos;
++          SpellingType best_type = kInvalidSpelling;
++          SpellingAccessor accessor(prism.QuerySpelling(m.value));
++          while (!accessor.exhausted()) {
++            EdgeProperties props(accessor.properties());
++            props.end_pos = end_pos;
++            if (insert_edge(state.pos, end_pos, accessor.syllable_id(),
++                            props) &&
++                props.type < best_type)
++              best_type = props.type;
++            accessor.Next();
++          }
++          if (best_type != kInvalidSpelling) {
++            ensure_vertex(end_pos, best_type);
++            enqueue(CorrState{state.edits, state.cost, end_pos, 0,
++                              state.sig});
++          }
++        }
++      }
++      if (!state.pending && state.edits >= kMaxCorrectionEdits)
++        continue;
++      CorrCandidateMap candidates;
++      CorrEnumerator enumerator(input, delimiters_, prism, begin_pos,
++                                state.pending, allow_length_change,
++                                &child_cache,
++                                &graph->corr_dfs_visits,
++                                &graph->corr_truncated);
++      enumerator.Run(&candidates);
++      for (const auto& kv : candidates) {
++        const CorrCandidate& cand = kv.second;
++        int new_edits = state.edits;
++        int new_sig = state.sig;
++        if (!state.pending) {
++          // Second edit: systematic repeat, or independent in long
++          // input only (ENGINE-DESIGN §2.2).
++          if (state.edits == 1 && cand.sig != state.sig &&
++              input.length() < 12)
++            continue;
++          new_edits = state.edits + 1;
++          if (state.edits == 0)
++            new_sig = cand.sig;
++        }
++        if (corr_edges_inserted >= kMaxCorrEdges) {
++          graph->corr_truncated = true;
++          break;
++        }
++        bool any = false;
++        SpellingAccessor accessor(prism.QuerySpelling(cand.spelling_id));
++        while (!accessor.exhausted()) {
++          SpellingProperties base = accessor.properties();
++          // Only from normal spellings: no edit on abbrev/fuzzy, and
++          // algebra-marked correction spellings are not re-corrected.
++          if (base.type == kNormalSpelling && !base.is_correction) {
++            EdgeProperties props(base);
++            props.end_pos = cand.end_pos;
++            props.is_correction = true;
++            props.credibility = base.credibility - cand.cost;
++            props.edit_kind = cand.kind;
++            props.edit_cost = cand.cost;
++            props.edit_sig = cand.sig;
++            props.pending_in = state.pending;
++            props.pending_out = cand.pending_out;
++            props.edit_counts = !state.pending;
++            if (insert_edge(state.pos, cand.end_pos,
++                            accessor.syllable_id(), props)) {
++              ++corr_edges_inserted;
++              any = true;
++            }
++          }
++          accessor.Next();
++        }
++        if (any) {
++          correction_vertices.insert(state.pos);
++          ensure_vertex(cand.end_pos, kNormalSpelling);
++          enqueue(CorrState{new_edits, state.cost + cand.cost,
++                            cand.end_pos, cand.pending_out, new_sig});
++        }
++      }
++    }
++  }
++
+   DLOG(INFO) << "remove stale vertices and edges";
+   set<int> good;
+   good.insert(farthest);
+   // fuzzy spellings are immune to invalidation by normal spellings
+   SpellingType last_type =
+-      (std::max)(graph->vertices[farthest], kFuzzySpelling);
++      correction_ran
++          ? last_type_snapshot
++          : (std::max)(graph->vertices[farthest], kFuzzySpelling);
+   for (int i = farthest - 1; i >= 0; --i) {
+     if (graph->vertices.find(i) == graph->vertices.end())
+       continue;
+@@ -191,7 +662,8 @@
+         ++j;
+       }
+     }
+-    if (graph->vertices[i] > last_type || graph->edges[i].empty()) {
++    if ((graph->vertices[i] > last_type && !correction_vertices.count(i)) ||
++        graph->edges[i].empty()) {
+       DLOG(INFO) << "remove stale vertex at " << i;
+       graph->vertices.erase(i);
+       graph->edges.erase(i);
+@@ -251,6 +723,34 @@
+ 
+   Transpose(graph);
+ 
++  size_t total_edges = 0;
++  for (const auto& start : graph->edges) {
++    for (const auto& end : start.second) {
++      for (const auto& spelling : end.second) {
++        ++total_edges;
++        if (spelling.second.is_correction &&
++            spelling.second.edit_kind != kEditNone) {
++          ++graph->corr_edges;
++          ++graph->corr_kind_edges[spelling.second.edit_kind];
++        }
++      }
++    }
++  }
++  if (const char* stats_path = std::getenv("RIME_CORR_STATS")) {
++    if (FILE* f = std::fopen(stats_path, "a")) {
++      std::fprintf(f, "%zu\t%zu\t%zu\t%zu\t%d\t%zu\t%zu\t%zu\t%zu\t%zu\t%zu\n",
++                   input.length(), graph->corr_states, total_edges,
++                   graph->corr_edges, graph->corr_truncated ? 1 : 0,
++                   graph->corr_dfs_visits,
++                   graph->corr_kind_edges[kEditConfusion],
++                   graph->corr_kind_edges[kEditNeighbor],
++                   graph->corr_kind_edges[kEditTranspose],
++                   graph->corr_kind_edges[kEditOmission],
++                   graph->corr_kind_edges[kEditExtra]);
++      std::fclose(f);
++    }
++  }
++
+   return farthest;
+ }
+ 
+@@ -304,4 +804,8 @@
+   corrector_ = corrector;
+ }
+ 
++double CorrectionSystematicCost() {
++  return GetCorrCosts().systematic;
++}
++
+ }  // namespace rime
+diff -ruN upstream/src/rime/algo/syllabifier.h librime-1.17.0/src/rime/algo/syllabifier.h
+--- upstream/src/rime/algo/syllabifier.h	2026-06-05 11:32:44.000000000 +0000
++++ librime-1.17.0/src/rime/algo/syllabifier.h	2026-12-26 00:35:20.813000270 +0000
+@@ -20,13 +20,44 @@
+ 
+ using SyllableId = int32_t;
+ 
++// Correction-edge kinds (fork prototype, ENGINE-DESIGN §2.2).  Edits are
++// priced in nat and deducted from credibility, so exact / fuzzy / abbrev /
++// correction edges compete on one log scale.
++enum EditKind {
++  kEditNone = 0,
++  kEditConfusion,
++  kEditNeighbor,
++  kEditTranspose,
++  kEditOmission,  // user dropped a key; intended spelling has one more char
++  kEditExtra,     // user typed an extra key; input span has one more char
++};
++
+ struct EdgeProperties : SpellingProperties {
+   EdgeProperties(SpellingProperties sup) : SpellingProperties(sup) {};
+   EdgeProperties() = default;
+   // 切分歧義編碼段的起始位置
+   set<size_t> ambiguous_source_positions;
++  // Correction metadata; defaults describe a non-correction edge.
++  EditKind edit_kind = kEditNone;
++  double edit_cost = 0.0;  // nat, already deducted from credibility
++  // Packed (kind, typed char, intended char); identifies a systematic
++  // repeat of the same edit for the discounted second occurrence.
++  int edit_sig = 0;
++  // Cross-syllable transposition: pending_out is the intended first char
++  // of the next syllable, typed early and consumed by this edge's span;
++  // the next edge must carry pending_in == that char.  A pending_in edge
++  // does not count as a new edit (edit_counts == false, cost already paid
++  // by the pending_out edge).
++  char pending_in = 0;
++  char pending_out = 0;
++  bool edit_counts = false;
+ };
+ 
++// Cost of a systematic second occurrence of the same edit (nat).
++double CorrectionSystematicCost();
++// Whole-string edit budget enforced by dictionary/user-dict traversal.
++const int kMaxCorrectionEdits = 2;
++
+ using SpellingMap = map<SyllableId, EdgeProperties>;
+ using VertexMap = map<size_t, SpellingType>;
+ using EndVertexMap = map<size_t, SpellingMap>;
+@@ -42,6 +73,12 @@
+   VertexMap vertices;
+   EdgeMap edges;
+   SpellingIndices indices;
++  // Correction expansion counters (per BuildSyllableGraph call).
++  size_t corr_states = 0;
++  size_t corr_edges = 0;       // correction edges surviving pruning
++  size_t corr_dfs_visits = 0;
++  bool corr_truncated = false;
++  size_t corr_kind_edges[6] = {};
+ };
+ 
+ class Syllabifier {
+diff -ruN upstream/src/rime/dict/dictionary.cc librime-1.17.0/src/rime/dict/dictionary.cc
+--- upstream/src/rime/dict/dictionary.cc	2026-06-05 11:32:44.000000000 +0000
++++ librime-1.17.0/src/rime/dict/dictionary.cc	2026-12-26 01:35:37.871073180 +0000
+@@ -28,6 +28,9 @@
+   size_t matching_code_size = 0;
+   double credibility = 0.0;
+   double quality_len = 0.0;
++  int corr_edits = 0;
++  int corr_sig = 0;
++  double corr_first_cost = 0.0;
+ 
+   Chunk() = default;
+   Chunk(Table* t,
+@@ -87,19 +90,35 @@
+   bool success;
+   size_t depth;
+   size_t end_pos;
++  double credibility = 0.0;
++  int edits = 0;
++  int sig = 0;
++  double first_cost = 0.0;
+ };
+ 
++// Extra-code syllables (beyond the 3-syllable table index) carry the
++// same correction discipline as indexed ones: pending transposed char,
++// edit budget, systematic discount, and credibility pricing.  Upstream
++// ignored extra-code credibility entirely, which made a correction in
++// the 4th+ syllable free.
+ CodeMatch match_extra_code(const table::Code* extra_code,
+                            size_t depth,
+                            const SyllableGraph& syll_graph,
+                            size_t current_pos,
+-                           bool predict_word) {
+-  const CodeMatch kFailed{false, 0, 0};
+-  if (!extra_code || depth >= extra_code->size)
+-    return {true, depth, current_pos};
++                           bool predict_word,
++                           int edits = 0,
++                           int sig = 0,
++                           char pending = 0) {
++  const CodeMatch kFailed{false, 0, 0, 0.0, edits, sig, 0.0};
++  if (!extra_code || depth >= extra_code->size) {
++    if (pending)
++      return kFailed;  // word may not end with a pending char
++    return {true, depth, current_pos, 0.0, edits, sig, 0.0};
++  }
+   if (current_pos >= syll_graph.interpreted_length) {
+-    if (predict_word)
+-      return {true, depth, syll_graph.interpreted_length};
++    if (predict_word && !pending)
++      return {true, depth, syll_graph.interpreted_length, 0.0,
++              edits, sig, 0.0};
+     else
+       return kFailed;
+   }
+@@ -111,12 +130,32 @@
+   if (spellings == index->second.end())
+     return kFailed;
+   CodeMatch best_match = kFailed;
+-  for (const SpellingProperties* props : spellings->second) {
++  for (const EdgeProperties* props : spellings->second) {
++    if (props->pending_in != pending)
++      continue;
++    int new_edits = edits + (props->edit_counts ? 1 : 0);
++    if (new_edits > kMaxCorrectionEdits)
++      continue;
++    if (edits == 1 && props->edit_counts && props->edit_sig != sig &&
++        syll_graph.input_length < 12)
++      continue;
++    double credibility = props->credibility;
++    if (edits >= 1 && props->edit_counts && props->edit_sig == sig &&
++        props->edit_cost > CorrectionSystematicCost())
++      credibility += props->edit_cost - CorrectionSystematicCost();
++    int new_sig = edits == 0 && props->edit_counts ? props->edit_sig : sig;
+     CodeMatch match = match_extra_code(extra_code, depth + 1, syll_graph,
+-                                       props->end_pos, predict_word);
++                                       props->end_pos, predict_word,
++                                       new_edits, new_sig,
++                                       props->pending_out);
+     if (!match.success)
+       continue;
+-    if (match.end_pos > best_match.end_pos)
++    match.credibility += credibility;
++    if (edits == 0 && props->edit_counts)
++      match.first_cost = props->edit_cost;
++    if (!best_match.success || match.end_pos > best_match.end_pos ||
++        (match.end_pos == best_match.end_pos &&
++         match.credibility > best_match.credibility))
+       best_match = match;
+   }
+   return best_match;
+@@ -163,6 +202,9 @@
+     const double kS = 18.420680743952367;  // log(1e8)
+     entry_->weight = e.weight - kS + chunk.credibility;
+     entry_->quality_len = chunk.quality_len;
++    entry_->corr_edits = chunk.corr_edits;
++    entry_->corr_sig = chunk.corr_sig;
++    entry_->corr_first_cost = chunk.corr_first_cost;
+     if (!chunk.remaining_code.empty()) {
+       entry_->comment = "~" + chunk.remaining_code;
+       entry_->remaining_code_length = chunk.remaining_code.length();
+@@ -254,15 +296,26 @@
+       if (a.extra_code()) {
+         do {
+           dictionary::CodeMatch match = dictionary::match_extra_code(
+-              a.extra_code(), 0, syllable_graph, end_pos, predict_word);
++              a.extra_code(), 0, syllable_graph, end_pos, predict_word,
++              a.corr_edits, a.corr_sig, a.corr_pending);
+           if (!match.success)
+             continue;
+           size_t matching_code_size = a.index_code().size() + match.depth;
+-          (*collector)[match.end_pos].AddChunk(
+-              {table, a.code(), a.entry(), matching_code_size, cr, q});
++          dictionary::Chunk chunk{table, a.code(), a.entry(),
++                                  matching_code_size,
++                                  cr + match.credibility, q};
++          chunk.corr_edits = match.edits;
++          chunk.corr_sig = match.sig;
++          chunk.corr_first_cost =
++              a.corr_edits ? a.corr_first_cost : match.first_cost;
++          (*collector)[match.end_pos].AddChunk(std::move(chunk));
+         } while (a.Next());
+       } else {
+-        (*collector)[end_pos].AddChunk({table, a, cr, q});
++        dictionary::Chunk chunk{table, a, cr, q};
++        chunk.corr_edits = a.corr_edits;
++        chunk.corr_sig = a.corr_sig;
++        chunk.corr_first_cost = a.corr_first_cost;
++        (*collector)[end_pos].AddChunk(std::move(chunk));
+       }
+     }
+   }
+diff -ruN upstream/src/rime/dict/prism.cc librime-1.17.0/src/rime/dict/prism.cc
+--- upstream/src/rime/dict/prism.cc	2026-06-05 11:32:44.000000000 +0000
++++ librime-1.17.0/src/rime/dict/prism.cc	2026-12-26 01:08:28.340727520 +0000
+@@ -323,6 +323,32 @@
+   }
+ }
+ 
++void Prism::Children(size_t node_pos, vector<Child>* result) const {
++  {
++    std::lock_guard<std::mutex> lock(child_cache_mutex_);
++    auto it = child_cache_.find(node_pos);
++    if (it != child_cache_.end()) {
++      *result = it->second;
++      return;
++    }
++  }
++  result->clear();
++  const char* c =
++      (format_ > 1.0 - DBL_EPSILON && metadata_) ? metadata_->alphabet
++                                                 : kDefaultAlphabet;
++  for (; *c; ++c) {
++    char key[2] = {*c, '\0'};
++    size_t n_pos = node_pos;
++    size_t k_pos = 0;
++    int ret = trie_->traverse(key, n_pos, k_pos, 1);
++    if (ret == -2)
++      continue;
++    result->push_back(Child{*c, n_pos, ret});
++  }
++  std::lock_guard<std::mutex> lock(child_cache_mutex_);
++  child_cache_[node_pos] = *result;
++}
++
+ SpellingAccessor Prism::QuerySpelling(SyllableId spelling_id) {
+   return SpellingAccessor(spelling_map_, spelling_id);
+ }
+diff -ruN upstream/src/rime/dict/prism.h librime-1.17.0/src/rime/dict/prism.h
+--- upstream/src/rime/dict/prism.h	2026-06-05 11:32:44.000000000 +0000
++++ librime-1.17.0/src/rime/dict/prism.h	2026-12-26 01:08:28.340539798 +0000
+@@ -9,6 +9,8 @@
+ #ifndef RIME_PRISM_H_
+ #define RIME_PRISM_H_
+ 
++#include <mutex>
++#include <unordered_map>
+ #include <darts.h>
+ #include <rime/common.h>
+ #include <rime/algo/spelling.h>
+@@ -85,6 +87,17 @@
+                              size_t limit);
+   SpellingAccessor QuerySpelling(SyllableId spelling_id);
+ 
++  // Read-only trie traversal for correction-edge expansion: enumerate the
++  // child transitions of a double-array node.  Node 0 is the root.
++  // value is the spelling id if the child node terminates a spelling,
++  // else -1.
++  struct Child {
++    char ch;
++    size_t node_pos;
++    int value;
++  };
++  RIME_DLL void Children(size_t node_pos, vector<Child>* result) const;
++
+   RIME_DLL size_t array_size() const;
+ 
+   uint32_t dict_file_checksum() const;
+@@ -92,6 +105,10 @@
+   Darts::DoubleArray& trie() const { return *trie_; }
+ 
+  protected:
++  // Child-transition cache for correction expansion; the trie is
++  // immutable after Load/Build, so entries never invalidate.
++  mutable std::mutex child_cache_mutex_;
++  mutable std::unordered_map<size_t, vector<Child>> child_cache_;
+   the<Darts::DoubleArray> trie_;
+   prism::Metadata* metadata_ = nullptr;
+   prism::SpellingMap* spelling_map_ = nullptr;
+diff -ruN upstream/src/rime/dict/table.cc librime-1.17.0/src/rime/dict/table.cc
+--- upstream/src/rime/dict/table.cc	2026-06-05 11:32:44.000000000 +0000
++++ librime-1.17.0/src/rime/dict/table.cc	2026-12-26 01:08:28.343567811 +0000
+@@ -574,13 +574,61 @@
+   if (!result || !index_ || start_pos >= syll_graph.interpreted_length)
+     return false;
+   result->clear();
+-  std::queue<pair<size_t, TableQuery>> q;
+-  TableQuery initial_state(index_);
+-  q.push({start_pos, initial_state});
++  // Correction budget state travels with the table query: edits used,
++  // first edit's signature (systematic-repeat discount), and a pending
++  // transposed char that the next syllable must start with.
++  struct QueryState {
++    size_t pos;
++    TableQuery query;
++    int edits = 0;
++    int sig = 0;
++    char pending = 0;
++    double first_cost = 0.0;
++  };
++  // Same syllable sequence reached via different edges (exact / abbrev /
++  // correction) is one state; keep the best credibility seen.  Without
++  // this, correction edges multiply identical table walks.
++  map<string, double> visited;
++  // Best-first by path credibility with a deterministic pop cap:
++  // exact/abbrev paths are explored before correction paths, and the
++  // cap bounds worst-case table walks on long correction graphs
++  // (hard limit, not a timeout, so results are reproducible).
++  struct QueryStateLess {
++    bool operator()(const QueryState& a, const QueryState& b) const {
++      double ca = a.query.credibility_sum();
++      double cb = b.query.credibility_sum();
++      if (ca != cb)
++        return ca < cb;
++      return a.pos > b.pos;
++    }
++  };
++  const size_t kMaxTableQueryPops = 60000;
++  std::priority_queue<QueryState, vector<QueryState>, QueryStateLess> q;
++  q.push(QueryState{start_pos, TableQuery(index_)});
++  size_t pops = 0;
+   while (!q.empty()) {
+-    size_t current_pos = q.front().first;
+-    TableQuery query(q.front().second);
++    if (++pops > kMaxTableQueryPops)
++      break;
++    QueryState state = q.top();
+     q.pop();
++    size_t current_pos = state.pos;
++    TableQuery query(state.query);
++    {
++      string key;
++      key.append(reinterpret_cast<const char*>(&current_pos),
++                 sizeof(current_pos));
++      key.push_back(static_cast<char>(state.edits));
++      key.push_back(state.pending);
++      key.append(reinterpret_cast<const char*>(&state.sig),
++                 sizeof(state.sig));
++      for (SyllableId id : query.index_code())
++        key.append(reinterpret_cast<const char*>(&id), sizeof(id));
++      double credibility = query.credibility_sum();
++      auto it = visited.find(key);
++      if (it != visited.end() && it->second >= credibility - 1e-9)
++        continue;
++      visited[key] = credibility;
++    }
+     auto index = syll_graph.indices.find(current_pos);
+     if (index == syll_graph.indices.end()) {
+       continue;
+@@ -588,6 +636,10 @@
+     if (query.level() == Code::kIndexCodeMaxLength) {
+       TableAccessor accessor(query.Access(-1));
+       if (!accessor.exhausted()) {
++        accessor.corr_edits = state.edits;
++        accessor.corr_sig = state.sig;
++        accessor.corr_pending = state.pending;
++        accessor.corr_first_cost = state.first_cost;
+         (*result)[current_pos].push_back(accessor);
+       }
+       continue;
+@@ -595,6 +647,15 @@
+     for (const auto& spellings : index->second) {
+       SyllableId syll_id = spellings.first;
+       for (auto props : spellings.second) {
++        if (props->pending_in != state.pending)
++          continue;
++        int new_edits = state.edits + (props->edit_counts ? 1 : 0);
++        if (new_edits > kMaxCorrectionEdits)
++          continue;
++        if (state.edits == 1 && props->edit_counts &&
++            props->edit_sig != state.sig &&
++            syll_graph.input_length < 12)
++          continue;  // second independent edit only in long input
+         size_t end_pos = props->end_pos;
+ 
+         double penalty = 0.0;
+@@ -607,6 +668,20 @@
+           }
+         }
+         double next_credibility = props->credibility + penalty;
++        if (state.edits >= 1 && props->edit_counts &&
++            props->edit_sig == state.sig &&
++            props->edit_cost > CorrectionSystematicCost()) {
++          // Systematic repeat of the same edit: priced at the
++          // systematic cost instead of the full edit cost.
++          next_credibility +=
++              props->edit_cost - CorrectionSystematicCost();
++        }
++        int new_sig = state.edits == 0 && props->edit_counts
++                          ? props->edit_sig
++                          : state.sig;
++        double new_first_cost =
++            state.edits == 0 && props->edit_counts ? props->edit_cost
++                                                   : state.first_cost;
+ 
+         // 全碼匹配長度積分
+         bool is_normal_spelling = props->type == kNormalSpelling;
+@@ -614,13 +689,19 @@
+             (is_normal_spelling ? 1.0 : 0.0) * (end_pos - current_pos);
+         TableAccessor accessor =
+             query.Access(syll_id, next_credibility, delta_quality_len);
+-        if (!accessor.exhausted()) {
++        // A word may not end with a pending transposed char; it must
++        // continue into the syllable that char starts.
++        if (!accessor.exhausted() && !props->pending_out) {
++          accessor.corr_edits = new_edits;
++          accessor.corr_sig = new_sig;
++          accessor.corr_first_cost = new_first_cost;
+           (*result)[end_pos].push_back(accessor);
+         }
+         if (end_pos < syll_graph.interpreted_length &&
+             query.Advance(syll_id, next_credibility, delta_quality_len,
+                           current_pos)) {
+-          q.push({end_pos, query});
++          q.push(QueryState{end_pos, query, new_edits, new_sig,
++                            props->pending_out, new_first_cost});
+           query.Backdate();
+         }
+       }
+diff -ruN upstream/src/rime/dict/table.h librime-1.17.0/src/rime/dict/table.h
+--- upstream/src/rime/dict/table.h	2026-06-05 11:32:44.000000000 +0000
++++ librime-1.17.0/src/rime/dict/table.h	2026-12-26 00:47:28.537051928 +0000
+@@ -127,6 +127,12 @@
+   Code code() const;
+   double credibility() const { return credibility_; }
+   double quality_len() const { return quality_len_; }
++  // Correction state at the end of the indexed prefix, carried into
++  // extra-code matching (words longer than the index code).
++  int corr_edits = 0;
++  int corr_sig = 0;
++  char corr_pending = 0;
++  double corr_first_cost = 0.0;
+ 
+  private:
+   Code index_code_;
+@@ -163,6 +169,7 @@
+   void Reset();
+ 
+   size_t level() const { return level_; }
++  const Code& index_code() const { return index_code_; }
+ 
+   double credibility_sum() const {
+     return credibility_.empty() ? 0 : credibility_.back();
+diff -ruN upstream/src/rime/dict/user_dictionary.cc librime-1.17.0/src/rime/dict/user_dictionary.cc
+--- upstream/src/rime/dict/user_dictionary.cc	2026-06-05 11:32:44.000000000 +0000
++++ librime-1.17.0/src/rime/dict/user_dictionary.cc	2026-12-26 00:47:28.537383876 +0000
+@@ -31,6 +31,11 @@
+   Code code;
+   vector<double> credibility;
+   vector<double> quality_len;
++  // Correction state stacks, parallel to credibility.
++  vector<int> corr_edits;
++  vector<int> corr_sig;
++  vector<char> corr_pending;
++  vector<double> corr_first_cost;
+   hash_map<int, DictEntryList> query_result;
+   an<DbAccessor> accessor;
+   string key;
+@@ -77,6 +82,9 @@
+       key, value, present_tick, credibility.back(), quality_len.back(),
+       syllabary ? &full_code : nullptr);
+   if (e) {
++    e->corr_edits = corr_edits.back();
++    e->corr_sig = corr_sig.back();
++    e->corr_first_cost = corr_first_cost.back();
+     if (syllabary) {
+       vector<string> syllables =
+           strings::split(full_code, " ", strings::SplitBehavior::SkipToken);
+@@ -179,7 +187,18 @@
+     }
+     return false;
+   }
+-  return FetchTickCount() || Initialize();
++  if (!FetchTickCount() && !Initialize())
++    return false;
++  // Cache emptiness: DfsLookup over the correction graph is the most
++  // expensive traversal in the engine and is pure waste on an empty
++  // user dictionary (the common case before any learning).
++  empty_ = true;
++  if (auto accessor = db_->Query("")) {
++    string key, value;
++    accessor->Jump(" ");  // skip metadata
++    empty_ = !accessor->GetNextRecord(&key, &value);
++  }
++  return true;
+ }
+ 
+ bool UserDictionary::loaded() const {
+@@ -238,8 +257,33 @@
+       auto props = spelling.second[i];
+       if (i > 0 && props->type >= kAbbreviation)
+         continue;
++      if (props->pending_in != state->corr_pending.back())
++        continue;
++      int new_edits =
++          state->corr_edits.back() + (props->edit_counts ? 1 : 0);
++      if (new_edits > kMaxCorrectionEdits)
++        continue;
++      if (state->corr_edits.back() == 1 && props->edit_counts &&
++          props->edit_sig != state->corr_sig.back() &&
++          syll_graph.input_length < 12)
++        continue;
++      double credibility = props->credibility;
++      if (state->corr_edits.back() >= 1 && props->edit_counts &&
++          props->edit_sig == state->corr_sig.back() &&
++          props->edit_cost > CorrectionSystematicCost())
++        credibility += props->edit_cost - CorrectionSystematicCost();
++      int new_sig = state->corr_edits.back() == 0 && props->edit_counts
++                        ? props->edit_sig
++                        : state->corr_sig.back();
++      state->corr_first_cost.push_back(
++          new_edits == 1 && props->edit_counts
++              ? props->edit_cost
++              : state->corr_first_cost.back());
++      state->corr_edits.push_back(new_edits);
++      state->corr_sig.push_back(new_sig);
++      state->corr_pending.push_back(props->pending_out);
+       state->credibility.push_back(state->credibility.back() +
+-                                   props->credibility);
++                                   credibility);
+       size_t end_pos = props->end_pos;
+       // 全碼匹配長度積分
+       bool is_normal_spelling = props->type == kNormalSpelling;
+@@ -250,6 +294,10 @@
+       BOOST_SCOPE_EXIT((&state)) {
+         state->credibility.pop_back();
+         state->quality_len.pop_back();
++        state->corr_edits.pop_back();
++        state->corr_sig.pop_back();
++        state->corr_pending.pop_back();
++        state->corr_first_cost.pop_back();
+       }
+       BOOST_SCOPE_EXIT_END
+       DLOG(INFO) << "edge: [" << current_pos << ", " << end_pos << ")";
+@@ -258,7 +306,8 @@
+         if (!state->ForwardScan(prefix))  // reached the end of db
+           continue;
+       }
+-      while (state->IsExactMatch(prefix)) {  // 'b |e ' vs. 'b e \tBe'
++      while (!state->corr_pending.back() &&
++             state->IsExactMatch(prefix)) {  // 'b |e ' vs. 'b e \tBe'
+         DLOG(INFO) << "match found for '" << prefix << "'.";
+         state->RecruitEntry(end_pos);
+         if (!state->NextEntry())  // reached the end of db
+@@ -317,7 +366,7 @@
+     size_t depth_limit,
+     size_t predict_word_from_depth,
+     double initial_credibility) {
+-  if (!table_ || !prism_ || !loaded() ||
++  if (!table_ || !prism_ || !loaded() || empty_ ||
+       start_pos >= syll_graph.interpreted_length)
+     return nullptr;
+   DfsState state;
+@@ -327,6 +376,10 @@
+   state.present_tick = tick_ + 1;
+   state.credibility.push_back(initial_credibility);
+   state.quality_len.push_back(0.0);
++  state.corr_edits.push_back(0);
++  state.corr_sig.push_back(0);
++  state.corr_pending.push_back(0);
++  state.corr_first_cost.push_back(0.0);
+   state.accessor = db_->Query("");
+   state.accessor->Jump(" ");  // skip metadata
+   string prefix;
+@@ -453,6 +506,7 @@
+     v.dee = algo::formula_d(0.0, (double)tick_, v.dee, (double)v.tick);
+   }
+   v.tick = tick_;
++  empty_ = false;
+   return db_->Update(key, v.Pack());
+ }
+ 
+diff -ruN upstream/src/rime/dict/user_dictionary.h librime-1.17.0/src/rime/dict/user_dictionary.h
+--- upstream/src/rime/dict/user_dictionary.h	2026-06-05 11:32:44.000000000 +0000
++++ librime-1.17.0/src/rime/dict/user_dictionary.h	2026-12-26 00:47:28.537491978 +0000
+@@ -103,6 +103,7 @@
+   hash_map<string, SyllableId> syllabary_;
+   hash_map<SyllableId, string> rev_syllabary_;
+   TickCount tick_ = 0;
++  bool empty_ = true;
+   time_t transaction_time_ = 0;
+ };
+ 
+diff -ruN upstream/src/rime/dict/vocabulary.h librime-1.17.0/src/rime/dict/vocabulary.h
+--- upstream/src/rime/dict/vocabulary.h	2026-06-05 11:32:44.000000000 +0000
++++ librime-1.17.0/src/rime/dict/vocabulary.h	2026-12-26 00:48:29.808643507 +0000
+@@ -55,6 +55,12 @@
+   int commit_count = 0;
+   int remaining_code_length = 0;
+   int matching_code_size = 0;
++  // Correction edits priced into weight (fork): count, first edit's
++  // signature and full cost, for whole-string budget enforcement and
++  // systematic-repeat discount when entries are composed (poet).
++  int corr_edits = 0;
++  int corr_sig = 0;
++  double corr_first_cost = 0.0;
+ 
+   DictEntry() = default;
+   ShortDictEntry ToShort() const { return {text, code, weight}; }
+diff -ruN upstream/src/rime/gear/poet.cc librime-1.17.0/src/rime/gear/poet.cc
+--- upstream/src/rime/gear/poet.cc	2026-06-05 11:32:44.000000000 +0000
++++ librime-1.17.0/src/rime/gear/poet.cc	2026-12-26 01:26:19.136206528 +0000
+@@ -7,7 +7,9 @@
+ // 2011-10-06 GONG Chen <chen.sst@gmail.com>
+ //
+ #include <algorithm>
++#include <cstdlib>
+ #include <functional>
++#include <rime/algo/syllabifier.h>
+ #include <rime/candidate.h>
+ #include <rime/config.h>
+ #include <rime/dict/vocabulary.h>
+@@ -26,7 +28,10 @@
+   const DictEntry* entry;
+   size_t end_pos;
+   double weight;
+-  size_t text_hash;  // for dedup
++  size_t text_hash = 0;  // for dedup
++  // Correction edits used by this line so far (whole-string budget).
++  int corr_edits = 0;
++  int corr_sig = 0;
+ 
+   static const Line kEmpty;
+ 
+@@ -69,7 +74,40 @@
+   }
+ };
+ 
+-const Line Line::kEmpty{nullptr, nullptr, 0, 0.0, 0};
++const Line Line::kEmpty{nullptr, nullptr, 0, 0.0};
++
++// Whole-string correction budget for composed sentences: at most
++// kMaxCorrectionEdits edits in total, a second independent edit only
++// in long input; a systematic repeat is discounted to the systematic
++// cost.  Returns false when the entry may not extend the line.
++bool ExtendCorrection(const Line& line, const DictEntry& entry,
++                      size_t total_length, double* weight_delta,
++                      int* new_edits, int* new_sig) {
++  // Sentence-composition surcharge per correction edit: poet
++  // maximises over every position in a long string, so a 1-edit
++  // alternative parse gets many chances to overfit the grammar
++  // model; the per-word edit price calibrated on single words is
++  // too cheap in composition.  Fitting knob for the prototype.
++  static const double kPoetSurcharge = [] {
++    const char* env = std::getenv("RIME_CORR_POET_SURCHARGE");
++    return env ? std::atof(env) : 4.0;
++  }();
++  *weight_delta = -kPoetSurcharge * entry.corr_edits;
++  *new_edits = line.corr_edits + entry.corr_edits;
++  *new_sig = line.corr_edits ? line.corr_sig : entry.corr_sig;
++  if (*new_edits > kMaxCorrectionEdits)
++    return false;
++  if (line.corr_edits >= 1 && entry.corr_edits >= 1) {
++    if (entry.corr_sig == line.corr_sig) {
++      if (entry.corr_first_cost > CorrectionSystematicCost())
++        *weight_delta =
++            entry.corr_first_cost - CorrectionSystematicCost();
++    } else if (total_length < 12) {
++      return false;
++    }
++  }
++  return true;
++}
+ 
+ inline static Grammar* create_grammar(Config* config) {
+   if (auto* grammar = Grammar::Require("grammar")) {
+@@ -212,12 +250,18 @@
+         // extend candidates with dict entries on a valid edge.
+         const DictEntryList& entries = ev.second;
+         for (const auto& entry : entries) {
++          double corr_delta;
++          int new_edits, new_sig;
++          if (!ExtendCorrection(candidate, *entry, total_length,
++                                &corr_delta, &new_edits, &new_sig))
++            continue;
+           const string& context =
+               candidate.empty() ? preceding_text : candidate.context();
+-          double weight = candidate.weight +
++          double weight = candidate.weight + corr_delta +
+                           Grammar::Evaluate(context, entry->text, entry->weight,
+                                             is_rear, grammar_.get());
+-          Line new_line{&candidate, entry.get(), end_pos, weight};
++          Line new_line{&candidate, entry.get(), end_pos, weight, 0,
++                        new_edits, new_sig};
+           Line& best = Strategy::BestLineToUpdate(target_state, new_line);
+           if (best.empty() || compare_(best, new_line)) {
+             DLOG(INFO) << "updated line ending at " << end_pos
+@@ -281,16 +325,22 @@
+ 
+       for (const auto& source_line : source_state) {
+         for (const auto& entry : entries) {
++          double corr_delta;
++          int new_edits, new_sig;
++          if (!ExtendCorrection(source_line, *entry, total_length,
++                                &corr_delta, &new_edits, &new_sig))
++            continue;
+           const string& context =
+               source_line.empty() ? preceding_text : source_line.context();
+-          double weight = source_line.weight +
++          double weight = source_line.weight + corr_delta +
+                           Grammar::Evaluate(context, entry->text, entry->weight,
+                                             is_rear, grammar_.get());
+           size_t new_hash = source_line.text_hash;
+           for (char c : entry->text) {
+             new_hash = new_hash * 31 + c;
+           }
+-          Line new_line{&source_line, entry.get(), end_pos, weight, new_hash};
++          Line new_line{&source_line, entry.get(), end_pos, weight, new_hash,
++                        new_edits, new_sig};
+ 
+           // dedup by text hash
+           auto dup = std::find_if(
+diff -ruN upstream/src/rime/gear/script_translator.cc librime-1.17.0/src/rime/gear/script_translator.cc
+--- upstream/src/rime/gear/script_translator.cc	2026-06-05 11:32:44.000000000 +0000
++++ librime-1.17.0/src/rime/gear/script_translator.cc	2026-12-26 00:47:28.542243368 +0000
+@@ -169,7 +169,10 @@
+   DictEntryCollector::reverse_iterator phrase_iter_;
+   UserDictEntryCollector::reverse_iterator user_phrase_iter_;
+ 
+-  const size_t max_corrections_ = 4;
++  // Correction candidates compete by score on the unified log scale;
++  // no small lane quota (upstream 4) that would hide a correctly priced
++  // correction below exact candidates it outranks on merit alone.
++  const size_t max_corrections_ = 64;
+   size_t correction_count_ = 0;
+   int max_sentences_ = 1;
+   double sentence_cutoff_threshold_ = 0.1;
+@@ -473,19 +476,17 @@
+   if (user_phrase_)
+     user_phrase_iter_ = user_phrase_->rbegin();
+ 
+-  auto is_correction_match = [&](auto& iter_pair, size_t len) {
+-    if (iter_pair.first != len || iter_pair.second.exhausted())
+-      return false;
+-    return syllabifier_->IsCorrection(iter_pair.second.Peek()->code, len);
+-  };
+-
++  // A full-length phrase, exact or one-edit correction, is reliable
++  // evidence for the whole input; sentence composition (which is
++  // always placed first) then only competes when no single word
++  // covers the input.  Upstream treated a correction top phrase as
++  // unreliable and composed a sentence over the correction graph,
++  // which let grammar-collocation garbage outrank the corrected word.
+   bool has_reliable_phrase =
+-      has_exact_match_phrase(phrase_, phrase_iter_, consumed) &&
+-      !is_correction_match(*phrase_iter_, consumed);
++      has_exact_match_phrase(phrase_, phrase_iter_, consumed);
+ 
+   bool has_reliable_user_phrase =
+-      has_exact_match_phrase(user_phrase_, user_phrase_iter_, consumed) &&
+-      !is_correction_match(*user_phrase_iter_, consumed);
++      has_exact_match_phrase(user_phrase_, user_phrase_iter_, consumed);
+ 
+   bool has_at_least_two_syllables = syllable_graph.edges.size() >= 2;
+   DLOG(INFO) << "consumed: " << consumed

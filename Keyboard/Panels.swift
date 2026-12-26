@@ -1161,7 +1161,9 @@ final class SettingsPanelView: UIView {
         perfButton.addAction(UIAction { [weak self] _ in
             self?.onCopyPerfLog?()
             PerfLog.cacheLine = Engine.shared.cacheStats()
-                + QuanpinEngine.shared.cacheStats()
+                + RimeBridge.shared.cacheStats()
+            PerfLog.engineLine =
+                RimeBridge.shared.engineLine
             let summary = PerfLog.summary()
             // Post-copy allocated stamp (see
             // onCopyPerfLog): if the arena step is

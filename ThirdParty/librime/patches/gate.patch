@@ -1,0 +1,294 @@
+diff -ruN /home/hatch/.cache/rime-combined/librime-1.17.0/src/rime/algo/syllabifier.cc librime-1.17.0/src/rime/algo/syllabifier.cc
+--- /home/hatch/.cache/rime-combined/librime-1.17.0/src/rime/algo/syllabifier.cc	2026-12-26 01:26:19.123274029 +0000
++++ librime-1.17.0/src/rime/algo/syllabifier.cc	2026-12-26 02:19:28.515605723 +0000
+@@ -7,6 +7,7 @@
+ //
+ #include <algorithm>
+ #include <cctype>
++#include <cmath>
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
+@@ -58,12 +59,54 @@
+   double omission = 2.0;
+   double extra = 1.5;
+   double systematic = 0.8;
++  // Gate penalties (nat) added to a correction edge when the typed input
++  // already parses end-to-end without correction: gate_exact when a
++  // normal/fuzzy parse exists (clean sentence: an edit must beat a real
++  // parse, so it pays more), gate_abbrev when only an abbrev parse exists
++  // and the edge manufactures a full-length (>=3 char) syllable from
++  // initials (abbrev intent: extra-key skipping the initial, or omission
++  // completing it, must not undercut the abbrev price).  Two-key
++  // shuangpin codes are exempt from gate_abbrev: there the abbrev parse
++  // of a dropped/extra key is garbage and the edit is the recovery path.
++  // When no full parse exists the gate is open (costs as fitted).
++  double gate_exact = 0.0;
++  double gate_abbrev = 0.0;
++  double gate_transpose = 0.0;  // exact-parse gate for transposition
++  double gate_confusion = 0.0;  // exact-parse gate for confusion pairs
++  // Length slope: exact-parse gate grows with log2(len/4).  A long clean
++  // sentence offers O(len) alternative one-edit parses and the best of
++  // them overfits the grammar (multiple comparisons); a 2-syllable word
++  // offers few, and there the typo prior dominates.  Applies to the
++  // neighbour gate and (separately) the transpose gate.
++  double gate_len_slope = 0.0;
++  double gate_transpose_slope = 0.0;
++  // Credibility delta added to abbrev edges at graph build (nat).
++  // Upstream calculus bakes log(0.5) per abbrev syllable into the prism;
++  // a positive delta refunds part of it, favouring multi-syllable abbrev
++  // parses (jianpin words) over single-syllable ones.
++  double abbrev_delta = 0.0;
+ };
+ 
+ const CorrCosts& GetCorrCosts() {
+   static const CorrCosts costs = [] {
+     CorrCosts c;
+     // Prototype fitting knob: RIME_CORR_COSTS=conf,nei,trans,omit,extra,sys
++    if (const char* env = std::getenv("RIME_CORR_GATE")) {
++      double v[6] = {0, 0, 0, 0, 0, 0};
++      int n = std::sscanf(env, "%lf,%lf,%lf,%lf,%lf,%lf", &v[0], &v[1],
++                          &v[2], &v[3], &v[4], &v[5]);
++      if (n >= 2) {
++        c.gate_exact = v[0];
++        c.gate_abbrev = v[1];
++        c.gate_transpose = n >= 3 ? v[2] : v[0];
++        c.gate_confusion = n >= 4 ? v[3] : v[0];
++        c.gate_len_slope = n >= 5 ? v[4] : 0.0;
++        c.gate_transpose_slope = n >= 6 ? v[5] : 0.0;
++      }
++    }
++    if (const char* env = std::getenv("RIME_CORR_ABBREV_DELTA")) {
++      c.abbrev_delta = std::atof(env);
++    }
+     if (const char* env = std::getenv("RIME_CORR_COSTS")) {
+       double v[6];
+       if (std::sscanf(env, "%lf,%lf,%lf,%lf,%lf,%lf", &v[0], &v[1], &v[2],
+@@ -147,6 +190,7 @@
+   double cost;
+   int sig;
+   char pending_out;
++  int intended_len = 0;
+ };
+ 
+ using CorrCandidateMap =
+@@ -203,12 +247,12 @@
+   }
+ 
+   void Emit(size_t end_pos, int spelling_id, EditKind kind, double cost,
+-            int sig, char pending_out) {
++            int sig, char pending_out, int intended_len = 0) {
+     auto key = std::make_tuple(end_pos, spelling_id, pending_out);
+     auto it = out_->find(key);
+     if (it == out_->end() || cost < it->second.cost) {
+-      (*out_)[key] =
+-          CorrCandidate{end_pos, spelling_id, kind, cost, sig, pending_out};
++      (*out_)[key] = CorrCandidate{end_pos, spelling_id, kind, cost, sig,
++                                   pending_out, intended_len};
+     }
+   }
+ 
+@@ -235,7 +279,7 @@
+       while (end_pos < input_.length() &&
+              delimiters_.find(input_[end_pos]) != string::npos)
+         ++end_pos;
+-      Emit(end_pos, value, kind, cost, sig, 0);
++      Emit(end_pos, value, kind, cost, sig, 0, intended);
+     }
+     if (intended >= kMaxIntendedSpelling)
+       return;
+@@ -288,7 +332,7 @@
+           int tsig = EditSig(kEditTranspose, typed, c);
+           if (child.value >= 0 && intended + 1 >= 2) {
+             Emit(begin_ + k + 2, child.value, kEditTranspose,
+-                 costs.transpose, tsig, typed);
++                 costs.transpose, tsig, typed, intended + 1);
+           }
+           for (const auto& grand : Children(child.node_pos)) {
+             if (grand.ch == typed) {
+@@ -335,6 +379,14 @@
+                                     SyllableGraph* graph) {
+   if (input.empty())
+     return 0;
++  // Schema config wins; env knobs are the prototype fitting fallback.
++  CorrectionGate gate_params = gate_;
++  if (!gate_set_) {
++    const CorrCosts& c = GetCorrCosts();
++    gate_params = CorrectionGate{c.gate_exact, c.gate_confusion, c.gate_transpose,
++                          c.gate_abbrev, c.gate_len_slope,
++                          c.gate_transpose_slope, c.abbrev_delta};
++  }
+ 
+   size_t farthest = 0;
+   VertexQueue queue;
+@@ -397,6 +449,8 @@
+             // disqualify fuzzy spelling or abbreviation as single word
+           } else {
+             props.end_pos = end_pos;
++            if (props.type == kAbbreviation)
++              props.credibility += gate_params.abbrev_delta;
+             // add a syllable with properties to the edge's
+             // spelling-to-syllable map
+             auto it = spellings.find(syllable_id);
+@@ -458,8 +512,11 @@
+     // shuangpin (and usually quanpin) breaks the normal parse and
+     // re-enables them.  Span-preserving edits (substitution,
+     // transposition) are always generated.
+-    bool allow_length_change =
+-        !(farthest == input.length() && farthest_type <= kFuzzySpelling);
++    bool exact_full_parse =
++        farthest == input.length() && farthest_type <= kFuzzySpelling;
++    bool abbrev_full_parse =
++        farthest == input.length() && farthest_type > kFuzzySpelling;
++    bool allow_length_change = !exact_full_parse;
+ 
+     auto insert_edge = [&](size_t start, size_t end, SyllableId syllable_id,
+                            const EdgeProperties& props) -> bool {
+@@ -545,6 +602,8 @@
+           while (!accessor.exhausted()) {
+             EdgeProperties props(accessor.properties());
+             props.end_pos = end_pos;
++            if (props.type == kAbbreviation)
++              props.credibility += gate_params.abbrev_delta;
+             if (insert_edge(state.pos, end_pos, accessor.syllable_id(),
+                             props) &&
+                 props.type < best_type)
+@@ -595,9 +654,23 @@
+             EdgeProperties props(base);
+             props.end_pos = cand.end_pos;
+             props.is_correction = true;
+-            props.credibility = base.credibility - cand.cost;
++            double len_factor =
++                (std::max)(0.0, std::log2(input.length() / 4.0));
++            double gate = exact_full_parse
++                              ? (cand.kind == kEditTranspose
++                                     ? gate_params.transpose + gate_params.transpose_slope *
++                                               len_factor
++                                     : cand.kind == kEditConfusion
++                                           ? gate_params.confusion + gate_params.len_slope *
++                                                     len_factor
++                                           : gate_params.neighbor + gate_params.len_slope *
++                                                     len_factor)
++                              : (abbrev_full_parse && cand.intended_len >= 3
++                                     ? gate_params.abbrev
++                                     : 0.0);
++            props.credibility = base.credibility - cand.cost - gate;
+             props.edit_kind = cand.kind;
+-            props.edit_cost = cand.cost;
++            props.edit_cost = cand.cost + gate;
+             props.edit_sig = cand.sig;
+             props.pending_in = state.pending;
+             props.pending_out = cand.pending_out;
+diff -ruN /home/hatch/.cache/rime-combined/librime-1.17.0/src/rime/algo/syllabifier.h librime-1.17.0/src/rime/algo/syllabifier.h
+--- /home/hatch/.cache/rime-combined/librime-1.17.0/src/rime/algo/syllabifier.h	2026-12-26 00:35:20.813000270 +0000
++++ librime-1.17.0/src/rime/algo/syllabifier.h	2026-12-26 02:16:13.614097370 +0000
+@@ -81,6 +81,23 @@
+   size_t corr_kind_edges[6] = {};
+ };
+ 
++// Correction-edge gate pricing (nat), per schema via
++// translator/correction_gate_* config keys; see syllabifier.cc.
++// neighbor/confusion/transpose: extra cost when a normal/fuzzy parse of
++// the whole input already exists; len_slope/transpose_slope: gate growth
++// per log2(len/4); abbrev: extra cost for an edge manufacturing a
++// >=3-char syllable when only an abbrev parse exists; abbrev_delta:
++// credibility refund on abbrev edges (jianpin pricing, quanpin only).
++struct CorrectionGate {
++  double neighbor = 0.0;
++  double confusion = 0.0;
++  double transpose = 0.0;
++  double abbrev = 0.0;
++  double len_slope = 0.0;
++  double transpose_slope = 0.0;
++  double abbrev_delta = 0.0;
++};
++
+ class Syllabifier {
+  public:
+   Syllabifier() = default;
+@@ -95,6 +112,10 @@
+                                   Prism& prism,
+                                   SyllableGraph* graph);
+   RIME_DLL void EnableCorrection(Corrector* corrector);
++  void SetCorrectionGate(const CorrectionGate& gate) {
++    gate_ = gate;
++    gate_set_ = true;
++  }
+ 
+  protected:
+   void CheckOverlappedSpellings(SyllableGraph* graph, size_t start, size_t end);
+@@ -104,6 +125,8 @@
+   bool enable_completion_ = false;
+   bool strict_spelling_ = false;
+   Corrector* corrector_ = nullptr;
++  CorrectionGate gate_;
++  bool gate_set_ = false;
+ };
+ 
+ }  // namespace rime
+diff -ruN /home/hatch/.cache/rime-combined/librime-1.17.0/src/rime/gear/script_translator.cc librime-1.17.0/src/rime/gear/script_translator.cc
+--- /home/hatch/.cache/rime-combined/librime-1.17.0/src/rime/gear/script_translator.cc	2026-12-26 01:40:16.990287384 +0000
++++ librime-1.17.0/src/rime/gear/script_translator.cc	2026-12-26 02:16:16.810684446 +0000
+@@ -90,6 +90,9 @@
+     if (corrector) {
+       syllabifier_.EnableCorrection(corrector);
+     }
++    if (translator->has_correction_gate()) {
++      syllabifier_.SetCorrectionGate(translator->correction_gate());
++    }
+   }
+ 
+   virtual Spans Syllabify(const Phrase* phrase);
+@@ -201,6 +204,23 @@
+       enable_word_completion_ = enable_completion_;
+     }
+     config->GetInt(name_space_ + "/max_homophones", &max_homophones_);
++    // Correction-edge gate pricing (fork, ENGINE-DESIGN §2.1 config面):
++    // per-schema constants, mechanism in syllabifier.cc.
++    has_correction_gate_ =
++        config->GetDouble(name_space_ + "/correction_gate_neighbor",
++                          &correction_gate_.neighbor) |
++        config->GetDouble(name_space_ + "/correction_gate_confusion",
++                          &correction_gate_.confusion) |
++        config->GetDouble(name_space_ + "/correction_gate_transpose",
++                          &correction_gate_.transpose) |
++        config->GetDouble(name_space_ + "/correction_gate_abbrev",
++                          &correction_gate_.abbrev) |
++        config->GetDouble(name_space_ + "/correction_gate_len_slope",
++                          &correction_gate_.len_slope) |
++        config->GetDouble(name_space_ + "/correction_gate_transpose_slope",
++                          &correction_gate_.transpose_slope) |
++        config->GetDouble(name_space_ + "/correction_abbrev_delta",
++                          &correction_gate_.abbrev_delta);
+     poet_.reset(new Poet(language(), config));
+   }
+   // The corrector object is only a gate token for the fork correction
+diff -ruN /home/hatch/.cache/rime-combined/librime-1.17.0/src/rime/gear/script_translator.h librime-1.17.0/src/rime/gear/script_translator.h
+--- /home/hatch/.cache/rime-combined/librime-1.17.0/src/rime/gear/script_translator.h	2026-12-26 01:40:16.986373123 +0000
++++ librime-1.17.0/src/rime/gear/script_translator.h	2026-12-26 02:16:16.810121371 +0000
+@@ -11,6 +11,7 @@
+ #include <rime/translation.h>
+ #include <rime/translator.h>
+ #include <rime/algo/algebra.h>
++#include <rime/algo/syllabifier.h>
+ #include <rime/gear/memory.h>
+ #include <rime/gear/translator_commons.h>
+ 
+@@ -52,6 +53,8 @@
+   bool enable_word_completion() const { return enable_word_completion_; }
+   int max_word_length() const { return max_word_length_; }
+   int core_word_length() const;
++  const CorrectionGate& correction_gate() const { return correction_gate_; }
++  bool has_correction_gate() const { return has_correction_gate_; }
+ 
+  protected:
+   int max_homophones_ = 1;
+@@ -65,6 +68,8 @@
+   // enable_correction_ when translator/enable_correction_edges is absent.
+   bool enable_correction_edges_ = false;
+   bool enable_word_completion_ = false;
++  CorrectionGate correction_gate_;
++  bool has_correction_gate_ = false;
+   the<Corrector> corrector_;
+   the<Poet> poet_;
+   vector<an<Phrase>> queue_;

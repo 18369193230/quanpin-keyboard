@@ -1,0 +1,563 @@
+import CryptoKit
+import Foundation
+
+/// Rime dictionary packs (ENGINE-DESIGN §4): the same
+/// manifest channel as the legacy packs, three new
+/// kinds. Payload is a ustar bundle (the downloader
+/// gunzips the .gz sibling and the manifest sha256
+/// covers the tar), flat file names only:
+///
+/// - "rime-base": one schema's table + reverse +
+///   schema/algebra/default yaml (+ abbrev_prior.tsv
+///   for quanpin). Two entries, quanpin and ziranma;
+///   the tables are separate because the dictionary
+///   name is baked into table.bin.
+/// - "rime-pack": an extra table compiled against the
+///   base syllabary (rare chars), referenced from the
+///   schemas' translator/packs. Optional at load:
+///   librime skips a missing pack table.
+/// - "rime-grammar": the octagram .gram, version
+///   bound to a base version via
+///   requires_base_version; a mismatch does not
+///   enable it (no grammar score, never a crash).
+///
+/// Install layout under the shared dicts/:
+///   rime/         user data dir (yaml, .gram,
+///                 abbrev_prior.tsv, *.userdb.txt,
+///                 wanxiang_*.userdb/ leveldb)
+///   rime/build/   deployed dir (*.table.bin,
+///                 *.reverse.bin, *.prism.bin)
+/// Prism is NOT shipped: it depends on the schema
+/// algebra (mode x fuzzy switches), so the host app
+/// compiles it locally at install / fuzzy-change
+/// time through the bridge deploy (compilePrism
+/// hook; DictCompiler builds prism from the table
+/// syllabary + schema algebra, no dict.yaml needed.
+/// reverse.bin ships in the base bundle because a
+/// missing/stale reverse makes DictCompiler try to
+/// rebuild the table from source we do not ship).
+/// Old files stay in rime-prev-<id>/ until the new
+/// pack compiles, then the version is recorded in
+/// the same dict_versions suite record as legacy
+/// packs; any failure restores the previous files
+/// and does not record the new version.
+struct RimePackEntry: Codable, Equatable {
+    let id: String
+    let name: String
+    let version: String
+    let url: String
+    let sha256: String
+    let bytes: Int
+    let entries: Int
+    let description: String?
+    let kind: String?
+    /// Grammar only: base pack version this .gram was
+    /// tuned against. Additive manifest field; older
+    /// builds ignore it (and the whole rime kind).
+    let requiresBaseVersion: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, version, url, sha256, bytes
+        case entries, description, kind
+        case requiresBaseVersion = "requires_base_version"
+    }
+
+    var isRimeBase: Bool { kind == "rime-base" }
+    var isRimePack: Bool { kind == "rime-pack" }
+    var isRimeGrammar: Bool { kind == "rime-grammar" }
+    var isRime: Bool {
+        isRimeBase || isRimePack || isRimeGrammar
+    }
+    /// Install order: bases first (prism compile and
+    /// pack syllabary depend on them), grammar last.
+    var installRank: Int {
+        isRimeBase ? 0 : (isRimePack ? 1 : 2)
+    }
+
+    private struct Catalog: Codable {
+        let dictionaries: [RimePackEntry]
+    }
+
+    /// Rime entries from a manifest; legacy and
+    /// unknown kinds are dropped here (legacy kinds
+    /// stay on the Engine path).
+    static func decodeCatalog(
+        _ data: Data
+    ) -> [RimePackEntry]? {
+        guard let catalog = try? JSONDecoder()
+            .decode(Catalog.self, from: data)
+        else { return nil }
+        return catalog.dictionaries.filter(\.isRime)
+    }
+
+    /// Packs needing install, in install order. Both
+    /// bases are required (mode switch must not wait
+    /// on a download), unlike the legacy single base.
+    static func pending(
+        catalog: [RimePackEntry],
+        installedVersion: (String) -> String?
+    ) -> [RimePackEntry] {
+        catalog
+            .filter { $0.isRime
+                && installedVersion($0.id) != $0.version }
+            .sorted {
+                ($0.installRank, $0.id)
+                    < ($1.installRank, $1.id)
+            }
+    }
+}
+
+enum RimePackError: Error {
+    case badEntry
+    case shaMismatch
+    case badBundle
+    case compileFailed
+    case grammarBaseMismatch
+}
+
+/// Streaming ustar extraction, flat names only. The
+/// grammar bundle is ~384MB: never held in memory,
+/// copied in 256KB slices like the downloader.
+enum RimeTar {
+    static func extract(
+        _ tarURL: URL, to directory: URL
+    ) throws -> [String] {
+        let input = try FileHandle(forReadingFrom: tarURL)
+        defer { try? input.close() }
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: true)
+        var names: [String] = []
+        while true {
+            let header = try readExactly(input, 512)
+            if header.count < 512
+                || header.allSatisfy({ $0 == 0 }) {
+                break
+            }
+            let name = field(header, 0, 100)
+            let prefix = field(header, 345, 155)
+            let path = prefix.isEmpty
+                ? name : prefix + "/" + name
+            let sizeText = field(header, 124, 12)
+                .trimmingCharacters(
+                    in: CharacterSet(charactersIn: " \0"))
+            guard let size = Int(sizeText, radix: 8),
+                  size >= 0 else {
+                throw RimePackError.badBundle
+            }
+            let type = header[156]
+            // Regular files only, flat names only: a
+            // bundle must never write outside staging.
+            let base = (path as NSString).lastPathComponent
+            guard type == 0 || type == UInt8(ascii: "0")
+                    || type == UInt8(ascii: "5"),
+                  !base.isEmpty, base != ".", base != "..",
+                  !base.contains("/") else {
+                throw RimePackError.badBundle
+            }
+            if type == UInt8(ascii: "5") {
+                // Directory entry (tar -C dir .): skip.
+                try skip(input, padded(size))
+                continue
+            }
+            let destination =
+                directory.appendingPathComponent(base)
+            FileManager.default.createFile(
+                atPath: destination.path, contents: nil)
+            let output = try FileHandle(
+                forWritingTo: destination)
+            var remaining = size
+            while remaining > 0 {
+                let chunk = try readExactly(
+                    input, min(262_144, remaining))
+                guard !chunk.isEmpty else {
+                    try? output.close()
+                    throw RimePackError.badBundle
+                }
+                try output.write(contentsOf: chunk)
+                remaining -= chunk.count
+            }
+            try output.synchronize()
+            try? output.close()
+            try skip(input, padded(size) - size)
+            names.append(base)
+        }
+        guard !names.isEmpty else {
+            throw RimePackError.badBundle
+        }
+        return names
+    }
+
+    private static func padded(_ size: Int) -> Int {
+        (size + 511) / 512 * 512
+    }
+
+    private static func field(
+        _ header: Data, _ offset: Int, _ length: Int
+    ) -> String {
+        let slice = header[offset..<(offset + length)]
+        let bytes = slice.prefix { $0 != 0 }
+        return String(bytes: bytes, encoding: .utf8) ?? ""
+    }
+
+    private static func readExactly(
+        _ input: FileHandle, _ count: Int
+    ) throws -> Data {
+        var data = Data()
+        while data.count < count {
+            guard let chunk = try autoreleasepool(body: {
+                try input.read(
+                    upToCount: count - data.count)
+            }), !chunk.isEmpty else { break }
+            data.append(chunk)
+        }
+        return data
+    }
+
+    private static func skip(
+        _ input: FileHandle, _ count: Int
+    ) throws {
+        guard count > 0 else { return }
+        let offset = try input.offset()
+        try input.seek(toOffset: offset + UInt64(count))
+    }
+}
+
+final class RimePackManager {
+    static let shared = RimePackManager()
+
+    /// Local prism compile, supplied by the bridge
+    /// (rime_deploy on the rime/ dir). Called after
+    /// files swap in, before the version records;
+    /// false rolls the previous files back. Nil
+    /// defers compilation to the next bridge deploy
+    /// (keyboard appear), which rebuilds prism when
+    /// the schema checksum moved.
+    var compilePrism: ((URL) -> Bool)?
+
+    private let queue = DispatchQueue(
+        label: "rime-pack-install")
+
+    func rimeDirectory() -> URL {
+        SharedContainer.dictsDirectory()
+            .appendingPathComponent("rime",
+                                    isDirectory: true)
+    }
+
+    func installedVersion(id: String) -> String? {
+        let versions = Settings.defaults
+            .dictionary(forKey: "dict_versions")
+            as? [String: String] ?? [:]
+        guard versions[id] != nil,
+              FileManager.default.fileExists(
+                atPath: rimeDirectory().path)
+        else { return nil }
+        return versions[id]
+    }
+
+    private func recordVersion(
+        id: String, version: String?
+    ) {
+        var versions = Settings.defaults
+            .dictionary(forKey: "dict_versions")
+            as? [String: String] ?? [:]
+        versions[id] = version
+        Settings.defaults.set(versions,
+                              forKey: "dict_versions")
+    }
+
+    /// Grammar binds to a base version: installing it
+    /// against another base would silently mistune
+    /// every sentence score.
+    func grammarCompatible(
+        _ entry: RimePackEntry,
+        catalog: [RimePackEntry]
+    ) -> Bool {
+        guard entry.isRimeGrammar,
+              let required = entry.requiresBaseVersion
+        else { return true }
+        return catalog.contains {
+            $0.isRimeBase && $0.version == required
+                && installedVersion(id: $0.id) == required
+        }
+    }
+
+    func install(
+        _ entry: RimePackEntry,
+        progress: DictionaryDownloader.Progress? = nil,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
+        guard entry.isRime,
+              let url = URL(string: entry.url) else {
+            completion(.failure(RimePackError.badEntry))
+            return
+        }
+        DictionaryDownloader.shared.download(
+            request: URLRequest(url: url),
+            expectedBytes: Int64(entry.bytes),
+            progress: progress
+        ) { [weak self] result in
+            guard let self else { return }
+            switch result {
+            case .failure(let error):
+                DispatchQueue.main.async {
+                    completion(.failure(error))
+                }
+            case .success(let payload):
+                self.queue.async {
+                    let outcome = self.installPayload(
+                        entry, payload: payload)
+                    try? FileManager.default
+                        .removeItem(at: payload)
+                    if case .failure = outcome {
+                        // Corrupt payload must not wedge
+                        // updates: drop the download
+                        // state so a retry refetches.
+                        DictionaryDownloader.shared
+                            .discard(for: url)
+                    }
+                    DispatchQueue.main.async {
+                        completion(outcome)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Synchronous core (install queue): verify,
+    /// stage, swap with rollback, compile, record.
+    func installPayload(
+        _ entry: RimePackEntry, payload: URL
+    ) -> Result<Void, Error> {
+        do {
+            guard try Self.sha256(of: payload)
+                    == entry.sha256.lowercased() else {
+                throw RimePackError.shaMismatch
+            }
+            let dicts = SharedContainer.dictsDirectory()
+            let staging = dicts.appendingPathComponent(
+                "rime-staging-\(entry.id)",
+                isDirectory: true)
+            try? FileManager.default.removeItem(at: staging)
+            let names = try RimeTar.extract(
+                payload, to: staging)
+            try validate(entry, names: names)
+            try swapIn(entry, staging: staging,
+                       names: names)
+            try? FileManager.default.removeItem(at: staging)
+            return .success(())
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    private func validate(
+        _ entry: RimePackEntry, names: [String]
+    ) throws {
+        func has(_ suffix: String) -> Bool {
+            names.contains { $0.hasSuffix(suffix) }
+        }
+        let ok: Bool
+        if entry.isRimeBase {
+            ok = has(".table.bin") && has(".reverse.bin")
+                && has(".schema.yaml")
+        } else if entry.isRimeGrammar {
+            ok = has(".gram")
+        } else {
+            ok = has(".table.bin")
+        }
+        guard ok else { throw RimePackError.badBundle }
+    }
+
+    private func destination(
+        for name: String, rimeDir: URL
+    ) -> URL {
+        if name.hasSuffix(".table.bin")
+            || name.hasSuffix(".reverse.bin")
+            || name.hasSuffix(".prism.bin") {
+            return rimeDir
+                .appendingPathComponent("build",
+                                        isDirectory: true)
+                .appendingPathComponent(name)
+        }
+        return rimeDir.appendingPathComponent(name)
+    }
+
+    private func swapIn(
+        _ entry: RimePackEntry, staging: URL,
+        names: [String]
+    ) throws {
+        let fm = FileManager.default
+        let rimeDir = rimeDirectory()
+        let prev = SharedContainer.dictsDirectory()
+            .appendingPathComponent(
+                "rime-prev-\(entry.id)",
+                isDirectory: true)
+        try fm.createDirectory(
+            at: rimeDir.appendingPathComponent("build"),
+            withIntermediateDirectories: true)
+        try? fm.removeItem(at: prev)
+        try fm.createDirectory(
+            at: prev, withIntermediateDirectories: true)
+        var swapped: [String] = []
+        do {
+            for name in names {
+                let dest = destination(
+                    for: name, rimeDir: rimeDir)
+                if fm.fileExists(atPath: dest.path) {
+                    try fm.moveItem(
+                        at: dest,
+                        to: prev.appendingPathComponent(name))
+                }
+                try fm.moveItem(
+                    at: staging.appendingPathComponent(name),
+                    to: dest)
+                swapped.append(name)
+            }
+            // Fuzzy switches live in the schema text;
+            // regenerate before compiling so the prism
+            // matches the current settings.
+            regenerateFuzzySchemas(rimeDir: rimeDir)
+            if let compilePrism,
+               !compilePrism(rimeDir) {
+                throw RimePackError.compileFailed
+            }
+        } catch {
+            // Roll back: previous files return, new
+            // files drop, version never recorded.
+            for name in swapped {
+                let dest = destination(
+                    for: name, rimeDir: rimeDir)
+                try? fm.removeItem(at: dest)
+                let old = prev.appendingPathComponent(name)
+                if fm.fileExists(atPath: old.path) {
+                    try? fm.moveItem(at: old, to: dest)
+                }
+            }
+            regenerateFuzzySchemas(rimeDir: rimeDir)
+            throw error
+        }
+        recordVersion(id: entry.id,
+                      version: entry.version)
+        PerfLog.recordCounters([
+            ("rimePackInstalled", 1)])
+    }
+
+    // MARK: - Fuzzy schema generation
+
+    /// Settings fuzzy id -> algebra group suffix.
+    static let fuzzyGroups: [String: String] = [
+        "nl": "l_n", "hf": "f_h", "rl": "r_l",
+        "en_eng": "en_eng", "in_ing": "in_ing",
+        "an_ang": "an_ang", "c_ch": "ch_c",
+        "z_zh": "zh_z", "s_sh": "sh_s",
+    ]
+
+    /// Rewrite the commented fuzzy algebra lines in a
+    /// schema to match the enabled switches. The
+    /// schema text change is what moves the schema
+    /// checksum and makes the next deploy rebuild
+    /// the prism; correction constants are not in
+    /// the prism and never trigger a rebuild.
+    static func schemaWithFuzzy(
+        _ yaml: String, enabled: Set<String>
+    ) -> String {
+        yaml.split(separator: "\n",
+                   omittingEmptySubsequences: false)
+            .map { line -> String in
+                let text = String(line)
+                let trimmed = text.trimmingCharacters(
+                    in: .whitespaces)
+                let uncommented = trimmed.hasPrefix("#")
+                    ? String(trimmed.dropFirst())
+                        .trimmingCharacters(
+                            in: .whitespaces)
+                    : trimmed
+                let marker =
+                    "- wanxiang_algebra:/模糊音_"
+                guard uncommented.hasPrefix(marker)
+                else { return text }
+                let group = String(
+                    uncommented.dropFirst(marker.count))
+                guard let setting = fuzzyGroups[group]
+                else { return text }
+                let indent = String(
+                    text.prefix { $0 == " " })
+                return indent
+                    + (enabled.contains(setting)
+                        ? "" : "# ")
+                    + uncommented
+            }
+            .joined(separator: "\n")
+    }
+
+    /// Regenerate both installed schemas from the
+    /// current fuzzy switches. Returns false when
+    /// no schema is installed yet.
+    @discardableResult
+    func regenerateFuzzySchemas(
+        rimeDir: URL? = nil
+    ) -> Bool {
+        let dir = rimeDir ?? rimeDirectory()
+        var wrote = false
+        for name in ["wanxiang_quanpin.schema.yaml",
+                     "wanxiang_ziranma.schema.yaml"] {
+            let url = dir.appendingPathComponent(name)
+            guard let yaml = try? String(
+                contentsOf: url, encoding: .utf8)
+            else { continue }
+            let updated = Self.schemaWithFuzzy(
+                yaml, enabled: Settings.fuzzyPinyin)
+            if updated != yaml {
+                try? updated.write(
+                    to: url, atomically: true,
+                    encoding: .utf8)
+            }
+            wrote = true
+        }
+        return wrote
+    }
+
+    /// Fuzzy switch changed in settings: regenerate
+    /// schema text and recompile prism locally. On
+    /// compile failure the previous schema text (and
+    /// its prism) stays in service.
+    func applyFuzzySettings() -> Bool {
+        let dir = rimeDirectory()
+        var backup: [(URL, String)] = []
+        for name in ["wanxiang_quanpin.schema.yaml",
+                     "wanxiang_ziranma.schema.yaml"] {
+            let url = dir.appendingPathComponent(name)
+            if let yaml = try? String(
+                contentsOf: url, encoding: .utf8) {
+                backup.append((url, yaml))
+            }
+        }
+        guard !backup.isEmpty,
+              regenerateFuzzySchemas(rimeDir: dir)
+        else { return false }
+        if let compilePrism, !compilePrism(dir) {
+            for (url, yaml) in backup {
+                try? yaml.write(
+                    to: url, atomically: true,
+                    encoding: .utf8)
+            }
+            return false
+        }
+        return true
+    }
+
+    static func sha256(of fileURL: URL) throws -> String {
+        let input = try FileHandle(forReadingFrom: fileURL)
+        defer { try? input.close() }
+        var hasher = SHA256()
+        while true {
+            let chunk = try autoreleasepool {
+                try input.read(upToCount: 262_144)
+            }
+            guard let chunk, !chunk.isEmpty else { break }
+            hasher.update(data: chunk)
+        }
+        return hasher.finalize()
+            .map { String(format: "%02x", $0) }.joined()
+    }
+}

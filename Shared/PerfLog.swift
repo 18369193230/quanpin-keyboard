@@ -130,6 +130,14 @@ enum PerfLog {
     // line says how much of it the background bitmap
     // and the glass tree (viewCount) can explain.
     static var ownersLine = ""
+    // Engine identity (ENGINE-DESIGN §3.1): every
+    // log must say which engine and dictionary pack
+    // produced it. RimeBridge publishes the real
+    // versions on deploy/reload; the default keeps
+    // the field present before first deploy.
+    static var engineLine =
+        "engine=librime-fork version=unknown"
+        + " dict=unknown"
 
     static func formatOwners(
         bgOn: Bool, bgBitmapKB: Int,
@@ -137,7 +145,8 @@ enum PerfLog {
         modelState: String,
         treesBuilt: Int = -1, poolButtons: Int = -1,
         stripButtons: Int = -1, skeletonVCs: Int = -1,
-        dictIndex: String = "?", rerankThreads: Int = -1
+        dictIndex: String = "?", rerankThreads: Int = -1,
+        engine: String = "librime-fork"
     ) -> String {
         // trees/pool/strip (2026-12-17 typing log
         // mem 60.5/frag 71.3/vc=4): vc alone cannot
@@ -145,7 +154,8 @@ enum PerfLog {
         // view trees, nor how much of the arena the
         // expand pool + strip pin. Fixed fields,
         // still capped (200) like every probe line.
-        let line = "owners: bg=\(bgOn ? "on" : "off")"
+        let line = "owners: engine=\(engine)"
+            + " bg=\(bgOn ? "on" : "off")"
             + " bgBitmap=\(bgBitmapKB)KB"
             + " bgLayer=\(bgLayerAttached ? "attached" : "detached")"
             + " views=\(viewCount)"
@@ -163,7 +173,7 @@ enum PerfLog {
             + " skel=\(skeletonVCs)"
             + " dictIdx=\(dictIndex)"
             + " rrThreads=\(rerankThreads)"
-        return String(line.prefix(200))
+        return String(line.prefix(240))
     }
     // Panel open/close footprint snapshots (last 12), so a
     // footprint jump can be attributed to a panel transition
@@ -763,7 +773,8 @@ enum PerfLog {
         let modeLine = Settings.inputMode == "quanpin"
             ? "mode=quanpin"
             : "mode=shuangpin/\(Settings.shuangpinScheme)"
-        var lines: [String] = [appGroupLine, modeLine, memLine,
+        var lines: [String] = [appGroupLine, modeLine,
+                engineLine, memLine,
                 mallocLine, liveObjectsLine, stageLine,
                 String(format: "clipboard: items=%d textKB=%.0f "
                     + "fileKB=%.0f loaded=%d tombstones=%d",

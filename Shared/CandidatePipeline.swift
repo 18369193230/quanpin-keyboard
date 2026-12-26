@@ -17,8 +17,20 @@ enum CandidatePipeline {
     static func finalize(
         _ list: [Candidate], bufferCount: Int
     ) -> [Candidate] {
+        // Coverage is a display feature of the list,
+        // not of the lane that produced the row:
+        // stamp it here, the one place that knows
+        // the buffer (ENGINE-DESIGN §3).
+        let stamped = list.map { cand -> Candidate in
+            var cand = cand
+            cand.coverage = bufferCount > 0
+                ? Double(cand.consumed)
+                    / Double(bufferCount)
+                : 0
+            return cand
+        }
         let ordered = CoverageDiscipline.disciplined(
-            list, bufferCount: bufferCount) { $0 }
+            stamped, bufferCount: bufferCount) { $0 }
         assertInvariant(ordered, bufferCount: bufferCount)
         return ordered
     }
@@ -139,7 +151,7 @@ enum CandidatePipeline {
     /// one weight (200/nat, fitted; the exact-lane
     /// 234 extra and the context/beam-prior branches
     /// were lane-identity patches and are deleted)
-    /// + gram term + contrastive learning: the
+    /// + contrastive learning: the
     /// engine score carries L, the blend keeps
     /// alpha*(L - groupMeanL), so learning expresses
     /// relative preference inside the group and
@@ -148,7 +160,7 @@ enum CandidatePipeline {
     /// only). Unscored slot: no model term.
     static func rerankBlend(
         engineScore: Int, logp: Double?,
-        groupMedian: Double, gramTerm: Double,
+        groupMedian: Double,
         boost: Double, groupMeanBoost: Double
     ) -> Double {
         let model = logp.map {
@@ -156,7 +168,7 @@ enum CandidatePipeline {
                 + min(6, max(-6, $0 - groupMedian))
         }
         return Double(engineScore)
-            + (model ?? 0) * 200 + gramTerm
+            + (model ?? 0) * 200
             - 0.5 * boost - 0.5 * groupMeanBoost
     }
 
@@ -272,54 +284,6 @@ enum CandidatePipeline {
                 && !text.unicodeScalars.contains {
                     (0x3400...0x9FFF).contains($0.value)
                 })
-    }
-
-    static func mergeCodeCorrections(
-        into list: inout [Candidate],
-        bufferCount: Int,
-        words: [(String, Int)]
-    ) -> (merged: Int, inHead: Int, top1: Int) {
-        var merged = 0, inHead = 0, top1 = 0
-        for (word, rawScore) in words {
-            // Pure channel price (root cure R3):
-            // the edit penalty already rides rawScore;
-            // the bestExact-anchored cap was a second,
-            // lane-identity pricing of the same edit.
-            let score = rawScore
-            list.removeAll {
-                $0.text == word && $0.source != .exact
-            }
-            if list.contains(where: {
-                $0.text == word
-            }) { continue }
-            let candidate = Candidate(
-                text: word, consumed: bufferCount,
-                score: score, source: .corrected)
-            // One scale, score order only (root
-            // step, 2026-12-25): the old rule jumped
-            // every beam row within a 1000-point
-            // window, so position contradicted score
-            // (niha: correction 4134 headed beam
-            // 4474) and rerank, which prices by
-            // score, could not see why. The window
-            // existed because the correction price
-            // missed the exact lane's multi-syllable
-            // term; that term now rides the price
-            // itself (codeCorrectionWords), and the
-            // channel penalty is the only correction
-            // feature. Lane identity no longer
-            // reorders here; display discipline
-            // (coverage partition) only decides
-            // visibility tiers downstream.
-            let at = list.firstIndex {
-                $0.score < score
-            } ?? list.count
-            list.insert(candidate, at: at)
-            merged += 1
-            if at < 16 { inHead += 1 }
-            if at == 0 { top1 += 1 }
-        }
-        return (merged, inHead, top1)
     }
 
     /// Rerank trigger delay by heat tier. The fair

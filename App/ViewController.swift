@@ -80,8 +80,6 @@ private struct HomeView: View {
         [String: (paused: Bool, fraction: Double)] = [:]
     @State private var modelBusy = false
     @State private var modelMessage = ""
-    @State private var gramBusy = false
-    @State private var gramMessage = ""
     // Background image + custom colours
     // (personalization). One preview image only,
     // dropped when the page disappears; one colour
@@ -406,6 +404,16 @@ private struct HomeView: View {
                                 fuzzyPinyin.remove(option.id)
                             }
                             Settings.fuzzyPinyin = fuzzyPinyin
+                            // Schema text + prism follow
+                            // the switches (compile off
+                            // the main thread; failure
+                            // keeps the old prism).
+                            DispatchQueue.global(
+                                qos: .userInitiated).async {
+                                _ = RimeBridge.shared
+                                _ = RimePackManager.shared
+                                    .applyFuzzySettings()
+                            }
                         })) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(option.name)
@@ -943,8 +951,8 @@ private struct HomeView: View {
     }
 
     /// 本地大模型：大模型设置里的入口——
-    /// 本地模型重排开关、本地大模型下载、语法模型
-    /// 下载。绑定与下载逻辑与挪动前一致。
+    /// 本地模型重排开关、本地大模型下载。语法模型
+    /// 随词库包走（词库设置），不在这里。
     private var localModelPage: some View {
         Form {
             Section {
@@ -962,16 +970,7 @@ private struct HomeView: View {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
-                    Button(gramButtonTitle) {
-                        installGram()
-                    }
-                    .disabled(gramBusy)
-                    if !gramMessage.isEmpty {
-                        Text(gramMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    Text("语法模型来自万象拼音 RIME-LMDG（amzxyz，CC BY 4.0），已蒸馏瘦身；下载后键盘用搭配片段辅助候选排序，不发送任何数据。")
+                    Text("语法模型（万象 RIME-LMDG，CC BY 4.0）随词库包在「词库设置」里更新，约340MB，建议 Wi-Fi 下下载；没装语法模型键盘照常打字，只是整句排序少一份语法分。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 } else {
@@ -1314,10 +1313,9 @@ private struct HomeView: View {
     //
     // The app installs directly into the App Group shared
     // container through the same Engine import path the
-    // keyboard gear panel used (fetchCatalog, base first,
-    // addons after, patch chains, overlay re-merge). The
-    // keyboard notices the recorded versions on next appear
-    // and reopens the dictionary.
+    // keyboard gear panel used (fetchCatalog, rime bases
+    // first, grammar last). The keyboard notices the
+    // recorded versions on next appear and redeploys.
 
     private func dictionaryRowSubtitle(
         _ dictionary: CloudDictionary
@@ -1329,9 +1327,17 @@ private struct HomeView: View {
                 && installed != dictionary.version
             ? "本地 \(installed!) → 最新 \(dictionary.version)"
             : "版本 \(dictionary.version)"
-        return String(
+        var line = String(
             format: "%@ · %.1f MB · %d 条",
             version, size, dictionary.entries)
+        if dictionary.kind == "rime-grammar" {
+            line += " · 建议 Wi-Fi 下载，未装不影响打字"
+        }
+        if let description = dictionary.description,
+           !description.isEmpty {
+            line += " · " + description
+        }
+        return line
     }
 
     private func dictionaryRowState(
@@ -1341,7 +1347,7 @@ private struct HomeView: View {
             installedVersion: Engine.shared
                 .importedVersion(dictionary),
             latestVersion: dictionary.version,
-            isAddon: dictionary.isAddon,
+            isAddon: false,
             hasBaseDictionary: Engine.shared.hasDictionary,
             pending: dictionaryPending[dictionary.id],
             override: dictionaryStatus[dictionary.id])
@@ -1358,33 +1364,6 @@ private struct HomeView: View {
         return ModelInstaller.hasModelFiles
             ? "更新本地大模型到ANE版（约18MB）"
             : "下载本地大模型（约18MB）"
-    }
-
-    private var gramButtonTitle: String {
-        if gramBusy { return "语法模型下载中…" }
-        return GramInstaller.isInstalled
-            ? "语法模型已安装（万象，重新下载约55MB）"
-            : "下载语法模型（万象，约55MB）"
-    }
-
-    private func installGram() {
-        gramBusy = true
-        gramMessage = "正在下载…"
-        GramInstaller.install { progress in
-            switch progress {
-            case .downloading(let fraction):
-                gramMessage = String(
-                    format: "正在下载… %.0f%%", fraction * 100)
-            case .installing:
-                gramMessage = "正在校验…"
-            case .done:
-                gramBusy = false
-                gramMessage = "已安装，下次打开键盘自动生效"
-            case .failed(let message):
-                gramBusy = false
-                gramMessage = "下载失败：\(message)"
-            }
-        }
     }
 
     private func installModel() {
@@ -1476,12 +1455,6 @@ private struct HomeView: View {
                 return
             }
             let dictionary = pending[index]
-            if dictionary.isAddon,
-               !Engine.shared.hasDictionary {
-                dictionaryStatus[dictionary.id] = "待基础库"
-                step(index + 1, failed)
-                return
-            }
             activeDictionaryID = dictionary.id
             dictionaryStatus[dictionary.id] = "下载中 0%"
             dictionaryMessage = "正在下载\(dictionary.name)…"

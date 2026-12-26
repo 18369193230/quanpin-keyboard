@@ -126,7 +126,7 @@ final class EnglishWordsTests: XCTestCase {
             version: "2026.12.18.1",
             url: "https://example.invalid/en.txt",
             sha256: "", bytes: 0, entries: 29484,
-            description: nil, kind: "enwords", patches: nil)
+            description: nil, kind: "enwords")
         XCTAssertTrue(dictionary.isEnWords)
         XCTAssertFalse(dictionary.isAddon)
         XCTAssertFalse(dictionary.isPoetry)

@@ -97,9 +97,9 @@ enum SharedContainer {
         // them when the group appears.
         "user_context_counts.json",
         "user_context_count_times.json",
-        // Quanpin learning table (QuanpinEngine); without
-        // it a legacy-resolution launch never copies it
-        // when the group appears.
+        // Legacy quanpin learning table; listed so a
+        // legacy-resolution launch still copies it
+        // when the group appears (never deleted).
         "qp_learning.json",
     ]
 
@@ -152,13 +152,17 @@ enum SharedContainer {
     }
 
     private static func dictsPopulated(_ dir: URL?) -> Bool {
-        contents(of: dir).contains {
-            let name = $0.lastPathComponent
-            return name.hasSuffix(".db")
-                && !name.hasSuffix(".staging.db")
-                && !name.hasSuffix(".merging.db")
-                && !name.hasSuffix(".patching.db")
-                && !name.hasSuffix(".backup.db")
+        // Rime packs live in dicts/rime/; legacy .db
+        // files still count for pre-cutover installs
+        // resolving their container.
+        if let dir,
+           FileManager.default.fileExists(
+               atPath: dir.appendingPathComponent("rime")
+                   .path) {
+            return true
+        }
+        return contents(of: dir).contains {
+            $0.lastPathComponent.hasSuffix(".db")
         }
     }
 

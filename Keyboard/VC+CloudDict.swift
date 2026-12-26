@@ -269,15 +269,19 @@ extension KeyboardViewController {
                     guard !item.word.isEmpty,
                           seenWords.offer(item.word, true)
                     else { return nil }
+                    // Server score is not trusted as
+                    // a price (ENGINE-DESIGN §3): it
+                    // only flags floor-band rows (no
+                    // evidence). The merge prices by
+                    // rank + coverage against the
+                    // local list; logScore 0 here is
+                    // a placeholder, never displayed.
                     return Candidate(
                         text: item.word,
                         consumed: min(max(item.consumed, 1),
                                       query.count),
-                        score: item.score,
+                        logScore: 0,
                         source: .cloudDict,
-                        // Floor-band cloud (server
-                        // floor 3800): no evidence.
-                        // Mid words carry some.
                         lowEvidence: item.score <= 3800)
                 }
                 if droppedCompletions > 0 {
@@ -300,7 +304,7 @@ extension KeyboardViewController {
                     // kept 20, merged count is separate).
                     self.cloudDictCandidates
                         .prefix(5)
-                        .map { "\($0.text)/\($0.score)" }
+                        .map { "\($0.text)\($0.lowEvidence ? "/floor" : "")" }
                         .joined(separator: "/"))
                 self.mergeCloudDictCandidates()
                 // The buffer grew past this snapshot while
@@ -316,16 +320,23 @@ extension KeyboardViewController {
         }
     }
 
-    /// Merge stored cloud words by score only
-    /// (root cure R3/R4): cloud scores ride the
-    /// same log-frequency scale, so a cloud word
-    /// inserts where its score lands among local
-    /// rows of its coverage tier -- no evidence
-    /// gate, no index claim. At most 3 merge
-    /// (visibility budget, not ranking); a local
-    /// duplicate keeps its local identity and
-    /// gains the yellow marker. Shared by strip
-    /// and expand grid. Returns merged count.
+    /// Merge stored cloud words through the tightened
+    /// gate (ENGINE-DESIGN §3): a cloud word enters
+    /// only where the local engine genuinely lacks a
+    /// word -- no local exact/sentence/learned row at
+    /// the same consumed span. Where local already
+    /// has the word, the cloud only confirms it
+    /// (yellow marker, above). The server score is
+    /// never the price: rank + coverage price it in
+    /// nats against the local list, capped below the
+    /// best local exact full-coverage row so a cloud
+    /// word can never take the head from a local
+    /// exact reading (the 佑灰 class: junk compound
+    /// over a real local word). Floor-band rows
+    /// (lowEvidence) additionally stay out whenever
+    /// a local exact/sentence full-coverage reading
+    /// exists. At most 3 merge (visibility budget).
+    /// Shared by strip and expand grid.
     @discardableResult
     func mergeCloudDictCandidates(
         into list: inout [Candidate]
@@ -341,19 +352,72 @@ extension KeyboardViewController {
                 cloudWords: cloudDictCandidates) {
             list[index].cloudConfirmed = true
         }
+        let local = list.filter {
+            $0.source != .cloudDict
+        }
+        let bestExactFull = local.filter {
+            $0.consumed == buffer.count
+                && ($0.source == .rimeExact
+                    || $0.source == .rimeSentence)
+        }.map(\.logScore).max()
         var seen = Set(list.map(\.text))
         var merged = 0
-        for cloud in cloudDictCandidates
-            .sorted(by: { $0.score > $1.score }) {
+        var blocked = 0
+        // Stored order is server rank; rank is the
+        // only server signal the price uses.
+        for (rank, cloud) in
+            cloudDictCandidates.enumerated() {
             guard merged < 3,
                   cloud.consumed <= buffer.count,
                   seen.insert(cloud.text).inserted
             else { continue }
+            let localWordAtSpan = local.contains {
+                $0.consumed == cloud.consumed
+                    && ($0.source == .rimeExact
+                        || $0.source == .rimeSentence
+                        || $0.source == .learnedPhrase)
+            }
+            if localWordAtSpan
+                || (cloud.lowEvidence
+                    && bestExactFull != nil) {
+                blocked += 1
+                continue
+            }
+            // Price: just under the best local row at
+            // this span (or the old cloud floor,
+            // 3800 points, when the span is empty),
+            // minus a rank step; never at or above
+            // the best local exact full reading.
+            let spanBest = local.filter {
+                $0.consumed == cloud.consumed
+            }.map(\.logScore).max()
+                ?? 3800 / Candidate.pointsPerNat
+            var price = spanBest - 0.5
+                - 0.3 * Double(rank)
+            if let bestExactFull {
+                price = min(price, bestExactFull - 0.5)
+            }
+            let priced = Candidate(
+                text: cloud.text,
+                consumed: cloud.consumed,
+                logScore: price,
+                source: .cloudDict,
+                lowEvidence: cloud.lowEvidence)
             let at = list.firstIndex {
-                $0.score < cloud.score
+                $0.score < priced.score
             } ?? list.count
-            list.insert(cloud, at: at)
+            list.insert(priced, at: at)
             merged += 1
+        }
+        // First merge into this list only: repeat
+        // merges re-walk the same stored words and
+        // must not inflate the gate counter.
+        if blocked > 0,
+           !list.contains(where: {
+               $0.source == .cloudDict
+           }) || merged > 0 {
+            PerfLog.recordCounter(
+                "cloudGateBlocked", by: blocked)
         }
         if merged > 0 {
             list = CandidatePipeline.finalize(

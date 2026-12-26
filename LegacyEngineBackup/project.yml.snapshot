@@ -1,0 +1,150 @@
+name: Shuangpin
+options:
+  bundleIdPrefix: com.bianyuan
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  Shuangpin:
+    type: application
+    platform: iOS
+    sources:
+      - App
+      - Shared
+      # Dictionary engine compiled into the host app too:
+      # the app owns dictionary updates into the App Group
+      # shared container, the keyboard only reads. Engine
+      # itself stays in Keyboard/ (no file move needed).
+      - Keyboard/Engine.swift
+      - Keyboard/QuanpinEngine.swift
+      # EngineCandidate + librime bridge: Shared/
+      # CandidatePipeline speaks Candidate, so the
+      # host target needs the type too.
+      - Keyboard/RimeBridge.swift
+      - Keyboard/EnglishWords.swift
+      - Keyboard/PoetryLines.swift
+      # Cat view compiled into the host app too so
+      # its unit tests (arm/body/head stack order per
+      # facing, hosted by the app) can see it; the
+      # artwork stays keyboard-only, tests assert
+      # layer order with empty contents.
+      - Keyboard/CatPaw.swift
+      # Word list bundled in the host app too so the
+      # whole-buffer English judgment (and its unit
+      # tests, hosted by the app) sees the same list
+      # the keyboard does.
+      - Keyboard/en_words.txt
+    entitlements:
+      path: App/Shuangpin.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.bianyuan.shuangpin
+    dependencies:
+      - target: ShuangpinKeyboard
+        embed: true
+      # librime fork (ThirdParty/librime), built by CI into a static
+      # xcframework; not embedded (static archive, linked per binary).
+      - framework: ThirdParty/librime/build/librime.xcframework
+        embed: false
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: 自然双拼
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleIcons:
+          CFBundlePrimaryIcon:
+            CFBundleIconFiles:
+              - AppIcon
+            CFBundleIconName: AppIcon
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default Configuration
+                UISceneDelegateClassName: $(PRODUCT_MODULE_NAME).SceneDelegate
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bianyuan.shuangpin
+        MARKETING_VERSION: 1.0.86
+        CURRENT_PROJECT_VERSION: 224
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        OTHER_LDFLAGS: "-lsqlite3 -lc++"
+        "OTHER_LDFLAGS[sdk=iphoneos*]": "-lsqlite3 -lc++ -force_load $(SRCROOT)/ThirdParty/librime/build/librime.xcframework/ios-arm64/librime.a"
+        "OTHER_LDFLAGS[sdk=iphonesimulator*]": "-lsqlite3 -lc++ -force_load $(SRCROOT)/ThirdParty/librime/build/librime.xcframework/ios-arm64-simulator/librime.a"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: "YES"
+      configs:
+        Debug:
+          ENABLE_TESTABILITY: "YES"
+  ShuangpinKeyboard:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Keyboard
+        excludes:
+          - dict.db
+          - qp_dict.db
+          - unified_dict.db
+      - Shared
+    entitlements:
+      path: Keyboard/ShuangpinKeyboard.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.bianyuan.shuangpin
+    dependencies:
+      - framework: ThirdParty/librime/build/librime.xcframework
+        embed: false
+    info:
+      path: Keyboard/Info.plist
+      properties:
+        CFBundleDisplayName: 自然双拼
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        NSExtension:
+          NSExtensionAttributes:
+            IsASCIICapable: false
+            PrefersRightToLeft: false
+            PrimaryLanguage: zh-Hans
+            RequestsOpenAccess: true
+          NSExtensionPointIdentifier: com.apple.keyboard-service
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).KeyboardViewController
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bianyuan.shuangpin.keyboard
+        MARKETING_VERSION: 1.0.86
+        CURRENT_PROJECT_VERSION: 224
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        OTHER_LDFLAGS: "-lsqlite3 -lc++"
+        "OTHER_LDFLAGS[sdk=iphoneos*]": "-lsqlite3 -lc++ -force_load $(SRCROOT)/ThirdParty/librime/build/librime.xcframework/ios-arm64/librime.a"
+        "OTHER_LDFLAGS[sdk=iphonesimulator*]": "-lsqlite3 -lc++ -force_load $(SRCROOT)/ThirdParty/librime/build/librime.xcframework/ios-arm64-simulator/librime.a"
+  ShuangpinTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - Tests
+    dependencies:
+      - target: Shuangpin
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.bianyuan.shuangpin.tests
+        SWIFT_VERSION: "5.0"
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Shuangpin.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Shuangpin
+        BUNDLE_LOADER: $(TEST_HOST)
+schemes:
+  Shuangpin:
+    build:
+      targets:
+        Shuangpin: all
+        ShuangpinTests: [test]
+    test:
+      targets:
+        - ShuangpinTests
+    archive:
+      config: Release

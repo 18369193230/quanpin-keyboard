@@ -107,7 +107,7 @@ extension KeyboardViewController {
         dismissResetPopup()
         // Double-clear: the word may carry learning
         // in either store (double-written picks).
-        QuanpinEngine.shared.resetFrequency(word)
+        RimeBridge.shared.resetFrequency(word)
         Engine.shared.resetFrequency(word)
         feedback(scale: 1.5)
         flash("已重置「\(word)」词频")

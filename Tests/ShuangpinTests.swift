@@ -271,30 +271,6 @@ final class ShuangpinTests: XCTestCase {
             PinyinDisplay.preview(for: "nihk"), "ni hao")
     }
 
-    // MARK: 长串边界 (需求 6.5, 设计 6; pack 溢出类)
-
-    func testSyllablePack_spanGuard_rejectsLongSpans() {
-        XCTAssertTrue(SyllablePack.isValidSpan(
-            pos: 0, length: 6, count: 20))
-        XCTAssertFalse(SyllablePack.isValidSpan(
-            pos: 0, length: 7, count: 20))
-        XCTAssertFalse(SyllablePack.isValidSpan(
-            pos: 0, length: 14, count: 20))
-        XCTAssertFalse(SyllablePack.isValidSpan(
-            pos: 18, length: 6, count: 20))
-        XCTAssertFalse(SyllablePack.isValidSpan(
-            pos: 0, length: 0, count: 20))
-    }
-
-    func testSyllablePack_pack_distinctAndPrefixStable() {
-        XCTAssertNotEqual(
-            SyllablePack.pack(Array("zhuang")),
-            SyllablePack.pack(Array("zhuagn")))
-        XCTAssertEqual(
-            SyllablePack.pack(Array("nihao"), 0, 2),
-            SyllablePack.pack(Array("ni")))
-    }
-
     // MARK: 冷启预热门控 (需求 5.4, 设计 7)
 
     func testPrewarmGate_substrateBuilding_waits() {

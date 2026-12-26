@@ -20,19 +20,6 @@ extension KeyboardViewController {
         // so sizing is right before first appear;
         // buildViewTreeIfNeeded runs in viewWillAppear.
         installHeightConstraintsIfNeeded()
-        // Engine loads the addon overlay asynchronously at init;
-        // candidates already shown were computed without it.
-        // Recompute the current buffer when it lands instead of
-        // waiting for the next keystroke/flush/tap (the
-        // dictionaryGeneration bump alone does not refresh the
-        // strip).
-        overlayObserver = NotificationCenter.default.addObserver(
-            forName: .dictionaryOverlayLoaded, object: nil,
-            queue: .main) { [weak self] _ in
-            guard let self, self.viewTreeBuilt,
-                  !self.buffer.isEmpty else { return }
-            self.scheduleCandidateRefresh()
-        }
         PerfLog.recordLifecycle("viewDidLoad")
         PerfLog.recordStageDelta("vcLoad",
                                  beforeMB: loadBeforeMB)
@@ -72,21 +59,6 @@ extension KeyboardViewController {
     private func buildViewTreeIfNeeded() {
         guard !viewTreeBuilt else { return }
         viewTreeBuilt = true
-        // Teardown removes the overlay observer (a shed
-        // controller must not keep receiving it); the
-        // first build finds viewDidLoad's registration
-        // still in place and skips.
-        if overlayObserver == nil {
-            overlayObserver = NotificationCenter.default
-                .addObserver(
-                    forName: .dictionaryOverlayLoaded,
-                    object: nil, queue: .main
-                ) { [weak self] _ in
-                    guard let self, self.viewTreeBuilt,
-                          !self.buffer.isEmpty else { return }
-                    self.scheduleCandidateRefresh()
-                }
-        }
         view.backgroundColor = UIColor(white: 0, alpha: 0.01)
         view.isMultipleTouchEnabled = true
         installHeightConstraintsIfNeeded()
@@ -194,11 +166,6 @@ extension KeyboardViewController {
             NotificationCenter.default.removeObserver(
                 pasteboardObserver)
             self.pasteboardObserver = nil
-        }
-        if let overlayObserver {
-            NotificationCenter.default.removeObserver(
-                overlayObserver)
-            self.overlayObserver = nil
         }
         pendingPaste = nil
         candidateExpanded = false
@@ -408,16 +375,13 @@ extension KeyboardViewController {
            !buffer.isEmpty {
             scheduleCandidateRefresh()
         }
-        // Merged engine: one QuanpinEngine ranks both
-        // modes (shuangpin decodes to pinyin first), so
-        // there is no inactive engine to release on a
-        // mode switch -- its caches and learning are
-        // the live ones in either mode. Both dictionary
-        // reload checks run every appear: Engine's
-        // substrate (association/bigram/frequency, the
-        // shared DictionaryDB connection) and the
-        // ranking engine's generation.
-        if QuanpinEngine.shared
+        // One librime fork ranks both modes (schema
+        // per mode), so there is no inactive engine
+        // to release on a mode switch. Both reload
+        // checks run every appear: Engine's substrate
+        // (association/bigram/frequency) and the
+        // ranking engine's dictionary generation.
+        if RimeBridge.shared
             .reloadIfDictionaryChanged(),
            !buffer.isEmpty {
             scheduleCandidateRefresh()
@@ -437,11 +401,6 @@ extension KeyboardViewController {
         // skips prewarm and lazy-loads as before.
         VimeMLReranker.shared.prewarmTier(
             hasFullAccess: hasFullAccess)
-        GramModel.shared.reloadIfChanged()
-        // Readahead the gram table before the first
-        // keystroke's beam probes fault its pages one
-        // by one (1.1.25 expand p95 50ms cold).
-        GramModel.shared.prewarm()
         prewarmExpandPool()
         // Retained composition after a teardown: the
         // buffer and candidate list survived, but
@@ -598,10 +557,8 @@ extension KeyboardViewController {
             } else {
                 cacheRegistry.clearAll()
             }
-            GramModel.shared.trimFragmentCache(full: true)
             Engine.shared.clearCaches()
-            QuanpinEngine.shared.clearCaches()
-            DictionaryDB.shared.releasePageCache()
+            RimeBridge.shared.clearCaches()
             // Pressure release: no immediate reload (its
             // load peak would land while memory is short).
             VimeMLReranker.shared.release(cooldown: 60)
@@ -656,15 +613,8 @@ extension KeyboardViewController {
                     Self.lastHideTrimAt) > 60
                 || availMB <= 96 {
                 Self.lastHideTrimAt = now
-                // Gram was outside the conditional
-                // gate: unconditional half-trim every
-                // hide geometrically decayed it to
-                // zero over ~50 rounds -- the same
-                // disease 1.0.45 fixed for engines.
-                GramModel.shared.trimFragmentCache(
-                    full: false)
                 Engine.shared.trimCaches()
-                QuanpinEngine.shared.trimCaches()
+                RimeBridge.shared.trimCaches()
                 VimeMLReranker.shared.trimPrefill()
                 trimExpandPoolsToQuota()
             }
@@ -757,9 +707,9 @@ extension KeyboardViewController {
                 .filter { $0.vc != nil
                     && $0.vc?.viewTreeBuilt != true }
                 .count,
-            dictIndex: QuanpinEngine.shared
-                .indexShapeDebug,
-            rerankThreads: PerfLog.rerankThreadCount)
+            dictIndex: RimeBridge.shared.dictVersion,
+            rerankThreads: PerfLog.rerankThreadCount,
+            engine: RimeBridge.shared.engineTag)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -772,7 +722,7 @@ extension KeyboardViewController {
         leavesView.stop()
         catView.stop()
         Engine.shared.flushLearning()
-        QuanpinEngine.shared.flushLearning()
+        RimeBridge.shared.flushLearning()
         // Unified reclaim (see trimMemory): llm/sentence/
         // cloud caches + tasks, strip widths, engine warm
         // trim, prefill+zero KV, clipboard unload, arena.

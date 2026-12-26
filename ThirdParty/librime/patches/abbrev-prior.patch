@@ -1,0 +1,379 @@
+diff -ruN '--exclude=*.o' rime-gate/librime-1.17.0/src/rime/dict/dictionary.cc rime-jp2/librime-1.17.0/src/rime/dict/dictionary.cc
+--- rime-gate/librime-1.17.0/src/rime/dict/dictionary.cc	2026-12-26 01:35:37.871073180 +0000
++++ rime-jp2/librime-1.17.0/src/rime/dict/dictionary.cc	2026-12-26 03:22:06.351529462 +0000
+@@ -4,7 +4,10 @@
+ //
+ // 2011-07-05 GONG Chen <chen.sst@gmail.com>
+ //
++#include <cstdlib>
+ #include <filesystem>
++#include <cmath>
++#include <fstream>
+ #include <rime/algo/syllabifier.h>
+ #include <rime/common.h>
+ #include <rime/dict/dictionary.h>
+@@ -16,6 +19,10 @@
+ 
+ namespace rime {
+ 
++extern string g_abbrev_prior_file;
++double g_abbrev_prior_frac_pow = 4.0;
++extern double g_abbrev_prior_frac_pow;
++
+ namespace dictionary {
+ 
+ struct Chunk {
+@@ -31,6 +38,10 @@
+   int corr_edits = 0;
+   int corr_sig = 0;
+   double corr_first_cost = 0.0;
++  int abbrev_syllables = 0;
++  double abbrev_prior_lambda = 0.0;
++  mutable size_t cached_cursor = static_cast<size_t>(-1);
++  mutable double cached_head_weight = 0.0;
+ 
+   Chunk() = default;
+   Chunk(Table* t,
+@@ -73,6 +84,61 @@
+   vector<Chunk> chunks;
+ };
+ 
++// Abbrev (jianpin) prior table: word -> prior log weight on the
++// DictEntry raw-weight scale (log(weight / 1e8)).  Loaded once from
++// translator/abbrev_prior_file (SetAbbrevPriorFile) or, for prototype
++// sweeps, $RIME_ABBREV_PRIOR_FILE.
++const hash_map<string, double>& abbrev_prior_table() {
++  static hash_map<string, double> table;
++  static bool loaded = false;
++  if (!loaded) {
++    loaded = true;
++    const char* env = std::getenv("RIME_ABBREV_PRIOR_FILE");
++    const string path = env ? env : g_abbrev_prior_file;
++    if (!path.empty()) {
++      std::ifstream in(path);
++      string word;
++      double value;
++      while (in >> word >> value)
++        table[word] = value;
++    }
++  }
++  return table;
++}
++
++const double kLog1e8 = 18.420680743952367;
++
++// Head-entry weight with abbrev-prior reweighting.  Only candidates
++// reached through abbreviation spellings move, scaled by the abbrev
++// fraction of the word's syllables (mixed full/abbrev input moves
++// proportionally less); exact parses keep dictionary weight.
++double chunk_head_weight(const Chunk& c) {
++  if (c.cached_cursor == c.cursor)
++    return c.cached_head_weight;
++  double raw = c.entries[c.cursor].weight - kLog1e8;
++  if (c.abbrev_prior_lambda > 0 && c.abbrev_syllables > 0 &&
++      !c.code.empty()) {
++    const auto& table = abbrev_prior_table();
++    auto it = table.find(c.table->GetEntryText(c.entries[c.cursor]));
++    if (it != table.end()) {
++      double frac = (double)c.abbrev_syllables / c.code.size();
++      // Prior is a jianpin-intent ordering: full-abbrev parses get it
++      // in full, mixed abbrev+exact input decays by frac^pow so exact
++      // syllables keep dictionary ordering (pow via env for sweeps,
++      // default 2).
++      static const double kFracPow = [] {
++        const char* env = std::getenv("RIME_ABBREV_PRIOR_FRAC_POW");
++        return env ? std::atof(env) : g_abbrev_prior_frac_pow;
++      }();
++      raw += c.abbrev_prior_lambda * std::pow(frac, kFracPow) *
++             (it->second - raw);
++    }
++  }
++  c.cached_cursor = c.cursor;
++  c.cached_head_weight = c.credibility + raw;
++  return c.cached_head_weight;
++}
++
+ bool compare_chunk_by_head_element(const Chunk& a, const Chunk& b) {
+   if (!a.entries || a.cursor >= a.size)
+     return false;
+@@ -82,8 +148,7 @@
+     return a.is_exact_match() > b.is_exact_match();
+   if (a.remaining_code.length() != b.remaining_code.length())
+     return a.remaining_code.length() < b.remaining_code.length();
+-  return a.credibility + a.entries[a.cursor].weight >
+-         b.credibility + b.entries[b.cursor].weight;  // by weight desc
++  return chunk_head_weight(a) > chunk_head_weight(b);  // by weight desc
+ }
+ 
+ struct CodeMatch {
+@@ -94,6 +159,7 @@
+   int edits = 0;
+   int sig = 0;
+   double first_cost = 0.0;
++  int abbrev = 0;
+ };
+ 
+ // Extra-code syllables (beyond the 3-syllable table index) carry the
+@@ -151,6 +217,7 @@
+     if (!match.success)
+       continue;
+     match.credibility += credibility;
++    match.abbrev += props->type == kAbbreviation ? 1 : 0;
+     if (edits == 0 && props->edit_counts)
+       match.first_cost = props->edit_cost;
+     if (!best_match.success || match.end_pos > best_match.end_pos ||
+@@ -199,8 +266,8 @@
+     entry_ = New<DictEntry>();
+     entry_->code = chunk.code;
+     entry_->text = chunk.table->GetEntryText(e);
+-    const double kS = 18.420680743952367;  // log(1e8)
+-    entry_->weight = e.weight - kS + chunk.credibility;
++    entry_->weight = dictionary::chunk_head_weight(chunk);
++    entry_->abbrev_syllables = chunk.abbrev_syllables;
+     entry_->quality_len = chunk.quality_len;
+     entry_->corr_edits = chunk.corr_edits;
+     entry_->corr_sig = chunk.corr_sig;
+@@ -282,7 +349,8 @@
+                          const SyllableGraph& syllable_graph,
+                          size_t start_pos,
+                          bool predict_word,
+-                         double initial_credibility) {
++                         double initial_credibility,
++                         double abbrev_prior_lambda) {
+   TableQueryResult result;
+   if (!table->Query(syllable_graph, start_pos, &result)) {
+     return;
+@@ -308,6 +376,8 @@
+           chunk.corr_sig = match.sig;
+           chunk.corr_first_cost =
+               a.corr_edits ? a.corr_first_cost : match.first_cost;
++          chunk.abbrev_syllables = a.abbrev_syllables + match.abbrev;
++          chunk.abbrev_prior_lambda = abbrev_prior_lambda;
+           (*collector)[match.end_pos].AddChunk(std::move(chunk));
+         } while (a.Next());
+       } else {
+@@ -315,17 +385,31 @@
+         chunk.corr_edits = a.corr_edits;
+         chunk.corr_sig = a.corr_sig;
+         chunk.corr_first_cost = a.corr_first_cost;
++        chunk.abbrev_syllables = a.abbrev_syllables;
++        chunk.abbrev_prior_lambda = abbrev_prior_lambda;
+         (*collector)[end_pos].AddChunk(std::move(chunk));
+       }
+     }
+   }
+ }
+ 
++string g_abbrev_prior_file;
++
++void SetAbbrevPriorFracPow(double pow) {
++  g_abbrev_prior_frac_pow = pow;
++}
++
++void SetAbbrevPriorFile(const string& path) {
++  if (g_abbrev_prior_file.empty())
++    g_abbrev_prior_file = path;
++}
++
+ an<DictEntryCollector> Dictionary::Lookup(const SyllableGraph& syllable_graph,
+                                           size_t start_pos,
+                                           const hash_set<string>* blacklist,
+                                           bool predict_word,
+-                                          double initial_credibility) {
++                                          double initial_credibility,
++                                          double abbrev_prior_lambda) {
+   if (!loaded())
+     return nullptr;
+   auto collector = New<DictEntryCollector>();
+@@ -333,7 +417,7 @@
+     if (!table->IsOpen())
+       continue;
+     lookup_table(table.get(), collector.get(), syllable_graph, start_pos,
+-                 predict_word, initial_credibility);
++                 predict_word, initial_credibility, abbrev_prior_lambda);
+   }
+   if (collector->empty())
+     return nullptr;
+diff -ruN '--exclude=*.o' rime-gate/librime-1.17.0/src/rime/dict/dictionary.h rime-jp2/librime-1.17.0/src/rime/dict/dictionary.h
+--- rime-gate/librime-1.17.0/src/rime/dict/dictionary.h	2026-06-05 11:32:44.000000000 +0000
++++ rime-jp2/librime-1.17.0/src/rime/dict/dictionary.h	2026-12-26 03:22:06.337170514 +0000
+@@ -76,7 +76,8 @@
+       size_t start_pos,
+       const hash_set<string>* blacklist = nullptr,
+       bool predict_word = false,
+-      double initial_credibility = 0.0);
++      double initial_credibility = 0.0,
++      double abbrev_prior_lambda = 0.0);
+   // if predictive is true, do an expand search with limit,
+   // otherwise do an exact match.
+   // return num of matching keys.
+@@ -103,6 +104,13 @@
+   an<Prism> prism_;
+ };
+ 
++// Abbrev (jianpin) prior: word -> prior log weight table, loaded once
++// from a TSV file (translator/abbrev_prior_file).  Candidates reached
++// through abbreviation spellings are reweighted toward the prior by
++// translator/abbrev_prior_lambda; exact parses are untouched.
++RIME_DLL void SetAbbrevPriorFile(const string& path);
++RIME_DLL void SetAbbrevPriorFracPow(double pow);
++
+ class ResourceResolver;
+ 
+ class DictionaryComponent : public Dictionary::Component {
+diff -ruN '--exclude=*.o' rime-gate/librime-1.17.0/src/rime/dict/table.cc rime-jp2/librime-1.17.0/src/rime/dict/table.cc
+--- rime-gate/librime-1.17.0/src/rime/dict/table.cc	2026-12-26 01:08:28.343567811 +0000
++++ rime-jp2/librime-1.17.0/src/rime/dict/table.cc	2026-12-26 03:06:43.296317675 +0000
+@@ -584,6 +584,7 @@
+     int sig = 0;
+     char pending = 0;
+     double first_cost = 0.0;
++    int abbrev = 0;
+   };
+   // Same syllable sequence reached via different edges (exact / abbrev /
+   // correction) is one state; keep the best credibility seen.  Without
+@@ -618,6 +619,7 @@
+       key.append(reinterpret_cast<const char*>(&current_pos),
+                  sizeof(current_pos));
+       key.push_back(static_cast<char>(state.edits));
++      key.push_back(static_cast<char>(state.abbrev > 0 ? 1 : 0));
+       key.push_back(state.pending);
+       key.append(reinterpret_cast<const char*>(&state.sig),
+                  sizeof(state.sig));
+@@ -639,6 +641,7 @@
+         accessor.corr_edits = state.edits;
+         accessor.corr_sig = state.sig;
+         accessor.corr_pending = state.pending;
++        accessor.abbrev_syllables = state.abbrev;
+         accessor.corr_first_cost = state.first_cost;
+         (*result)[current_pos].push_back(accessor);
+       }
+@@ -695,13 +698,17 @@
+           accessor.corr_edits = new_edits;
+           accessor.corr_sig = new_sig;
+           accessor.corr_first_cost = new_first_cost;
++          accessor.abbrev_syllables =
++              state.abbrev + (props->type == kAbbreviation ? 1 : 0);
+           (*result)[end_pos].push_back(accessor);
+         }
+         if (end_pos < syll_graph.interpreted_length &&
+             query.Advance(syll_id, next_credibility, delta_quality_len,
+                           current_pos)) {
+           q.push(QueryState{end_pos, query, new_edits, new_sig,
+-                            props->pending_out, new_first_cost});
++                            props->pending_out, new_first_cost,
++                            state.abbrev +
++                                (props->type == kAbbreviation ? 1 : 0)});
+           query.Backdate();
+         }
+       }
+diff -ruN '--exclude=*.o' rime-gate/librime-1.17.0/src/rime/dict/table.h rime-jp2/librime-1.17.0/src/rime/dict/table.h
+--- rime-gate/librime-1.17.0/src/rime/dict/table.h	2026-12-26 00:47:28.537051928 +0000
++++ rime-jp2/librime-1.17.0/src/rime/dict/table.h	2026-12-26 03:06:35.088010778 +0000
+@@ -132,6 +132,9 @@
+   int corr_edits = 0;
+   int corr_sig = 0;
+   char corr_pending = 0;
++  // Abbreviation (jianpin) syllables in the indexed prefix, for the
++  // abbrev-prior candidate reweighting in dictionary.cc.
++  int abbrev_syllables = 0;
+   double corr_first_cost = 0.0;
+ 
+  private:
+diff -ruN '--exclude=*.o' rime-gate/librime-1.17.0/src/rime/dict/vocabulary.h rime-jp2/librime-1.17.0/src/rime/dict/vocabulary.h
+--- rime-gate/librime-1.17.0/src/rime/dict/vocabulary.h	2026-12-26 00:48:29.808643507 +0000
++++ rime-jp2/librime-1.17.0/src/rime/dict/vocabulary.h	2026-12-26 03:06:35.106160382 +0000
+@@ -58,6 +58,7 @@
+   // Correction edits priced into weight (fork): count, first edit's
+   // signature and full cost, for whole-string budget enforcement and
+   // systematic-repeat discount when entries are composed (poet).
++  int abbrev_syllables = 0;
+   int corr_edits = 0;
+   int corr_sig = 0;
+   double corr_first_cost = 0.0;
+diff -ruN '--exclude=*.o' rime-gate/librime-1.17.0/src/rime/gear/script_translator.cc rime-jp2/librime-1.17.0/src/rime/gear/script_translator.cc
+--- rime-gate/librime-1.17.0/src/rime/gear/script_translator.cc	2026-12-26 02:16:16.810684446 +0000
++++ rime-jp2/librime-1.17.0/src/rime/gear/script_translator.cc	2026-12-26 03:22:06.352368470 +0000
+@@ -7,6 +7,7 @@
+ // 2011-07-10 GONG Chen <chen.sst@gmail.com>
+ //
+ #include <algorithm>
++#include <cstdlib>
+ #include <stack>
+ #include <cmath>
+ #include <boost/algorithm/string/join.hpp>
+@@ -19,6 +20,7 @@
+ #include <rime/engine.h>
+ #include <rime/language.h>
+ #include <rime/schema.h>
++#include <rime/service.h>
+ #include <rime/translation.h>
+ #include <rime/algo/syllabifier.h>
+ #include <rime/dict/corrector.h>
+@@ -221,6 +223,24 @@
+                           &correction_gate_.transpose_slope) |
+         config->GetDouble(name_space_ + "/correction_abbrev_delta",
+                           &correction_gate_.abbrev_delta);
++    // Abbrev (jianpin) prior reweighting: per-schema lambda (0 = off,
++    // e.g. shuangpin) + prior table file in the user data dir.
++    config->GetDouble(name_space_ + "/abbrev_prior_lambda",
++                      &abbrev_prior_lambda_);
++    string abbrev_prior_file;
++    if (config->GetString(name_space_ + "/abbrev_prior_file",
++                          &abbrev_prior_file)) {
++      // Resolve relative to the user data directory.
++      SetAbbrevPriorFile(
++          (Service::instance().deployer().user_data_dir / abbrev_prior_file)
++              .string());
++    }
++    double abbrev_prior_frac_pow = 4.0;
++    if (config->GetDouble(name_space_ + "/abbrev_prior_frac_pow",
++                          &abbrev_prior_frac_pow))
++      SetAbbrevPriorFracPow(abbrev_prior_frac_pow);
++    if (const char* env = std::getenv("RIME_ABBREV_PRIOR_LAMBDA"))
++      abbrev_prior_lambda_ = std::atof(env);
+     poet_.reset(new Poet(language(), config));
+   }
+   // The corrector object is only a gate token for the fork correction
+@@ -486,7 +506,8 @@
+                       start_ + consumed == end_of_input_;
+ 
+   phrase_ =
+-      dict->Lookup(syllable_graph, 0, &translator_->blacklist(), predict_word);
++      dict->Lookup(syllable_graph, 0, &translator_->blacklist(), predict_word,
++                   0.0, translator_->abbrev_prior_lambda());
+   if (user_dict) {
+     const size_t kUnlimitedDepth = 0;
+     const size_t kNumSyllablesToPredictWord = 4;
+@@ -736,8 +757,10 @@
+                                       kMaxSyllablesForUserPhraseQuery));
+     }
+     // merge lookup results
+-    EnrollEntries(same_start_pos, dict->Lookup(syllable_graph, x.first,
+-                                               &translator_->blacklist()));
++    EnrollEntries(same_start_pos,
++                  dict->Lookup(syllable_graph, x.first,
++                               &translator_->blacklist(), false, 0.0,
++                               translator_->abbrev_prior_lambda()));
+   }
+   return graph;
+ }
+diff -ruN '--exclude=*.o' rime-gate/librime-1.17.0/src/rime/gear/script_translator.h rime-jp2/librime-1.17.0/src/rime/gear/script_translator.h
+--- rime-gate/librime-1.17.0/src/rime/gear/script_translator.h	2026-12-26 02:16:16.810121371 +0000
++++ rime-jp2/librime-1.17.0/src/rime/gear/script_translator.h	2026-12-26 03:06:50.641254904 +0000
+@@ -54,6 +54,7 @@
+   int max_word_length() const { return max_word_length_; }
+   int core_word_length() const;
+   const CorrectionGate& correction_gate() const { return correction_gate_; }
++  double abbrev_prior_lambda() const { return abbrev_prior_lambda_; }
+   bool has_correction_gate() const { return has_correction_gate_; }
+ 
+  protected:
+@@ -69,6 +70,7 @@
+   bool enable_correction_edges_ = false;
+   bool enable_word_completion_ = false;
+   CorrectionGate correction_gate_;
++  double abbrev_prior_lambda_ = 0.0;
+   bool has_correction_gate_ = false;
+   the<Corrector> corrector_;
+   the<Poet> poet_;

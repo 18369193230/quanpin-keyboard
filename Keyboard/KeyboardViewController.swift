@@ -198,7 +198,7 @@ final class KeyboardViewController: UIInputViewController {
         // so a mode switch invalidates candidate lists
         // computed under the other buffer reading.
         (isQuanpin ? 1_000_000 : 0)
-            + QuanpinEngine.shared.generation
+            + RimeBridge.shared.generation
     }
     /// Buffer (and dictionary generation) the current candidate
     /// list was computed for. Search is asynchronous, so after a
@@ -441,10 +441,6 @@ var rerankWork: DispatchWorkItem?
     var gapPanBeganAt: Date?
     var gapPanIgnored = false
     var hapticIntensity: Double = Settings.hapticIntensity
-    /// dictionaryOverlayLoaded observer token, removed in
-    /// deinit so a recreated controller does not leave a
-    /// dead observer behind per keyboard appearance.
-    var overlayObserver: NSObjectProtocol?
     var lastSliderFeedbackAt = Date.distantPast
 
     let topBar = UIView()
@@ -779,10 +775,6 @@ var rerankWork: DispatchWorkItem?
             }
         }
         if countedLive { PerfLog.liveControllers -= 1 }
-        if let overlayObserver {
-            NotificationCenter.default.removeObserver(
-                overlayObserver)
-        }
         PerfLog.controllerDeinitCount += 1
         PerfLog.recordLifecycle("deinit")
     }

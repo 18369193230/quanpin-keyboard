@@ -93,73 +93,20 @@ final class PipelineTests: XCTestCase {
             out, bufferCount: 7))
     }
 
-    func testMergeCodeCorrections_scoreOrderOnly() {
-        // One scale: position follows score for
-        // every lane; a correction never jumps a
-        // higher-scored beam row by identity, and
-        // a higher-scored correction heads it.
-        var list = [Candidate(
-            text: "阵地有", consumed: 6, score: 4650,
-            source: .beamClean)]
-        _ = CandidatePipeline.mergeCodeCorrections(
-            into: &list, bufferCount: 6,
-            words: [("本地游", 2902)])
-        XCTAssertEqual(list.map(\.text),
-                       ["阵地有", "本地游"])
-        var near = [Candidate(
-            text: "阵地有", consumed: 6, score: 3500,
-            source: .beamClean)]
-        _ = CandidatePipeline.mergeCodeCorrections(
-            into: &near, bufferCount: 6,
-            words: [("本地游", 3202)])
-        XCTAssertEqual(near.map(\.text),
-                       ["阵地有", "本地游"])
-        var ahead = [Candidate(
-            text: "阵地有", consumed: 6, score: 3500,
-            source: .beamClean)]
-        _ = CandidatePipeline.mergeCodeCorrections(
-            into: &ahead, bufferCount: 6,
-            words: [("本地游", 3602)])
-        XCTAssertEqual(ahead.map(\.text),
-                       ["本地游", "阵地有"])
-    }
-
-    func testMergeCodeCorrections_purePriceAndDedupe() {
-        // Channel price only: correction score is
-        // its raw priced score, dedupe upgrades the
-        // beam duplicate, exact same-text kept once.
-        let beam = Candidate(
-            text: "代码", consumed: 4, score: 3000,
-            source: .beamClean)
-        let exact = Candidate(
-            text: "太马", consumed: 4, score: 5000,
-            source: .exact)
-        var list = [exact, beam]
-        let result = CandidatePipeline
-            .mergeCodeCorrections(
-                into: &list, bufferCount: 4,
-                words: [("代码", 4702), ("太马", 4900)])
-        XCTAssertEqual(list.map(\.text),
-                       ["太马", "代码"])
-        XCTAssertEqual(list[1].score, 4702)
-        XCTAssertEqual(result.merged, 1)
-        XCTAssertEqual(result.top1, 0)
-    }
-
     func testRerankBlend_oneScaleBoundedLogp() {
         // One weight every lane; outlier clipped at
         // median-6; contrastive learning term.
         let clipped = CandidatePipeline.rerankBlend(
             engineScore: 5000, logp: -40,
-            groupMedian: -10, gramTerm: 0,
+            groupMedian: -10,
             boost: 0, groupMeanBoost: 0)
         XCTAssertEqual(clipped, 5000 - 16 * 200)
         let learned = CandidatePipeline.rerankBlend(
             engineScore: 5000 + 779, logp: nil,
-            groupMedian: 0, gramTerm: 60,
+            groupMedian: 0,
             boost: 779, groupMeanBoost: 779)
         // Net learn alpha*(L-mean)=0 at the mean.
-        XCTAssertEqual(learned, 5000 + 60)
+        XCTAssertEqual(learned, 5000)
     }
 
     func testCloudConfirmed_duplicateLocalWord_marked() {
@@ -438,7 +385,7 @@ extension PipelineTests {
         // excess; group level never lifts.
         let above = CandidatePipeline.rerankBlend(
             engineScore: 5000 + 779, logp: nil,
-            groupMedian: 0, gramTerm: 0,
+            groupMedian: 0,
             boost: 779, groupMeanBoost: 0)
         XCTAssertEqual(above, 5000 + 389.5)
     }

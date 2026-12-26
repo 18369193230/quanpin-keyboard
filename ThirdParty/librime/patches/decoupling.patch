@@ -1,0 +1,37 @@
+--- /home/hatch/.cache/rime-corr/librime-1.17.0/src/rime/gear/script_translator.h	2026-06-05 11:32:44.000000000 +0000
++++ librime-1.17.0/src/rime/gear/script_translator.h	2026-12-26 01:40:16.986373123 +0000
+@@ -60,6 +60,10 @@
+   int core_word_length_ = 0;
+   bool always_show_comments_ = false;
+   bool enable_correction_ = false;
++  // Fork correction edges, decoupled from upstream enable_correction
++  // (whose ToleranceSearch path the fork removed).  Defaults to
++  // enable_correction_ when translator/enable_correction_edges is absent.
++  bool enable_correction_edges_ = false;
+   bool enable_word_completion_ = false;
+   the<Corrector> corrector_;
+   the<Poet> poet_;
+--- /home/hatch/.cache/rime-corr/librime-1.17.0/src/rime/gear/script_translator.cc	2026-12-26 00:47:28.542243368 +0000
++++ librime-1.17.0/src/rime/gear/script_translator.cc	2026-12-26 01:40:16.990287384 +0000
+@@ -193,6 +193,9 @@
+     config->GetBool(name_space_ + "/always_show_comments",
+                     &always_show_comments_);
+     config->GetBool(name_space_ + "/enable_correction", &enable_correction_);
++    enable_correction_edges_ = enable_correction_;
++    config->GetBool(name_space_ + "/enable_correction_edges",
++                    &enable_correction_edges_);
+     if (!config->GetBool(name_space_ + "/enable_word_completion",
+                          &enable_word_completion_)) {
+       enable_word_completion_ = enable_completion_;
+@@ -200,7 +203,10 @@
+     config->GetInt(name_space_ + "/max_homophones", &max_homophones_);
+     poet_.reset(new Poet(language(), config));
+   }
+-  if (enable_correction_) {
++  // The corrector object is only a gate token for the fork correction
++  // edges (syllabifier never calls ToleranceSearch); create it when the
++  // edges are on, regardless of upstream enable_correction.
++  if (enable_correction_edges_) {
+     if (auto* corrector = Corrector::Require("corrector")) {
+       corrector_.reset(corrector->Create(ticket));
+     }

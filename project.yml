@@ -10,12 +10,14 @@ targets:
     sources:
       - App
       - Shared
-      # Dictionary engine compiled into the host app too:
-      # the app owns dictionary updates into the App Group
-      # shared container, the keyboard only reads. Engine
-      # itself stays in Keyboard/ (no file move needed).
+      # Learning/catalog substrate compiled into the
+      # host app too: the app owns dictionary updates
+      # into the App Group shared container.
       - Keyboard/Engine.swift
-      - Keyboard/QuanpinEngine.swift
+      # EngineCandidate + librime bridge: Shared/
+      # CandidatePipeline speaks Candidate, so the
+      # host target needs the type too.
+      - Keyboard/RimeBridge.swift
       - Keyboard/EnglishWords.swift
       - Keyboard/PoetryLines.swift
       # Cat view compiled into the host app too so
@@ -37,6 +39,10 @@ targets:
     dependencies:
       - target: ShuangpinKeyboard
         embed: true
+      # librime fork (ThirdParty/librime), built by CI into a static
+      # xcframework; not embedded (static archive, linked per binary).
+      - framework: ThirdParty/librime/build/librime.xcframework
+        embed: false
     info:
       path: App/Info.plist
       properties:
@@ -60,11 +66,13 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bianyuan.shuangpin
-        MARKETING_VERSION: 1.0.86
-        CURRENT_PROJECT_VERSION: 224
+        MARKETING_VERSION: 1.0.87
+        CURRENT_PROJECT_VERSION: 225
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
-        OTHER_LDFLAGS: "-lsqlite3"
+        OTHER_LDFLAGS: "-lc++"
+        "OTHER_LDFLAGS[sdk=iphoneos*]": "-lc++ -force_load $(SRCROOT)/ThirdParty/librime/build/librime.xcframework/ios-arm64/librime.a"
+        "OTHER_LDFLAGS[sdk=iphonesimulator*]": "-lc++ -force_load $(SRCROOT)/ThirdParty/librime/build/librime.xcframework/ios-arm64-simulator/librime.a"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: "YES"
       configs:
@@ -85,6 +93,9 @@ targets:
       properties:
         com.apple.security.application-groups:
           - group.com.bianyuan.shuangpin
+    dependencies:
+      - framework: ThirdParty/librime/build/librime.xcframework
+        embed: false
     info:
       path: Keyboard/Info.plist
       properties:
@@ -102,11 +113,13 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bianyuan.shuangpin.keyboard
-        MARKETING_VERSION: 1.0.86
-        CURRENT_PROJECT_VERSION: 224
+        MARKETING_VERSION: 1.0.87
+        CURRENT_PROJECT_VERSION: 225
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
-        OTHER_LDFLAGS: "-lsqlite3"
+        OTHER_LDFLAGS: "-lc++"
+        "OTHER_LDFLAGS[sdk=iphoneos*]": "-lc++ -force_load $(SRCROOT)/ThirdParty/librime/build/librime.xcframework/ios-arm64/librime.a"
+        "OTHER_LDFLAGS[sdk=iphonesimulator*]": "-lc++ -force_load $(SRCROOT)/ThirdParty/librime/build/librime.xcframework/ios-arm64-simulator/librime.a"
   ShuangpinTests:
     type: bundle.unit-test
     platform: iOS

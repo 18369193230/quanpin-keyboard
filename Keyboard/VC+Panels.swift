@@ -1507,11 +1507,6 @@ extension KeyboardViewController {
                 })
             func step(_ index: Int) {
                 guard index < pending.count else { return }
-                if pending[index].isAddon,
-                   !Engine.shared.hasDictionary {
-                    step(index + 1)
-                    return
-                }
                 Engine.shared.importDictionary(pending[index]) { _ in
                     step(index + 1)
                 }

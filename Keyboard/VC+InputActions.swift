@@ -541,7 +541,7 @@ extension KeyboardViewController {
             // flush guard would then skip recomputing.
             let dictGeneration = (quanpinSnapshot
                 ? 1_000_000 : 0)
-                + QuanpinEngine.shared.generation
+                + RimeBridge.shared.generation
             let perfT0 = CFAbsoluteTimeGetCurrent()
             let result = self.engineCandidates(
                 for: snapshot, previousWord: previousWord,

@@ -64,9 +64,9 @@ extension KeyboardViewController {
         // typing. When the device is already hot, skip it --
         // engine order stands until it cools down.
         let thermal = ProcessInfo.processInfo.thermalState
-        // Thermal serious/critical skips the neural model
-        // only; the gram lookup is a few hundred mmap probes
-        // and still runs (see the join below).
+        // Thermal serious/critical skips the neural
+        // model; engine order stands (octagram grammar
+        // already rides the engine logScore).
         let thermalSkip = thermal == .serious
             || thermal == .critical
         guard localRerankEnabled, hasFullAccess,
@@ -115,22 +115,16 @@ extension KeyboardViewController {
         // key at pricing); no full-buffer re-lookup.
         let pinned = CandidatePipeline
             .pinnedTexts(head)
-        // Gram (Wanxiang collocation) scores join the model
-        // scores as a second signal in the blend below.
-        // Both completions land on the main queue; whichever
-        // arrives second applies the reorder. Gram alone
-        // still reranks when the model is unavailable (not
-        // downloaded, thermal skip): collocation evidence
-        // does not need the neural model to be useful, and
-        // on the 13 Pro Max it is the cheaper signal.
-        var gramScores: [Double]?
-        var modelResult: ([Double?]?, String)?
+        // Octagram grammar rides the engine logScore
+        // (ENGINE-DESIGN §2.3); the old GramModel term
+        // is retired so grammar is not double-counted.
+        // Model scores are the only rerank signal.
         let dispatchedAt = CFAbsoluteTimeGetCurrent()
         let applyRerank = { [weak self] (
             scores: [Double?]?, meta: String
         ) in
             // Landing latency (dispatch -> apply entry:
-            // queue wait + inference + gram join + main
+            // queue wait + inference + main
             // queue) and apply本体, both invisible in
             // the model-queue `rerank` stage.
             PerfLog.recordStage("rerank-land", dispatchedAt)
@@ -143,8 +137,7 @@ extension KeyboardViewController {
                   self.buffer == snapshot,
                   self.candidatesBuffer == snapshot
             else { return }
-            let gram = gramScores ?? []
-            guard scores != nil || !gram.isEmpty else {
+            guard scores != nil else {
                 PerfLog.recordRerankDetail(
                     "\(snapshot) scores=nil \(meta)")
                 return
@@ -176,8 +169,7 @@ extension KeyboardViewController {
             // score is not evidence about them
             // (vivo demoted to 7th by 执着).
             let scoredSlots = head.indices.filter {
-                (effectiveScores[$0] != nil
-                 || !gram.isEmpty)
+                effectiveScores[$0] != nil
                 && !head[$0].text.allSatisfy {
                     $0.isASCII
                 }
@@ -216,8 +208,11 @@ extension KeyboardViewController {
                 let groupMedianLogp = groupLogps.isEmpty
                     ? 0
                     : groupLogps[groupLogps.count / 2]
+                // learnInScore rides in nats; the
+                // blend's boost term is points.
                 let groupMeanBoost = slots.reduce(0.0) {
-                    $0 + Double(head[$1].learnInScore)
+                    $0 + head[$1].learnInScore
+                        * Candidate.pointsPerNat
                 } / Double(slots.count)
                 for slot in slots {
                     blends[slot] = CandidatePipeline
@@ -225,11 +220,8 @@ extension KeyboardViewController {
                             engineScore: head[slot].score,
                             logp: effectiveScores[slot],
                             groupMedian: groupMedianLogp,
-                            gramTerm: slot < gram.count
-                                ? Self.rerankGramWeight
-                                    * gram[slot] : 0,
-                            boost: Double(
-                                head[slot].learnInScore),
+                            boost: head[slot].learnInScore
+                                * Candidate.pointsPerNat,
                             groupMeanBoost: groupMeanBoost)
                 }
                 let ranked = slots.sorted {
@@ -304,7 +296,7 @@ extension KeyboardViewController {
                         buffer: snapshot, context: context,
                         meta: meta, head: head,
                         scores: effectiveScores,
-                        gramScores: gram, blends: blends,
+                        blends: blends,
                         pinned: pinned, order: detailOrder,
                         changed: detailOrder
                             != head.map(\.text)))
@@ -334,44 +326,17 @@ extension KeyboardViewController {
                 self.refreshTopBar()
             }
         }
-        GramModel.shared.score(
-            context: context,
-            candidates: head.map(\.text)
-        ) { scores in
-            gramScores = scores
-            if let modelResult {
-                applyRerank(modelResult.0, modelResult.1)
-            }
-        }
         if thermalSkip {
-            modelResult = (nil, "thermal")
-            if gramScores != nil {
-                applyRerank(nil, "thermal")
-            }
+            applyRerank(nil, "thermal")
         } else {
             VimeMLReranker.shared.score(
                 context: context,
                 candidates: head.map(\.text)
             ) { scores, meta in
-                modelResult = (scores, meta)
-                if gramScores != nil {
-                    applyRerank(scores, meta)
-                }
+                applyRerank(scores, meta)
             }
         }
     }
-
-    /// Gram collocation weight in the rerank blend
-    /// (blend += weight * gramScore, gramScore in [0, 2]).
-    /// Conservative first value: the verified error-case
-    /// gaps are 0.31-0.50 gram units, so 300 contributes
-    /// roughly 100-150 blend points -- enough to break
-    /// near-ties the engine and model leave, not enough to
-    /// overturn a clear frequency verdict alone. Fit it on
-    /// the replay set (the gram-weight sweep in
-    /// tools/replay_rerank.py over the g= field) once
-    /// enough device logs accumulate; do not tune by feel.
-    private static let rerankGramWeight = 300.0
 
     /// The last sentence of `text`, for rerank conditioning:
     /// everything after the final sentence boundary
@@ -409,7 +374,7 @@ extension KeyboardViewController {
     private static func rerankDetailText(
         buffer: String, context: String, meta: String,
         head: [Candidate], scores: [Double?],
-        gramScores: [Double], blends: [Double?],
+        blends: [Double?],
         pinned: [String],
         order: [String], changed: Bool
     ) -> String {
@@ -427,11 +392,19 @@ extension KeyboardViewController {
                 source = "phrase"
             } else {
                 switch candidate.source {
-                case .exact: source = "exact"
-                case .beamClean: source = "beam"
-                case .fuzzy: source = "fuzzy"
-                case .corrected: source = "corr"
+                case .rimeExact: source = "exact"
+                case .rimeSentence: source = "beam"
+                case .rimeCorrection:
+                    source = "corr:"
+                        + (candidate.editKind.map {
+                            String(describing: $0)
+                        } ?? "none")
+                        + String(format: "/%.1f",
+                                 candidate.editCost)
                 case .cloudDict: source = "cloudDict"
+                case .english: source = "english"
+                case .calculator: source = "calc"
+                case .learnedPhrase: source = "phrase"
                 }
             }
             let after = (order.firstIndex(of: candidate.text) ?? -1) + 1
@@ -454,12 +427,11 @@ extension KeyboardViewController {
                 line += String(format: " bl=%.0f",
                                blendValue)
             }
-            if index < gramScores.count {
-                line += String(format: " g=%.2f",
-                               gramScores[index])
-            }
             if candidate.learnInScore > 0 {
-                line += " L=\(candidate.learnInScore)"
+                line += String(
+                    format: " L=%.0f",
+                    candidate.learnInScore
+                        * Candidate.pointsPerNat)
             }
             if candidate.lowEvidence {
                 line += " le=1"
@@ -612,23 +584,17 @@ extension KeyboardViewController {
 
     /// Reading admission for a cloud LLM sentence:
     /// every character must read as the buffer
-    /// syllable at its position (QuanpinEngine.
-    /// sentenceAligns), otherwise the sentence is
-    /// not inserted at full coverage over the local
-    /// candidates. Checked at every insertion site,
-    /// cached or fresh.
+    /// syllable at its position (fork reverse
+    /// lookup, schema-aware), otherwise the sentence
+    /// is not inserted at full coverage over the
+    /// local candidates. Checked at every insertion
+    /// site, cached or fresh.
     func llmSentenceAdmissible(
         _ sentence: String, for snapshot: String
     ) -> Bool {
-        if isQuanpin {
-            return QuanpinEngine.shared.sentenceAligns(
-                sentence, buffer: snapshot)
-        }
-        let (pinyin, boundaries) =
-            PinyinDisplay.decode(snapshot)
-        return QuanpinEngine.shared.sentenceAligns(
-            sentence, buffer: pinyin,
-            boundaries: boundaries.map(\.0))
+        RimeBridge.shared.sentenceAligns(
+            sentence, buffer: snapshot,
+            quanpin: isQuanpin)
     }
 
     /// Insert a cached LLM sentence at index 1 without touching
@@ -706,7 +672,8 @@ extension KeyboardViewController {
                 nanoseconds: debounceMs * 1_000_000)
             guard !Task.isCancelled else { return }
             let pinyin = self?.isQuanpin == true
-                ? QuanpinEngine.shared.preview(for: snapshot)
+                ? RimeBridge.shared.preview(
+                    for: snapshot, quanpin: true)
                 : PinyinDisplay.fullPinyin(for: snapshot)
             guard let sentence = try? await LLMClient.sentence(
                 pinyin: pinyin, config: config),
@@ -759,9 +726,10 @@ extension KeyboardViewController {
                 .prefix { $0.isASCII && $0.isLetter }.reversed())
             if tail.count >= 3, tail.count < full {
                 if isQuanpin {
-                    return QuanpinEngine.shared.preview(
+                    return RimeBridge.shared.preview(
                         for: String(
-                            chars.dropLast(tail.count)))
+                            chars.dropLast(tail.count)),
+                        quanpin: true)
                         + " " + tail
                 }
                 return PinyinDisplay.preview(
@@ -785,7 +753,8 @@ extension KeyboardViewController {
             }
         }
         return isQuanpin
-            ? QuanpinEngine.shared.preview(for: buffer)
+            ? RimeBridge.shared.preview(
+                for: buffer, quanpin: true)
             : PinyinDisplay.preview(for: buffer)
     }
 
@@ -858,8 +827,13 @@ extension KeyboardViewController {
             min(candidate.consumed, buffer.count)))
         if isQuanpin {
             if !mixed {
-                QuanpinEngine.shared.learn(
-                    code: pickedCode, word: candidate.text)
+                RimeBridge.shared.learn(
+                    intendedCode: candidate.intendedCode
+                        .isEmpty
+                        ? pickedCode
+                        : candidate.intendedCode,
+                    text: candidate.text,
+                    preceding: lastCommittedWord)
                 // Association bigrams are hanzi pairs in
                 // the shared Engine store; quanpin commits
                 // teach them exactly like shuangpin ones.
@@ -874,13 +848,17 @@ extension KeyboardViewController {
                 previousWord: lastCommittedWord, mixed: mixed)
             if !mixed {
                 // Double-write: the ranking engine
-                // learns under the decoded pinyin it
-                // ranked; Engine's store keeps code /
-                // context / bigram / phrase learning.
-                QuanpinEngine.shared.learn(
-                    code: PinyinDisplay.decode(
-                        pickedCode).pinyin,
-                    word: candidate.text)
+                // learns under the intended syllables
+                // (never the mistyped code); Engine's
+                // store keeps code / context / bigram
+                // / phrase learning.
+                RimeBridge.shared.learn(
+                    intendedCode: candidate.intendedCode
+                        .isEmpty
+                        ? pickedCode
+                        : candidate.intendedCode,
+                    text: candidate.text,
+                    preceding: lastCommittedWord)
             }
         }
         // Learning just changed ranking inputs; the flush guard
@@ -919,17 +897,16 @@ extension KeyboardViewController {
             // (bibi -> 屄屄), not just each fragment.
             if composingPickCount > 1 {
                 if isQuanpin {
-                    QuanpinEngine.shared.learn(
-                        code: composingPickCode,
-                        word: composingPickText)
+                    RimeBridge.shared.learn(
+                        intendedCode: composingPickCode,
+                        text: composingPickText)
                 } else {
                     Engine.shared.learnPhrase(
                         code: composingPickCode,
                         text: composingPickText)
-                    QuanpinEngine.shared.learn(
-                        code: PinyinDisplay.decode(
-                            composingPickCode).pinyin,
-                        word: composingPickText)
+                    RimeBridge.shared.learn(
+                        intendedCode: composingPickCode,
+                        text: composingPickText)
                 }
             }
             resetComposingPicks()
