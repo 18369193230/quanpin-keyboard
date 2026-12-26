@@ -110,12 +110,13 @@ std::string DeployStamp(const std::string& dir) {
       continue;
     stamp += entry.path().string();
     stamp += ':';
-    stamp += std::to_string(entry.file_size(ec));
-    stamp += ':';
     stamp += std::to_string(
+        static_cast<long long>(entry.file_size(ec)));
+    stamp += ':';
+    stamp += std::to_string(static_cast<long long>(
         entry.last_write_time(ec)
             .time_since_epoch()
-            .count());
+            .count()));
     stamp += ';';
   }
   return stamp;
