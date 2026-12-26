@@ -741,41 +741,25 @@ private struct HomeView: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer()
-                            if dictionaryRowState(dictionary)
-                                == "已是最新" {
-                                Image(systemName:
-                                    "checkmark.circle.fill")
-                                    .foregroundStyle(.green)
-                            }
-                            Text(dictionaryRowState(dictionary))
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    if let dictionaryProgress {
-                        ProgressView(value: dictionaryProgress)
-                        Text(dictionaryProgressText)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        Button(dictionaryPauseButtonTitle) {
-                            if dictionaryPaused {
-                                Engine.shared
-                                    .resumeDictionaryDownload()
+                            if let fraction =
+                                dictionaryDownloadFraction(
+                                    dictionary) {
+                                dictionaryProgressButton(
+                                    dictionary,
+                                    fraction: fraction)
                             } else {
-                                Engine.shared
-                                    .pauseDictionaryDownload()
+                                if dictionaryRowState(dictionary)
+                                    == "已是最新" {
+                                    Image(systemName:
+                                        "checkmark.circle.fill")
+                                        .foregroundStyle(.green)
+                                }
+                                Text(dictionaryRowState(
+                                    dictionary))
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
                             }
-                            dictionaryPaused.toggle()
-                            refreshDictionaryPending()
                         }
-                        Text("下载在后台进行，退出 App 或断网都会断点续传。")
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                    if !dictionaryMessage.isEmpty {
-                        Text(dictionaryMessage)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
                     }
                 } else {
                     // No App Group container: files still live
@@ -834,15 +818,6 @@ private struct HomeView: View {
         return pending > 0
             ? "更新词库（\(pending) 个待更新）"
             : "词库已是最新，重新检查"
-    }
-
-    private var dictionaryPauseButtonTitle: String {
-        let action = dictionaryPaused ? "继续下载" : "暂停下载"
-        guard let id = activeDictionaryID,
-              let pack = dictionaries.first(
-                where: { $0.id == id })
-        else { return action }
-        return "\(action)（\(pack.name)）"
     }
 
     /// List every manifest pack as soon as the page
@@ -1317,6 +1292,61 @@ private struct HomeView: View {
     // first, grammar last). The keyboard notices the
     // recorded versions on next appear and redeploys.
 
+    /// Download fraction for a pack row, nil when it
+    /// is not downloading/paused. Progress lives in
+    /// the row's right-side button (user定版
+    /// 2026-12-26): the button fill is the progress
+    /// bar, tapping it pauses, tapping again resumes.
+    /// No bottom progress section.
+    private func dictionaryDownloadFraction(
+        _ dictionary: CloudDictionary
+    ) -> Double? {
+        if dictionary.id == activeDictionaryID,
+           let dictionaryProgress,
+           dictionaryProgress < 1 {
+            return dictionaryProgress
+        }
+        if let pending = dictionaryPending[dictionary.id] {
+            return pending.fraction
+        }
+        return nil
+    }
+
+    private func dictionaryProgressButton(
+        _ dictionary: CloudDictionary,
+        fraction: Double
+    ) -> some View {
+        let paused = dictionaryPaused
+            || (dictionaryPending[dictionary.id]?.paused
+                ?? false)
+        let percent = Int((fraction * 100).rounded())
+        return Button {
+            if paused {
+                Engine.shared.resumeDictionaryDownload()
+            } else {
+                Engine.shared.pauseDictionaryDownload()
+            }
+            dictionaryPaused.toggle()
+            refreshDictionaryPending()
+        } label: {
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.secondary.opacity(0.2))
+                Capsule()
+                    .fill(Color.accentColor.opacity(0.45))
+                    .frame(width: 96 * min(1, max(0, fraction)))
+                Text(paused
+                    ? "已暂停 \(percent)%"
+                    : "下载中 \(percent)%")
+                    .font(.footnote)
+                    .frame(width: 96)
+            }
+            .frame(width: 96, height: 28)
+            .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
     private func dictionaryRowSubtitle(
         _ dictionary: CloudDictionary
     ) -> String {
@@ -1327,17 +1357,11 @@ private struct HomeView: View {
                 && installed != dictionary.version
             ? "本地 \(installed!) → 最新 \(dictionary.version)"
             : "版本 \(dictionary.version)"
-        var line = String(
-            format: "%@ · %.1f MB · %d 条",
-            version, size, dictionary.entries)
-        if dictionary.kind == "rime-grammar" {
-            line += " · 建议 Wi-Fi 下载，未装不影响打字"
-        }
-        if let description = dictionary.description,
-           !description.isEmpty {
-            line += " · " + description
-        }
-        return line
+        // Name + version + size + state only; the
+        // manifest description stays off the page
+        // (user, 2026-12-26: 介绍不用加).
+        return String(
+            format: "%@ · %.1f MB", version, size)
     }
 
     private func dictionaryRowState(
