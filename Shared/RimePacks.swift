@@ -204,7 +204,7 @@ enum RimeTar {
     ) throws -> Data {
         var data = Data()
         while data.count < count {
-            guard let chunk = try autoreleasepool(body: {
+            guard let chunk = try autoreleasepool(invoking: {
                 try input.read(
                     upToCount: count - data.count)
             }), !chunk.isEmpty else { break }
