@@ -108,6 +108,9 @@ final class Engine {
     /// (codeCounts/userPhrases/userCounts/bigrams/
     /// contextCounts, pin judgement reads these),
     /// learned-bigram association.
+    typealias DictionaryProgress =
+        (_ fraction: Double, _ received: Int64,
+         _ total: Int64) -> Void
     private enum LearningTable: Hashable {
         case userCounts, codeCounts, codeCountTimes
         case lastLearned, userPhrases, userPhraseTimes
