@@ -61,6 +61,7 @@ build_slice() {
   local base="$WORK/$slice" prefix="$WORK/$slice/prefix"
   mkdir -p "$base" "$prefix/lib" "$prefix/include"
   local cmake_args=(
+    -DCMAKE_POLICY_VERSION_MINIMUM=3.5
     -DCMAKE_BUILD_TYPE=Release
     -DCMAKE_INSTALL_PREFIX="$prefix"
     -DCMAKE_CXX_FLAGS="-Os -DBOOST_ALL_NO_LIB"
