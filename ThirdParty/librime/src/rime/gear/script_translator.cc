@@ -225,26 +225,32 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
                           &correction_gate_.transpose_slope) |
         config->GetDouble(name_space_ + "/correction_abbrev_delta",
                           &correction_gate_.abbrev_delta);
-    // Fitted floor for the exact-parse gate (transpose/confusion): when
-    // the typed input already parses as a legal word, a correction must
-    // pay extra beyond its edit cost, or a ~10x more frequent neighbour
-    // word steals first place (shuangpin muzi: 母子 lost to transposed
-    // 美食).  Same principle as fcitx libime's staged correction with
-    // distance thresholds (transposition correction off for shuangpin)
-    // and upstream librime's correction penalty log(0.01) = -4.61 nat
-    // vs fuzzy log(0.5): exact legal parses are kept by default in the
-    // noisy channel, correction wins only on strong evidence.  Values
-    // fitted offline on the injection set (clean/merge/rank held,
-    // transpose/confusion recovery kept, muzi back to #1); schema may
-    // raise them, <= 0 means "use the floor" so shipped dictionary
-    // packs (gate = 0) need no re-download.  Note cross-syllable
-    // transposition pays this gate on both syllable edges (effective
-    // 1.2 nat) -- that double charge is part of the fitted pricing,
-    // do not "fix" it in isolation.
-    if (correction_gate_.transpose <= 0.0)
-      correction_gate_.transpose = 0.6;
-    if (correction_gate_.confusion <= 0.0)
-      correction_gate_.confusion = 0.3;
+    // Exact-parse gate floors, priced to open-source correction
+    // scales instead of fitted constants (2026-12-27, zhao shi:
+    // correction words at 2.3 nat total buried the exact reading).
+    // fcitx libime (constants.h, pinyindictionary.cpp): neighbour
+    // correction factor 10 x log10(0.5) = 2^-10 per syllable
+    // (6.93 nat); advanced typo (transposition) factor 5 (3.47 nat);
+    // fuzzy factor 1 (0.69 nat).  librime upstream correction is
+    // log(0.01) = 4.61 nat flat.  When the typed input already
+    // parses exact, a substitution edit must pay the libime
+    // correction price in total (base cost + gate): neighbour
+    // 3.2 + 2.5 (schema) already sits between the two; confusion
+    // was 2.0 + 0.3, below both, raised to upstream: 2.0 + 2.61.  Transposition pays the
+    // advanced-typo price: 1.6 + 2 x 0.94 (cross-syllable edges
+    // charge the gate twice).  Omission/extra ride the neighbour
+    // gate, landing above upstream's 4.61.  Schema may raise any
+    // gate; below-floor values (shipped packs carry
+    // confusion/transpose 0) are raised to the floor so no pack
+    // re-download is needed.  No exact parse: gate open, base
+    // costs keep true-typo recovery (libime visibility filter
+    // equivalent: correction only competes near exact).
+    if (correction_gate_.neighbor < 1.41)
+      correction_gate_.neighbor = 1.41;
+    if (correction_gate_.transpose < 0.94)
+      correction_gate_.transpose = 0.94;
+    if (correction_gate_.confusion < 2.61)
+      correction_gate_.confusion = 2.61;
     has_correction_gate_ = true;
     // Abbrev (jianpin) prior reweighting: per-schema lambda (0 = off,
     // e.g. shuangpin) + prior table file in the user data dir.

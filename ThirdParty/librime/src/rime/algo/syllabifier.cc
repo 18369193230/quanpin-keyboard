@@ -306,7 +306,11 @@ class CorrEnumerator {
         char typed = input_[begin_ + k];
         if (typed != c &&
             std::isalpha(static_cast<unsigned char>(typed))) {
-          if (IsConfusionPair(typed, c)) {
+          // Confusion pairs are initial phonetics (g/k, zh/z, l/n...):
+          // in shuangpin the second key is a final, where k=ao vs g=eng
+          // share nothing.  libime defines fuzzy/correction on syllable
+          // initial/final, never raw key position (pinyindata.cpp).
+          if (intended == 0 && IsConfusionPair(typed, c)) {
             Dfs(child.node_pos, child.value, k + 1, intended + 1,
                 kEditConfusion, costs.confusion,
                 EditSig(kEditConfusion, typed, c), false);

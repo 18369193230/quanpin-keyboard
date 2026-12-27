@@ -149,3 +149,19 @@ p95 60.4→10.7，奇数 9–15 avg138.8→16.1 p95 378→47.7；
   `RIME_PHRASE_MAX_CHUNKS`。
 - Swift 侧（非 fork）：rerank head 保底半数非纠错候选，
   exact 不被纠错埋出上下文评分窗；成对符号光标后有字不补全。
+
+## 9. correction pricing to open-source scales (2026-12-27)
+
+真机 vkui（zhao shi）首选正是/正式压 exact：gk 声母混淆对被用在
+双拼韵母键（k=ao、g=eng），总价仅 2.3 nat。对照开源：fcitx
+libime 纠错 factor10×log10(0.5)=2^-10/音节（6.93 nat）、
+advanced typo factor5（3.47）、fuzzy factor1（0.69），且
+fuzzy/correction 按音节声母/韵母定义、邻键只同行紧邻；
+librime 上游纠错一口价 log(0.01)=4.61 nat。落地：混淆对只限
+声母位（intended==0）；exact parse 存在时混淆总价抬到上游
+4.61（gate floor 2.61）、颠倒总价抬到 libime advanced 3.47
+（gate floor 0.94×2 边）、邻键总价 5.7 本在两套之间不动
+（floor 1.41）。离线同口径：merge 197→198、rank 204→205、
+clean 358→360、neighbor top5 310→322；confusion 注入
+132/369→66/182（注入集韵母键互换非语音混淆，libime 亦不纠
+远键）。vkui 首选肇事、正是/正式退出前五。
