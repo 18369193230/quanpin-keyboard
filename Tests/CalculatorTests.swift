@@ -38,18 +38,37 @@ final class CalculatorTests: XCTestCase {
             ["10%3=1", "1"])
     }
 
-    func testResultPart_recalculationSeed() {
-        XCTAssertEqual(
-            Calculator.resultPart(of: "123+456=579"),
-            "579")
-        XCTAssertEqual(
-            Calculator.resultPart(of: "579"), "579")
-        // Result as next left operand.
+    func testCandidates_chainedTitle_keepsExpression() {
+        // Continuing after a selected title keeps
+        // the whole expression; only the segment
+        // after the last "=" is evaluated.
         XCTAssertEqual(
             Calculator.candidates(
-                expression: Calculator.resultPart(
-                    of: "123+456=579") + "+21"),
+                expression: "1365+1365=2730+365"),
+            ["1365+1365=2730+365=3095", "3095"])
+        // Chaining again from the new title.
+        XCTAssertEqual(
+            Calculator.candidates(
+                expression:
+                    "1365+1365=2730+365=3095+5"),
+            ["1365+1365=2730+365=3095+5=3100",
+             "3100"])
+        // Bare-result title continues as before.
+        XCTAssertEqual(
+            Calculator.candidates(
+                expression: "579+21"),
             ["579+21=600", "600"])
+        // No continuation yet: nothing to offer.
+        XCTAssertEqual(
+            Calculator.candidates(
+                expression: "1365+1365=2730"), [])
+        // Incomplete or malformed chain: nothing.
+        XCTAssertEqual(
+            Calculator.candidates(
+                expression: "1365+1365=2730+"), [])
+        XCTAssertEqual(
+            Calculator.candidates(
+                expression: "abc=2730+365"), [])
     }
 
     func testTrailingExpression_fieldNumberOperand() {

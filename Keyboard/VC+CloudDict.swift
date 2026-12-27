@@ -323,20 +323,22 @@ extension KeyboardViewController {
     /// Merge stored cloud words through the tightened
     /// gate (ENGINE-DESIGN §3): a cloud word enters
     /// only where the local engine genuinely lacks a
-    /// word -- no local exact/sentence/learned row at
-    /// the same consumed span. Where local already
-    /// has the word, the cloud only confirms it
-    /// (yellow marker, above). The server score is
-    /// never the price: rank + coverage price it in
-    /// nats against the local list, capped below the
-    /// best local exact full-coverage row so a cloud
-    /// word can never take the head from a local
-    /// exact reading (the 佑灰 class: junk compound
-    /// over a real local word). Floor-band rows
-    /// (lowEvidence) additionally stay out whenever
-    /// a local exact/sentence full-coverage reading
-    /// exists. At most 3 merge (visibility budget).
-    /// Shared by strip and expand grid.
+    /// word. What counts as local evidence is defined
+    /// once in CandidatePipeline
+    /// .cloudBlockedByLocalEvidence (exact, sentence,
+    /// correction and learned rows; full and partial
+    /// coverage both count against floor-band rows,
+    /// which enter only a genuine local word gap).
+    /// Where local already has the word, the cloud
+    /// only confirms it (yellow marker, above). The
+    /// server score is never the price: rank +
+    /// coverage price it in nats against the local
+    /// list, capped below the best local exact
+    /// full-coverage row so a cloud word can never
+    /// take the head from a local exact reading (the
+    /// 佑灰 class: junk compound over a real local
+    /// word). At most 3 merge (visibility budget).
+    /// Shared by strip and expand grid, both modes.
     @discardableResult
     func mergeCloudDictCandidates(
         into list: inout [Candidate]
@@ -371,15 +373,10 @@ extension KeyboardViewController {
                   cloud.consumed <= buffer.count,
                   seen.insert(cloud.text).inserted
             else { continue }
-            let localWordAtSpan = local.contains {
-                $0.consumed == cloud.consumed
-                    && ($0.source == .rimeExact
-                        || $0.source == .rimeSentence
-                        || $0.source == .learnedPhrase)
-            }
-            if localWordAtSpan
-                || (cloud.lowEvidence
-                    && bestExactFull != nil) {
+            if CandidatePipeline
+                .cloudBlockedByLocalEvidence(
+                    cloud: cloud, local: local,
+                    bufferCount: buffer.count) {
                 blocked += 1
                 continue
             }

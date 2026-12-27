@@ -5,6 +5,7 @@
 // 2014-12-04 Chen Gong <chen.sst@gmail.com>
 //
 
+#include <leveldb/cache.h>
 #include <leveldb/db.h>
 #include <leveldb/write_batch.h>
 #include <rime/common.h>
@@ -49,17 +50,32 @@ struct LevelDbCursor {
 
 struct LevelDbWrapper {
   leveldb::DB* ptr = nullptr;
+  leveldb::Cache* cache = nullptr;
   leveldb::WriteBatch batch;
 
   leveldb::Status Open(const path& file_path, bool readonly) {
     leveldb::Options options;
     options.create_if_missing = !readonly;
+    // User/reverse DBs hold learning entries (KBs to a few MB), but
+    // LevelDB defaults reserve an 8MB block cache + 4MB write buffer
+    // per DB, retained for the DB's lifetime -- with two schema
+    // userdbs plus reverse DBs that is tens of MB of allocated
+    // plateau in a keyboard extension.  Size both to the working set;
+    // lookups are prefix scans over a tiny DB, cache hits beyond
+    // 1MB buy nothing.
+    cache = leveldb::NewLRUCache(1 << 20);
+    options.block_cache = cache;
+    options.write_buffer_size = 1 << 20;
+    options.max_open_files = 32;
     return leveldb::DB::Open(options, file_path.string(), &ptr);
   }
 
   void Release() {
     delete ptr;
     ptr = nullptr;
+    // LevelDB does not own the block cache passed in Options.
+    delete cache;
+    cache = nullptr;
   }
 
   LevelDbCursor* CreateCursor() { return new LevelDbCursor(ptr); }

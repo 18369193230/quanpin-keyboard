@@ -96,7 +96,13 @@ const hash_map<string, double>& abbrev_prior_table() {
     const char* env = std::getenv("RIME_ABBREV_PRIOR_FILE");
     const string path = env ? env : g_abbrev_prior_file;
     if (!path.empty()) {
-      std::ifstream in(path);
+      std::ifstream in(path, std::ios::ate);
+      if (in) {
+        // ~16 bytes/line; reserve once instead of rehash-growing
+        // (transient double bucket array) on first abbrev query.
+        table.reserve(static_cast<size_t>(in.tellg()) / 12);
+        in.seekg(0);
+      }
       string word;
       double value;
       while (in >> word >> value)
@@ -238,6 +244,31 @@ void DictEntryIterator::AddChunk(dictionary::Chunk&& chunk) {
   entry_count_ += chunk.size;
 }
 
+DictEntryIterator DictEntryIterator::Clone() const {
+  DictEntryIterator copy;
+  copy.query_result_->chunks = query_result_->chunks;
+  copy.chunk_index_ = chunk_index_;
+  copy.entry_count_ = entry_count_;
+  copy.filter_ = filter_;
+  return copy;
+}
+
+void DictEntryIterator::TruncateChunks(size_t max_chunks) {
+  auto& chunks = query_result_->chunks;
+  if (max_chunks == 0 || chunk_index_ + max_chunks >= chunks.size())
+    return;
+  std::nth_element(chunks.begin() + chunk_index_,
+                   chunks.begin() + chunk_index_ + max_chunks, chunks.end(),
+                   dictionary::compare_chunk_by_head_element);
+  chunks.resize(chunk_index_ + max_chunks);
+  // nth_element scrambles order; EnrollEntries Peeks the head chunk
+  // before its first Next() re-sorts, so restore best-first here.
+  Sort();
+  entry_count_ = 0;
+  for (const auto& chunk : chunks)
+    entry_count_ += chunk.size - chunk.cursor;
+}
+
 void DictEntryIterator::Sort() {
   auto& chunks = query_result_->chunks;
   // partial-sort remaining chunks, move best match to chunk_index_
@@ -356,9 +387,12 @@ static void lookup_table(Table* table,
                          size_t start_pos,
                          bool predict_word,
                          double initial_credibility,
-                         double abbrev_prior_lambda) {
+                         double abbrev_prior_lambda,
+                         size_t max_table_pops,
+                         size_t max_accessors_per_end) {
   TableQueryResult result;
-  if (!table->Query(syllable_graph, start_pos, &result)) {
+  if (!table->Query(syllable_graph, start_pos, &result, max_table_pops,
+                   max_accessors_per_end)) {
     return;
   }
   // copy result
@@ -415,7 +449,10 @@ an<DictEntryCollector> Dictionary::Lookup(const SyllableGraph& syllable_graph,
                                           const hash_set<string>* blacklist,
                                           bool predict_word,
                                           double initial_credibility,
-                                          double abbrev_prior_lambda) {
+                                          double abbrev_prior_lambda,
+                                          size_t max_chunks_per_end,
+                                          size_t max_table_pops,
+                         size_t max_accessors_per_end) {
   if (!loaded())
     return nullptr;
   auto collector = New<DictEntryCollector>();
@@ -423,12 +460,14 @@ an<DictEntryCollector> Dictionary::Lookup(const SyllableGraph& syllable_graph,
     if (!table->IsOpen())
       continue;
     lookup_table(table.get(), collector.get(), syllable_graph, start_pos,
-                 predict_word, initial_credibility, abbrev_prior_lambda);
+                 predict_word, initial_credibility, abbrev_prior_lambda,
+                 max_table_pops, max_accessors_per_end);
   }
   if (collector->empty())
     return nullptr;
   // for each group of equal code length, sort it and filter words
   for (auto& v : *collector) {
+    v.second.TruncateChunks(max_chunks_per_end);
     v.second.Sort();
     if (blacklist && !blacklist->empty()) {
       v.second.AddFilter([blacklist](an<DictEntry> entry) {

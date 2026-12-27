@@ -214,9 +214,15 @@ class Table : public MappedFile {
   RIME_DLL string GetSyllableById(int syllable_id);
   RIME_DLL TableAccessor QueryWords(int syllable_id);
   RIME_DLL TableAccessor QueryPhrases(const Code& code);
+  // max_pops bounds best-first state expansions (deterministic hard
+  // limit, not a timeout); sentence preparation passes a smaller
+  // budget than the phrase query because it re-walks from every
+  // start position and only enrolls max_homophones per end.
   RIME_DLL bool Query(const SyllableGraph& syll_graph,
                       size_t start_pos,
-                      TableQueryResult* result);
+                      TableQueryResult* result,
+                      size_t max_pops = 60000,
+                      size_t max_accessors_per_end = 0);
   RIME_DLL string GetEntryText(const table::Entry& entry);
 
   uint32_t dict_file_checksum() const;

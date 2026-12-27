@@ -164,26 +164,18 @@ extension KeyboardViewController {
         commitBuffer(clearCalc: false)
         let operators: Set<Character> = [
             "+", "-", "×", "÷", "%", "*", "/"]
-        if calcBuffer.contains("=") {
+        if calcBuffer.contains("="),
+           !(text.count == 1
+             && text.first.map(operators.contains)
+                 == true) {
             // A selected "expr=result" title sits in
-            // the field; continuing with an operator
-            // recalculates from the result, so swap
-            // the title for the bare result first. A
-            // digit starts a fresh calculation and
+            // the field. Continuing with an operator
+            // keeps the whole title and appends to
+            // it ("1365+1365=2730+365"); the earlier
+            // expression is never deleted. Anything
+            // else starts a fresh calculation and
             // leaves the title as field text.
-            if text.count == 1,
-               let ch = text.first,
-               operators.contains(ch) {
-                let result = Calculator.resultPart(
-                    of: calcBuffer)
-                for _ in calcBuffer {
-                    textDocumentProxy.deleteBackward()
-                }
-                textDocumentProxy.insertText(result)
-                calcBuffer = result
-            } else {
-                calcBuffer = ""
-            }
+            calcBuffer = ""
         } else if calcBuffer.isEmpty,
                   text.count == 1,
                   let ch = text.first,

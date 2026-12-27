@@ -19,34 +19,44 @@ enum Calculator {
     /// operator, or an unparseable string offer
     /// nothing -- calculation only claims the strip
     /// on an explicit operator, so digit entry in
-    /// either mode never misfires. Selecting either
-    /// title seeds resultPart as the next left
-    /// operand (recalculation).
+    /// either mode never misfires.
+    ///
+    /// A selected title can keep calculating in
+    /// place: typing an operator after
+    /// "1365+1365=2730" appends to the whole title
+    /// ("1365+1365=2730+365"), never deleting the
+    /// earlier expression. Only the segment after
+    /// the last "=" is evaluated -- it already
+    /// starts from the previous result -- while
+    /// earlier segments must still parse, so a
+    /// malformed chain offers nothing. A title
+    /// with no continuation ("1365+1365=2730")
+    /// offers nothing: its last segment is a bare
+    /// number with no operator.
     static func candidates(
         expression raw: String
     ) -> [String] {
         let expression = raw.hasSuffix("=")
             ? String(raw.dropLast()) : raw
+        let segments = expression.split(
+            separator: "=",
+            omittingEmptySubsequences: false)
+        guard let current = segments.last,
+              segments.dropLast().allSatisfy({
+                  evaluate(String($0)) != nil
+              })
+        else { return [] }
         let operators: Set<Character> = [
             "+", "-", "×", "÷", "%", "*", "/"]
-        guard expression.contains(where: {
+        guard current.contains(where: {
                   operators.contains($0) }),
-              let last = expression.last,
+              let last = current.last,
               last.isNumber || last == ")",
-              let value = evaluate(expression),
+              let value = evaluate(String(current)),
               value.isFinite
         else { return [] }
         let result = format(value)
         return ["\(expression)=\(result)", result]
-    }
-
-    /// The result a selected title carries into the
-    /// next calculation: after the last "=" for
-    /// "expr=result", the title itself otherwise.
-    static func resultPart(of title: String) -> String {
-        guard let eq = title.lastIndex(of: "=")
-        else { return title }
-        return String(title[title.index(after: eq)...])
     }
 
     /// Trailing arithmetic expression in existing

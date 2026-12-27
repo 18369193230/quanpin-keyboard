@@ -129,6 +129,64 @@ enum CandidatePipeline {
         return out
     }
 
+    /// The one "local already has a word"
+    /// definition for the cloud-dict gate, both
+    /// modes (the merge is shared; only the query
+    /// key differs). Local word evidence is an
+    /// exact, sentence, correction or learned row;
+    /// English (incl. the raw-buffer fallback,
+    /// which is present exactly when the engine
+    /// has no reading) and calculator rows are not
+    /// word evidence, or a genuine local gap would
+    /// read as covered.
+    ///
+    /// Tiered by cloud strength: a same-span local
+    /// exact/sentence/learned word blocks any cloud
+    /// word at that span (unchanged). A floor-band
+    /// cloud word (lowEvidence, no server evidence)
+    /// is additionally blocked by any local word
+    /// evidence at all -- correction full coverage,
+    /// a partial-coverage word, a full-coverage
+    /// single -- so it only enters a genuine local
+    /// word gap (partial singles only). The old
+    /// gate recognised only exact/sentence full
+    /// coverage and same-span exact/learned, so
+    /// floor junk （花木蓝 class) entered legally
+    /// beside a local correction （花木兰） or a
+    /// partial word, then finalize's source-blind
+    /// full tier lifted it over the partial word.
+    /// A strong cloud word may still compete with
+    /// a correction, which is a typo guess, not a
+    /// reading of the typed code. Pure form for
+    /// tests; the VC owns pricing and insertion.
+    static func cloudBlockedByLocalEvidence(
+        cloud: Candidate, local: [Candidate],
+        bufferCount: Int
+    ) -> Bool {
+        for cand in local {
+            switch cand.source {
+            case .rimeExact, .rimeSentence,
+                 .rimeCorrection, .learnedPhrase:
+                break
+            case .cloudDict, .english, .calculator:
+                continue
+            }
+            let sameSpan =
+                cand.consumed == cloud.consumed
+            if sameSpan,
+               cand.source != .rimeCorrection {
+                return true
+            }
+            guard cloud.lowEvidence else { continue }
+            if sameSpan
+                || cand.consumed == bufferCount
+                || cand.text.count >= 2 {
+                return true
+            }
+        }
+        return false
+    }
+
     /// Pure predicate form for tests.
     static func invariantHolds(
         _ list: [Candidate], bufferCount: Int

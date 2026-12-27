@@ -143,8 +143,10 @@ class ScriptTranslation : public Translation {
   bool IsNormalSpelling() const;
   bool PrepareCandidate();
   template <class QueryResult>
-  void EnrollEntries(map<int, DictEntryList>& entries_by_end_pos,
-                     const an<QueryResult>& query_result);
+  void EnrollEntries(
+      map<int, DictEntryList>& entries_by_end_pos,
+      const an<QueryResult>& query_result,
+      const function<bool(const an<DictEntry>&)>& accept = nullptr);
   WordGraph PrepareForMakingSentence(Dictionary* dict,
                                      UserDictionary* user_dict);
   an<Sentence> MakeSentence(Dictionary* dict, UserDictionary* user_dict);
@@ -505,9 +507,14 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   bool predict_word = translator_->enable_word_completion() &&
                       start_ + consumed == end_of_input_;
 
-  phrase_ =
-      dict->Lookup(syllable_graph, 0, &translator_->blacklist(), predict_word,
-                   0.0, translator_->abbrev_prior_lambda());
+  static const size_t kPhraseMaxAccessors = [] {
+    const char* env = std::getenv("RIME_PHRASE_MAX_ACCESSORS");
+    return env ? static_cast<size_t>(std::atoi(env)) : size_t{0};
+  }();
+  phrase_ = dict->Lookup(syllable_graph, 0, &translator_->blacklist(),
+                         predict_word, 0.0,
+                         translator_->abbrev_prior_lambda(), 0, 60000,
+                         kPhraseMaxAccessors);
   if (user_dict) {
     const size_t kUnlimitedDepth = 0;
     const size_t kNumSyllablesToPredictWord = 4;
@@ -729,13 +736,16 @@ bool ScriptTranslation::CheckEmpty() {
 template <class QueryResult>
 void ScriptTranslation::EnrollEntries(
     map<int, DictEntryList>& entries_by_end_pos,
-    const an<QueryResult>& query_result) {
+    const an<QueryResult>& query_result,
+    const function<bool(const an<DictEntry>&)>& accept) {
   if (query_result) {
     for (auto& y : *query_result) {
       DictEntryList& homophones = entries_by_end_pos[y.first];
       while (homophones.size() < translator_->max_homophones() &&
              !y.second.exhausted()) {
-        homophones.push_back(y.second.Peek());
+        auto entry = y.second.Peek();
+        if (!accept || accept(entry))
+          homophones.push_back(entry);
         if (!y.second.Next())
           break;
       }
@@ -748,19 +758,70 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
     UserDictionary* user_dict) {
   const int kMaxSyllablesForUserPhraseQuery = 5;
   const auto& syllable_graph = syllabifier_->syllable_graph();
+  // Enroll takes at most max_homophones entries per (start, end);
+  // keeping 4x that many chunks per end bounds the partial sorts in
+  // EnrollEntries and the transient chunk list without starving the
+  // enrollment (a chunk's head is its best entry; 4x headroom covers
+  // blacklist skips and multi-entry chunks).
+  static const size_t kChunkMultiple = [] {
+    const char* env = std::getenv("RIME_CHUNK_MULTIPLE");
+    return env ? static_cast<size_t>(std::atoi(env)) : size_t{4};
+  }();
+  const size_t max_chunks_per_end =
+      static_cast<size_t>(translator_->max_homophones()) * kChunkMultiple;
   WordGraph graph;
   for (const auto& x : syllable_graph.edges) {
     auto& same_start_pos = graph[x.first];
+    static const bool kNoReuse = std::getenv("RIME_PREPARE_NO_REUSE");
+    if (!kNoReuse && x.first == 0 && (phrase_ || user_phrase_)) {
+      // Reuse the start-0 queries Evaluate already ran instead of
+      // re-walking the table/userdb for start 0 (the widest walk).
+      // The phrase query may be predictive and the user query
+      // unlimited-depth; filter to what a fresh Prepare lookup
+      // (predict_word=false, user depth<=5) would have enrolled.
+      if (user_phrase_) {
+        auto reuse = New<UserDictEntryCollector>(*user_phrase_);
+        EnrollEntries(same_start_pos, reuse,
+                      [](const an<DictEntry>& entry) {
+                        return entry && entry->IsExactMatch() &&
+                               entry->code.size() <=
+                                   kMaxSyllablesForUserPhraseQuery;
+                      });
+      }
+      if (phrase_) {
+        auto reuse = New<DictEntryCollector>();
+        for (const auto& y : *phrase_) {
+          auto& cloned = (*reuse)[y.first];
+          cloned = y.second.Clone();
+          cloned.TruncateChunks(max_chunks_per_end);
+        }
+        EnrollEntries(same_start_pos, reuse,
+                      [](const an<DictEntry>& entry) {
+                        return entry && entry->IsExactMatch();
+                      });
+      }
+      continue;
+    }
     if (user_dict) {
       EnrollEntries(same_start_pos,
                     user_dict->Lookup(syllable_graph, x.first,
                                       kMaxSyllablesForUserPhraseQuery));
     }
     // merge lookup results
+    static const size_t kPrepareMaxPops = [] {
+      const char* env = std::getenv("RIME_PREPARE_MAX_POPS");
+      return env ? static_cast<size_t>(std::atoi(env)) : size_t{3000};
+    }();
+    static const size_t kPrepareMaxAccessors = [] {
+      const char* env = std::getenv("RIME_PREPARE_MAX_ACCESSORS");
+      return env ? static_cast<size_t>(std::atoi(env)) : size_t{64};
+    }();
     EnrollEntries(same_start_pos,
                   dict->Lookup(syllable_graph, x.first,
                                &translator_->blacklist(), false, 0.0,
-                               translator_->abbrev_prior_lambda()));
+                               translator_->abbrev_prior_lambda(),
+                               max_chunks_per_end, kPrepareMaxPops,
+                               kPrepareMaxAccessors));
   }
   return graph;
 }

@@ -515,6 +515,38 @@ final class RimePackManager {
             .joined(separator: "\n")
     }
 
+    /// Classification pack table name (manifest id
+    /// rime-wanxiang-extra). Its bundle ships schemas
+    /// referencing it, but reinstalling a base pack
+    /// overwrites the schemas with base copies that
+    /// do not: the pack would stay downloaded yet
+    /// silently unload. Re-adding the reference on
+    /// every schema regeneration keeps it mounted;
+    /// before the pack is downloaded librime skips
+    /// the missing table (packs are optional).
+    static let extraPackName = "wanxiang_extra"
+
+    static func schemaWithExtraPack(
+        _ yaml: String
+    ) -> String {
+        let marker = "- \(extraPackName)"
+        var lines = yaml.split(
+            separator: "\n",
+            omittingEmptySubsequences: false
+        ).map(String.init)
+        guard !lines.contains(where: {
+            $0.trimmingCharacters(in: .whitespaces)
+                == marker
+        }), let anchor = lines.firstIndex(where: {
+            $0.trimmingCharacters(in: .whitespaces)
+                == "- wanxiang_rare"
+        }) else { return yaml }
+        let indent = String(
+            lines[anchor].prefix { $0 == " " })
+        lines.insert(indent + marker, at: anchor + 1)
+        return lines.joined(separator: "\n")
+    }
+
     /// Regenerate both installed schemas from the
     /// current fuzzy switches. Returns false when
     /// no schema is installed yet.
@@ -530,8 +562,9 @@ final class RimePackManager {
             guard let yaml = try? String(
                 contentsOf: url, encoding: .utf8)
             else { continue }
-            let updated = Self.schemaWithFuzzy(
-                yaml, enabled: Settings.fuzzyPinyin)
+            let updated = Self.schemaWithExtraPack(
+                Self.schemaWithFuzzy(
+                    yaml, enabled: Settings.fuzzyPinyin))
             if updated != yaml {
                 try? updated.write(
                     to: url, atomically: true,

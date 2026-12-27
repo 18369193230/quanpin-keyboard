@@ -33,6 +33,16 @@ class RIME_DLL DictEntryIterator : public DictEntryFilterBinder {
   DictEntryIterator& operator=(DictEntryIterator&& other) = default;
 
   void AddChunk(dictionary::Chunk&& chunk);
+  // Deep copy (the default copy shares the chunk list, so consuming
+  // a copy would advance the original's chunk cursors).  Sentence
+  // preparation enrolls from a clone of the start-0 phrase query
+  // instead of re-running the table walk for start 0.
+  DictEntryIterator Clone() const;
+  // Keep only the best `max_chunks` chunks by head-entry weight.
+  // Sentence preparation enrolls at most max_homophones entries per
+  // (start, end); chunks past a generous multiple of that only cost
+  // partial sorts and transient memory.
+  void TruncateChunks(size_t max_chunks);
   void Sort();
   void AddFilter(DictEntryFilter filter) override;
   an<DictEntry> Peek();
@@ -71,13 +81,19 @@ class Dictionary : public Class<Dictionary, const Ticket&> {
   RIME_DLL bool Remove();
   RIME_DLL bool Load();
 
+  // max_chunks_per_end > 0 truncates each end position's chunk list
+  // to that many best-head chunks (sentence preparation only; the
+  // phrase candidate query keeps the full list for the menu).
   RIME_DLL an<DictEntryCollector> Lookup(
       const SyllableGraph& syllable_graph,
       size_t start_pos,
       const hash_set<string>* blacklist = nullptr,
       bool predict_word = false,
       double initial_credibility = 0.0,
-      double abbrev_prior_lambda = 0.0);
+      double abbrev_prior_lambda = 0.0,
+      size_t max_chunks_per_end = 0,
+      size_t max_table_pops = 60000,
+      size_t max_accessors_per_end = 0);
   // if predictive is true, do an expand search with limit,
   // otherwise do an exact match.
   // return num of matching keys.

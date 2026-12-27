@@ -490,6 +490,13 @@ int Syllabifier::BuildSyllableGraph(const string& input,
   // make room for correction edges.
   set<size_t> correction_vertices;
   bool correction_ran = false;
+  bool tail_abbrev_cover = false;
+  // Positions that reach the end via normal/fuzzy edges, and abbrev
+  // landings on a one-abbrev full parse (normal prefix, one abbrev
+  // syllable, normal suffix): the dropped-second-key recovery shape
+  // (typed "ab c ef gh" for ab cd ef gh), kept under tail pruning.
+  set<size_t> suffix_normal_to_end;
+  set<size_t> abbrev_keep_vertices;
   SpellingType last_type_snapshot = kInvalidSpelling;
   if (corrector_ && CorrectionEdgesEnabled() && input.length() >= 2) {
     correction_ran = true;
@@ -516,7 +523,126 @@ int Syllabifier::BuildSyllableGraph(const string& input,
         farthest == input.length() && farthest_type <= kFuzzySpelling;
     bool abbrev_full_parse =
         farthest == input.length() && farthest_type > kFuzzySpelling;
-    bool allow_length_change = !exact_full_parse;
+    // Graph-cut (compute): an in-progress tail -- normal/fuzzy
+    // syllables plus a final abbreviation (shuangpin odd length: the
+    // last syllable's initial only; quanpin "...m") -- used to keep
+    // the whole abbreviation forest (last_type == kAbbreviation in
+    // pruning below) and enable omission/extra at every position,
+    // multiplying retained edges ~10x vs the even-length exact parse
+    // for the same sentence.  The intended parse only needs the tail
+    // abbreviation; internal abbreviation edges are alternative
+    // parses the exact case already prunes.  Jianpin/mixed input has
+    // no normal prefix cover, so its forest is untouched.
+    // Length-changing edits are likewise windowed to the tail (or
+    // the normal-parse break frontier): a dropped/extra key further
+    // back misaligns the following syllables and breaks the normal
+    // parse there, so recovery only needs edits near the break/tail;
+    // generating them at every position is what fed the state
+    // explosion (correction landings at shifted offsets seeding
+    // further edits).  Window is in typed chars from the end /
+    // frontier; RIME_CORR_LC_WINDOW overrides for offline sweeps.
+    set<size_t> normal_reachable{0};
+    size_t normal_frontier = 0;
+    for (const auto& start : graph->edges) {
+      if (!normal_reachable.count(start.first))
+        continue;
+      for (const auto& end : start.second) {
+        for (const auto& spelling : end.second) {
+          if (spelling.second.type <= kFuzzySpelling &&
+              !spelling.second.is_correction) {
+            normal_reachable.insert(end.first);
+            if (end.first > normal_frontier)
+              normal_frontier = end.first;
+            break;
+          }
+        }
+      }
+    }
+    if (!exact_full_parse && farthest == input.length()) {
+      for (const auto& start : graph->edges) {
+        if (start.first == 0 || !normal_reachable.count(start.first))
+          continue;
+        auto end_it = start.second.find(input.length());
+        if (end_it == start.second.end())
+          continue;
+        for (const auto& spelling : end_it->second) {
+          if (spelling.second.type == kAbbreviation) {
+            tail_abbrev_cover = true;
+            break;
+          }
+        }
+        if (tail_abbrev_cover)
+          break;
+      }
+    }
+    if (std::getenv("RIME_CORR_NO_TAIL_PRUNE"))
+      tail_abbrev_cover = false;
+    if (tail_abbrev_cover) {
+      suffix_normal_to_end.insert(input.length());
+      for (auto start = graph->edges.rbegin(); start != graph->edges.rend();
+           ++start) {
+        for (const auto& end : start->second) {
+          if (!suffix_normal_to_end.count(end.first))
+            continue;
+          for (const auto& spelling : end.second) {
+            if (spelling.second.type <= kFuzzySpelling &&
+                !spelling.second.is_correction) {
+              suffix_normal_to_end.insert(start->first);
+              break;
+            }
+          }
+        }
+      }
+      for (const auto& start : graph->edges) {
+        if (!normal_reachable.count(start.first))
+          continue;
+        for (const auto& end : start.second) {
+          if (!suffix_normal_to_end.count(end.first))
+            continue;
+          for (const auto& spelling : end.second) {
+            if (spelling.second.type == kAbbreviation) {
+              abbrev_keep_vertices.insert(end.first);
+              break;
+            }
+          }
+        }
+      }
+    }
+    // Short inputs (<=10 typed chars, a word or two) generate
+    // length-changing edits everywhere -- a typo there is the whole
+    // input, and the inject sets prove early edits must recover.
+    // Long input only pays for the last 6 chars before the tail /
+    // break frontier: a length-changing typo further back misaligns
+    // every following syllable, so it either breaks the normal
+    // parse near the edit (frontier window) or hides behind a run
+    // of coincidentally valid shifted syllables (tail window);
+    // a dropped second key anywhere still recovers through the
+    // one-abbrev parse kept above, which is not windowed.
+    static const size_t kLcWindow = [] {
+      const char* env = std::getenv("RIME_CORR_LC_WINDOW");
+      return env ? static_cast<size_t>(std::atoi(env)) : size_t{6};
+    }();
+    const bool parse_break = farthest < input.length();
+    const size_t lc_window_anchor =
+        parse_break ? normal_frontier : input.length();
+    static const size_t kLcShort = [] {
+      const char* env = std::getenv("RIME_CORR_LC_SHORT");
+      return env ? static_cast<size_t>(std::atoi(env)) : size_t{10};
+    }();
+    const size_t lc_window_start =
+        lc_window_anchor <= kLcShort || lc_window_anchor <= kLcWindow
+            ? 0
+            : lc_window_anchor - kLcWindow;
+    auto allow_length_change_at = [&](const CorrState& state) {
+      if (exact_full_parse)
+        return false;
+      if (state.pos >= lc_window_start)
+        return true;
+      // Past the break, a correction landing chains exact edges; a
+      // systematic second length-changing edit may sit there.
+      return parse_break && state.edits >= 1 &&
+             state.pos >= normal_frontier;
+    };
 
     auto insert_edge = [&](size_t start, size_t end, SyllableId syllable_id,
                            const EdgeProperties& props) -> bool {
@@ -601,6 +727,18 @@ int Syllabifier::BuildSyllableGraph(const string& input,
           SpellingAccessor accessor(prism.QuerySpelling(m.value));
           while (!accessor.exhausted()) {
             EdgeProperties props(accessor.properties());
+            // Under an exact or tail-abbrev cover, internal abbrev
+            // edges are pruned below anyway; inserting them only
+            // seeds correction states at abbrev landings.  A tail
+            // abbrev (end == input length) stays: it is the
+            // in-progress last syllable after a correction landing.
+            if (props.type == kAbbreviation &&
+                (exact_full_parse ||
+                 (tail_abbrev_cover && end_pos < input.length() &&
+                  !suffix_normal_to_end.count(end_pos)))) {
+              accessor.Next();
+              continue;
+            }
             props.end_pos = end_pos;
             if (props.type == kAbbreviation)
               props.credibility += gate_params.abbrev_delta;
@@ -621,7 +759,8 @@ int Syllabifier::BuildSyllableGraph(const string& input,
         continue;
       CorrCandidateMap candidates;
       CorrEnumerator enumerator(input, delimiters_, prism, begin_pos,
-                                state.pending, allow_length_change,
+                                state.pending,
+                                allow_length_change_at(state),
                                 &child_cache,
                                 &graph->corr_dfs_visits,
                                 &graph->corr_truncated);
@@ -696,11 +835,16 @@ int Syllabifier::BuildSyllableGraph(const string& input,
   DLOG(INFO) << "remove stale vertices and edges";
   set<int> good;
   good.insert(farthest);
-  // fuzzy spellings are immune to invalidation by normal spellings
+  // fuzzy spellings are immune to invalidation by normal spellings.
+  // Tail-abbrev cover: prune as if the parse were fuzzy -- internal
+  // abbreviation edges go, only the tail abbreviation (exempted in
+  // the edge loop below) survives.
   SpellingType last_type =
-      correction_ran
-          ? last_type_snapshot
-          : (std::max)(graph->vertices[farthest], kFuzzySpelling);
+      tail_abbrev_cover
+          ? kFuzzySpelling
+          : correction_ran
+                ? last_type_snapshot
+                : (std::max)(graph->vertices[farthest], kFuzzySpelling);
   for (int i = farthest - 1; i >= 0; --i) {
     if (graph->vertices.find(i) == graph->vertices.end())
       continue;
@@ -719,6 +863,12 @@ int Syllabifier::BuildSyllableGraph(const string& input,
           ++k;
           continue;  // Don't care correction edges
         }
+        if (tail_abbrev_cover && k->second.type == kAbbreviation &&
+            (j->first == input.length() ||
+             suffix_normal_to_end.count(j->first))) {
+          ++k;  // tail syllable, or one-abbrev recovery parse
+          continue;
+        }
         if (k->second.type > last_type) {
           j->second.erase(k++);
         } else {
@@ -735,7 +885,8 @@ int Syllabifier::BuildSyllableGraph(const string& input,
         ++j;
       }
     }
-    if ((graph->vertices[i] > last_type && !correction_vertices.count(i)) ||
+    if ((graph->vertices[i] > last_type && !correction_vertices.count(i) &&
+         !abbrev_keep_vertices.count(i)) ||
         graph->edges[i].empty()) {
       DLOG(INFO) << "remove stale vertex at " << i;
       graph->vertices.erase(i);

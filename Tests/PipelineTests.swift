@@ -125,6 +125,135 @@ final class PipelineTests: XCTestCase {
         XCTAssertEqual(idx, [0])
     }
 
+    // Cloud gate: one local-evidence definition.
+    // Floor junk entered legally beside a local
+    // correction or partial word because the gate
+    // recognised only exact/sentence full coverage
+    // and same-span exact/learned.
+    private func gateCand(
+        _ t: String, _ c: Int,
+        _ source: Candidate.Source,
+        floor: Bool = false
+    ) -> Candidate {
+        Candidate(text: t, consumed: c, score: 4000,
+                  source: source, lowEvidence: floor)
+    }
+
+    private func blocked(
+        _ cloud: Candidate, _ local: [Candidate],
+        _ bufferCount: Int
+    ) -> Bool {
+        CandidatePipeline.cloudBlockedByLocalEvidence(
+            cloud: cloud, local: local,
+            bufferCount: bufferCount)
+    }
+
+    func testCloudGate_floor_besideCorrectionFull_blocked() {
+        // Quanpin shape: buffer 8, local correction
+        // 花木兰 full, cloud floor 花木蓝 same span.
+        let floor = gateCand("花木蓝", 8, .cloudDict,
+                             floor: true)
+        XCTAssertTrue(blocked(
+            floor,
+            [gateCand("花木兰", 8, .rimeCorrection)],
+            8))
+        // Shuangpin shape: buffer 6, same relation;
+        // the merge (and gate) is shared by modes.
+        XCTAssertTrue(blocked(
+            gateCand("花慕岚", 6, .cloudDict,
+                     floor: true),
+            [gateCand("花木兰", 6, .rimeCorrection)],
+            6))
+        // Correction full also blocks a floor word
+        // at a shorter span (segment-query prefix).
+        XCTAssertTrue(blocked(
+            gateCand("花木", 5, .cloudDict, floor: true),
+            [gateCand("花木兰", 8, .rimeCorrection)],
+            8))
+    }
+
+    func testCloudGate_floor_besidePartialWord_blocked() {
+        // Local partial word, floor word full: the
+        // old gate let it in and finalize's full
+        // tier lifted it over the partial word.
+        let floorFull = gateCand("花木蓝啊", 10,
+                                 .cloudDict, floor: true)
+        XCTAssertTrue(blocked(
+            floorFull,
+            [gateCand("花木兰", 8, .rimeExact)], 10))
+        // Partial correction word, floor partial at
+        // a different span: still local evidence.
+        XCTAssertTrue(blocked(
+            gateCand("花木", 5, .cloudDict, floor: true),
+            [gateCand("花木兰", 8, .rimeCorrection)],
+            10))
+        // Partial sentence/learned words count too.
+        XCTAssertTrue(blocked(
+            floorFull,
+            [gateCand("花木兰", 8, .rimeSentence)], 10))
+        XCTAssertTrue(blocked(
+            floorFull,
+            [gateCand("花木兰", 8, .learnedPhrase)],
+            10))
+    }
+
+    func testCloudGate_floor_genuineLocalGap_allowed() {
+        // Only partial singles locally: no word at
+        // any span is the gap floor words may fill.
+        // The raw-buffer English fallback (full
+        // coverage, present exactly when the engine
+        // has no reading) and calculator rows are
+        // not word evidence and must not close it.
+        let floor = gateCand("花木蓝", 8, .cloudDict,
+                             floor: true)
+        XCTAssertFalse(blocked(
+            floor,
+            [gateCand("花", 3, .rimeExact),
+             gateCand("华", 3, .rimeExact),
+             gateCand("huamulan", 8, .english,
+                      floor: true),
+             gateCand("8", 8, .calculator)],
+            8))
+        XCTAssertFalse(blocked(floor, [], 8))
+    }
+
+    func testCloudGate_floor_besideFullSingle_blocked() {
+        // Preserves the old exact-full floor block,
+        // now for every evidence source: a full-
+        // coverage single is a local reading.
+        XCTAssertTrue(blocked(
+            gateCand("花木", 2, .cloudDict, floor: true),
+            [gateCand("花", 3, .rimeExact)], 3))
+        XCTAssertTrue(blocked(
+            gateCand("花木", 2, .cloudDict, floor: true),
+            [gateCand("花", 3, .rimeCorrection)], 3))
+    }
+
+    func testCloudGate_strongCloud_unchangedTiers() {
+        // Non-floor cloud: same-span exact/sentence/
+        // learned still blocks (unchanged)...
+        let strong = gateCand("花木蓝", 8, .cloudDict)
+        for source in [Candidate.Source.rimeExact,
+                       .rimeSentence, .learnedPhrase] {
+            XCTAssertTrue(blocked(
+                strong,
+                [gateCand("花木兰", 8, source)], 8))
+        }
+        // ...a correction is a typo guess, so a
+        // strong cloud word for the typed code may
+        // still compete with it, and a partial word
+        // at another span does not block it either:
+        // tightening the floor gate must not make
+        // yellow cloud disappear.
+        XCTAssertFalse(blocked(
+            strong,
+            [gateCand("花木兰", 8, .rimeCorrection)],
+            8))
+        XCTAssertFalse(blocked(
+            gateCand("花木蓝啊", 10, .cloudDict),
+            [gateCand("花木兰", 8, .rimeExact)], 10))
+    }
+
     func testPipeline_alreadyOrdered_unchanged() {
         let list = [cand("什么", 4), cand("甚么", 4),
                     cand("神", 2)]

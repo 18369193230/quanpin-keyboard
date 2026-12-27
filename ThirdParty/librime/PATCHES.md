@@ -84,3 +84,43 @@ OpenCC 可关（ENGINE-DESIGN §1.1「先试 CMake 关掉」），默认 ON
   grammar .gram 缺失时 octagram 无模型、poet 回退，
   不崩。sync_userdb 恢复学习迁移快照
   （`<dict>.userdb.txt`，max-merge 后改名退役）。
+
+## 7. compute-cut（2026-12-27，无存档 diff，改动如下）
+
+奇数长度音节图膨胀与组句准备重复查询（真机 compute-sp<=8
+p95 23.94ms、allocated 平台爬升的 fork 侧机制）：
+
+- `algo/syllabifier.cc`：尾部 abbrev cover（normal/fuzzy 前缀 +
+  末音节 abbrev，如双拼奇数长）时剪枝按 fuzzy 口径，只保留尾部
+  abbrev 边与「单 abbrev 全覆盖」边（normal 前缀 + 一 abbrev +
+  normal 后缀，漏第二键恢复形状）；omission/extra 生成窗口化
+  （输入 ≤10 字全开，长输入只开尾部/断裂前沿前 6 字，漏第二键
+  靠单 abbrev 解析不受窗口限制）。简拼/混输无 normal 前缀
+  cover，森林不动。env 扫参旋钮 `RIME_CORR_LC_WINDOW/_SHORT`、
+  `RIME_CORR_NO_TAIL_PRUNE`。
+- `gear/script_translator.cc`：PrepareForMakingSentence 复用
+  Evaluate 的 start=0 phrase/user 查询（clone + exact/深度过滤，
+  不再重走最宽的表查询）；其余起点 Lookup 带每终点 chunk 上限
+  （4×max_homophones）、accessor 上限 64、table pops 上限 3000。
+  env 旋钮 `RIME_PREPARE_NO_REUSE/_MAX_POPS/_MAX_ACCESSORS`、
+  `RIME_CHUNK_MULTIPLE`、`RIME_PHRASE_MAX_ACCESSORS`（缺省 0=
+  不限，phrase 候选多样性不截）。
+- `dict/dictionary.h/.cc`：DictEntryIterator::Clone（深拷贝
+  chunk 表）/TruncateChunks（每终点 top-k，截后恢复 best-first）；
+  Lookup 透传 chunk/accessor/pops 上限；abbrev 先验表 reserve。
+- `dict/table.h/.cc`：Query 带 max_pops/max_accessors_per_end
+  （每终点 accessor 按 credibility+head weight 留 top-k）；
+  visited 键由 string 改打包整数键（原每 pop 一次堆分配，
+  喂碎片）。
+- `dict/level_db.cc`：LevelDB 显式 block_cache 1MB +
+  write_buffer 1MB + max_open_files 32（默认 8MB+4MB/库常驻，
+  双 schema userdb+reverse 多库叠加 allocated 平台；用户词库
+  工作集远小于此）。cache 所有权在 wrapper，关库后释放。
+
+离线守门（proto-work 同集，set_input）：merge196 rank202
+简拼23 混输5 长简拼4/4 与基线持平，注入 clean355 邻238
+混314 颠270 持平、漏192 插340 各 +1。桌面计时（merge/rank
+句前缀，2 趟取后趟）：双拼奇数 ≤8 avg15.3→3.1ms
+p95 60.4→10.7，奇数 9–15 avg138.8→16.1 p95 378→47.7；
+全拼全长 avg28.0→3.8。奇数 9–15 每查询堆分配量
+29.3MB/476k 次→3.65MB/71k 次（LD_PRELOAD 计数）。保留边奇数 9–15 avg1458→716。

@@ -185,6 +185,33 @@ final class RimePackTests: XCTestCase {
             updated)
     }
 
+    func testSchemaWithExtraPack_survivesBaseSchema() {
+        // Base pack schemas reference only the rare
+        // pack; reinstalling a base must not unmount
+        // the classification pack.
+        let base = """
+        translator:
+          dictionary: wanxiang_qp
+          packs:
+            - wanxiang_rare
+          enable_user_dict: true
+        """
+        let updated =
+            RimePackManager.schemaWithExtraPack(base)
+        XCTAssertTrue(updated.contains(
+            "    - wanxiang_rare\n"
+                + "    - wanxiang_extra\n"))
+        // Idempotent, and a schema without the packs
+        // anchor is left alone.
+        XCTAssertEqual(
+            RimePackManager.schemaWithExtraPack(updated),
+            updated)
+        XCTAssertEqual(
+            RimePackManager.schemaWithExtraPack(
+                "translator: {}"),
+            "translator: {}")
+    }
+
     func testLearningMigration_snapshotAndIdempotent()
         throws {
         let root = FileManager.default.temporaryDirectory

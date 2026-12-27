@@ -570,7 +570,9 @@ const double kPenaltyForAmbiguousSyllable = -2.995732274;
 
 bool Table::Query(const SyllableGraph& syll_graph,
                   size_t start_pos,
-                  TableQueryResult* result) {
+                  TableQueryResult* result,
+                  size_t max_pops,
+                  size_t max_accessors_per_end) {
   if (!result || !index_ || start_pos >= syll_graph.interpreted_length)
     return false;
   result->clear();
@@ -588,8 +590,26 @@ bool Table::Query(const SyllableGraph& syll_graph,
   };
   // Same syllable sequence reached via different edges (exact / abbrev /
   // correction) is one state; keep the best credibility seen.  Without
-  // this, correction edges multiply identical table walks.
-  map<string, double> visited;
+  // this, correction edges multiply identical table walks.  The key is
+  // packed into two words: building a string key per pop heap-allocated
+  // on every state (key length exceeds SSO), feeding allocator
+  // fragmentation on long correction graphs.
+  struct VisitedKey {
+    uint64_t hi = 0;
+    uint64_t lo = 0;
+    bool operator==(const VisitedKey& other) const {
+      return hi == other.hi && lo == other.lo;
+    }
+  };
+  struct VisitedKeyHash {
+    size_t operator()(const VisitedKey& key) const {
+      uint64_t h = key.hi * 0x9e3779b97f4a7c15ULL;
+      h ^= key.lo + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+      return static_cast<size_t>(h);
+    }
+  };
+  boost::unordered_map<VisitedKey, double, VisitedKeyHash> visited;
+  visited.reserve(1024);
   // Best-first by path credibility with a deterministic pop cap:
   // exact/abbrev paths are explored before correction paths, and the
   // cap bounds worst-case table walks on long correction graphs
@@ -603,7 +623,45 @@ bool Table::Query(const SyllableGraph& syll_graph,
       return a.pos > b.pos;
     }
   };
-  const size_t kMaxTableQueryPops = 60000;
+  const size_t kMaxTableQueryPops = max_pops;
+  // Per-end accessor top-k by head score (credibility + head entry
+  // weight): accessors past the cap would only become chunks that
+  // enrollment/menu order never reaches, but each still costs a
+  // chunk (and, for extra-code accessors, a match per long entry)
+  // in Dictionary::Lookup.  0 = unlimited.
+  map<size_t, pair<double, size_t>> accessor_min;  // end -> (score, idx)
+  auto accessor_score = [](const TableAccessor& accessor) {
+    const table::Entry* entry = accessor.entry();
+    return accessor.credibility() + (entry ? entry->weight : -1e30);
+  };
+  auto push_accessor = [&](size_t end_pos, const TableAccessor& accessor) {
+    auto& accessors = (*result)[end_pos];
+    if (max_accessors_per_end == 0 ||
+        accessors.size() < max_accessors_per_end) {
+      accessors.push_back(accessor);
+      return;
+    }
+    double score = accessor_score(accessor);
+    auto it = accessor_min.find(end_pos);
+    if (it == accessor_min.end()) {
+      size_t min_idx = 0;
+      double min_score = accessor_score(accessors[0]);
+      for (size_t i = 1; i < accessors.size(); ++i) {
+        double s = accessor_score(accessors[i]);
+        if (s < min_score) {
+          min_score = s;
+          min_idx = i;
+        }
+      }
+      it = accessor_min.emplace(end_pos, pair<double, size_t>{min_score,
+                                                              min_idx})
+               .first;
+    }
+    if (score <= it->second.first)
+      return;
+    accessors[it->second.second] = accessor;
+    accessor_min.erase(it);  // rescan lazily on next overflow push
+  };
   std::priority_queue<QueryState, vector<QueryState>, QueryStateLess> q;
   q.push(QueryState{start_pos, TableQuery(index_)});
   size_t pops = 0;
@@ -615,16 +673,26 @@ bool Table::Query(const SyllableGraph& syll_graph,
     size_t current_pos = state.pos;
     TableQuery query(state.query);
     {
-      string key;
-      key.append(reinterpret_cast<const char*>(&current_pos),
-                 sizeof(current_pos));
-      key.push_back(static_cast<char>(state.edits));
-      key.push_back(static_cast<char>(state.abbrev > 0 ? 1 : 0));
-      key.push_back(state.pending);
-      key.append(reinterpret_cast<const char*>(&state.sig),
-                 sizeof(state.sig));
-      for (SyllableId id : query.index_code())
-        key.append(reinterpret_cast<const char*>(&id), sizeof(id));
+      // Pack pos/edits/abbrev/pending/sig/index-code (<=3 syllables,
+      // 21 bits each; syllable ids are table indices far below 2^21).
+      VisitedKey key;
+      const Code& index_code = query.index_code();
+      key.hi = static_cast<uint64_t>(current_pos & 0xffff) |
+               (static_cast<uint64_t>(state.edits) << 16) |
+               (static_cast<uint64_t>(state.abbrev > 0 ? 1 : 0) << 18) |
+               (static_cast<uint64_t>(
+                    static_cast<unsigned char>(state.pending))
+                << 19) |
+               (static_cast<uint64_t>(
+                    static_cast<uint32_t>(state.sig))
+                << 27) |
+               (static_cast<uint64_t>(index_code.size()) << 51);
+      if (!index_code.empty())
+        key.lo |= static_cast<uint64_t>(index_code[0] + 1);
+      if (index_code.size() > 1)
+        key.lo |= static_cast<uint64_t>(index_code[1] + 1) << 21;
+      if (index_code.size() > 2)
+        key.lo |= static_cast<uint64_t>(index_code[2] + 1) << 42;
       double credibility = query.credibility_sum();
       auto it = visited.find(key);
       if (it != visited.end() && it->second >= credibility - 1e-9)
@@ -643,7 +711,7 @@ bool Table::Query(const SyllableGraph& syll_graph,
         accessor.corr_pending = state.pending;
         accessor.abbrev_syllables = state.abbrev;
         accessor.corr_first_cost = state.first_cost;
-        (*result)[current_pos].push_back(accessor);
+        push_accessor(current_pos, accessor);
       }
       continue;
     }
@@ -700,7 +768,7 @@ bool Table::Query(const SyllableGraph& syll_graph,
           accessor.corr_first_cost = new_first_cost;
           accessor.abbrev_syllables =
               state.abbrev + (props->type == kAbbreviation ? 1 : 0);
-          (*result)[end_pos].push_back(accessor);
+          push_accessor(end_pos, accessor);
         }
         if (end_pos < syll_graph.interpreted_length &&
             query.Advance(syll_id, next_credibility, delta_quality_len,
