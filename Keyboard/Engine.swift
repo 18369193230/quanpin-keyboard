@@ -96,6 +96,18 @@ extension CloudDictionary {
                 (rank($0), $0.id) < (rank($1), $1.id)
             }
     }
+
+    /// The one CloudDictionary -> RimePackEntry
+    /// conversion (install entry + grammar-check
+    /// catalog share it; field lists must not drift).
+    var rimeEntry: RimePackEntry {
+        RimePackEntry(
+            id: id, name: name, version: version,
+            url: url, sha256: sha256, bytes: bytes,
+            entries: entries, description: description,
+            kind: kind,
+            requiresBaseVersion: requiresBaseVersion)
+    }
 }
 
 final class Engine {
@@ -670,36 +682,16 @@ final class Engine {
             // (hook set by the bridge; nil defers to
             // the next deploy). Same progress channel
             // and dict_versions record as legacy packs.
-            let entry = RimePackEntry(
-                id: dictionary.id, name: dictionary.name,
-                version: dictionary.version,
-                url: dictionary.url,
-                sha256: dictionary.sha256,
-                bytes: dictionary.bytes,
-                entries: dictionary.entries,
-                description: dictionary.description,
-                kind: dictionary.kind,
-                requiresBaseVersion:
-                    dictionary.requiresBaseVersion)
             _ = RimeBridge.shared  // compilePrism hook
-            // Catalog for the grammar/base binding
-            // check inside install: the cached
-            // manifest names the base packs; grammar
-            // installs last, after both bases.
-            let catalog = cachedCatalog()
-                .filter(\.isRime)
-                .map {
-                    RimePackEntry(
-                        id: $0.id, name: $0.name,
-                        version: $0.version, url: $0.url,
-                        sha256: $0.sha256,
-                        bytes: $0.bytes,
-                        entries: $0.entries,
-                        description: $0.description,
-                        kind: $0.kind,
-                        requiresBaseVersion:
-                            $0.requiresBaseVersion)
-                }
+            // Catalog only for the grammar/base
+            // binding check inside install: the
+            // cached manifest names the base packs;
+            // grammar installs last, after both bases.
+            let entry = dictionary.rimeEntry
+            let catalog = entry.isRimeGrammar
+                ? cachedCatalog().filter(\.isRime)
+                    .map(\.rimeEntry)
+                : []
             RimePackManager.shared.install(
                 entry, catalog: catalog,
                 progress: progress,

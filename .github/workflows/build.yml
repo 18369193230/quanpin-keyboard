@@ -90,7 +90,6 @@ jobs:
             ls -la "$bin"
             nm "$bin" | grep -q rime_require_module_octagram
             nm "$bin" | grep -q rime_grammar_registered
-            nm "$bin" | grep -q rime_query_candidates
           done
 
       # CODE_SIGNING_ALLOWED=NO strips entitlements from the

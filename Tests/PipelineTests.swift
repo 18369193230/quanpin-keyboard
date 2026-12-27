@@ -32,6 +32,61 @@ final class PipelineTests: XCTestCase {
             Array(list.prefix(5))).count, 5)
     }
 
+    func testTxir_exactSentence_notBuriedByCorrections() {
+        // 2026-12-27 device: txir (tie chuan) expand
+        // head was correction garbage, exact reading
+        // nowhere. Offline reproduction from the
+        // wanxiang dict weights (ln freq - ln 1e8)
+        // and shipped schema gates: no exact tie-
+        // chuan word exists; one-edit words score
+        // ti xuan -16.5 / tong chuan -16.8 / tiao
+        // chuan -17.1 / tie chuang -18.5. The exact
+        // sentence (tie+chuan) poet weight is -46.2
+        // with grammar inert, exported normalised
+        // (-46.2 + 12*2)/2 = -11.1 by the fork
+        // (candidate_query SentenceExportScore).
+        // Guard: on that exported scale the rerank
+        // blend keeps the exact sentence head even
+        // when the model prefers a correction word
+        // by 3 nats; raw poet weight would bury it
+        // ~29 nats under the corrections.
+        let sentence = Candidate(
+            text: "铁船", consumed: 4, logScore: -11.08,
+            source: .rimeSentence)
+        let corrections = [
+            Candidate(text: "体癣", consumed: 4,
+                      logScore: -16.53,
+                      source: .rimeCorrection),
+            Candidate(text: "同传", consumed: 4,
+                      logScore: -16.81,
+                      source: .rimeCorrection),
+            Candidate(text: "条船", consumed: 4,
+                      logScore: -17.10,
+                      source: .rimeCorrection),
+            Candidate(text: "铁窗", consumed: 4,
+                      logScore: -18.53,
+                      source: .rimeCorrection),
+        ]
+        let list = [sentence] + corrections
+        XCTAssertEqual(
+            CandidatePipeline.finalize(
+                list, bufferCount: 4).first?.text,
+            "铁船")
+        func blend(_ cand: Candidate,
+                   _ logp: Double) -> Double {
+            CandidatePipeline.rerankBlend(
+                engineScore: cand.score, logp: logp,
+                groupMedian: -10, boost: 0,
+                groupMeanBoost: 0)
+        }
+        for correction in corrections {
+            XCTAssertGreaterThan(
+                blend(sentence, -10),
+                blend(correction, -7),
+                "\(correction.text) buried exact sentence")
+        }
+    }
+
     func testPairedSymbol_textAfterCursor_noCompletion() {
         // Cursor mid-sentence: only the typed symbol.
         XCTAssertFalse(CandidatePipeline

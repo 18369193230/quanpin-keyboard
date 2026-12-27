@@ -237,12 +237,12 @@ final class RimePackTests: XCTestCase {
           enable_user_dict: true
         grammar:
           language: wanxiang-lts-zh-hans
-          collocation_max_length: 5
+          collocation_max_length: 7
           collocation_min_length: 2
           collocation_penalty: -12
-          non_collocation_penalty: -12
-          weak_collocation_penalty: -24
-          rear_penalty: -18
+          non_collocation_penalty: -3
+          weak_collocation_penalty: -35
+          rear_penalty: -12
         """
         let updated = RimePackManager.schemaWithExtraPack(
             RimePackManager.schemaWithFuzzy(
@@ -250,7 +250,7 @@ final class RimePackTests: XCTestCase {
         XCTAssertTrue(updated.contains(
             "grammar:\n"
                 + "  language: wanxiang-lts-zh-hans\n"
-                + "  collocation_max_length: 5"))
+                + "  collocation_max_length: 7"))
         XCTAssertTrue(updated.contains(
             "    - wanxiang_rare\n"
                 + "    - wanxiang_soft\n"

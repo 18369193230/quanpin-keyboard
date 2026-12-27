@@ -375,6 +375,38 @@ SessionId Feed(const std::string& schema,
   return id;
 }
 
+// Sentence score on the phrase scale. Poet weight
+// is a sum over components of (word prior +
+// grammar Query), and Query carries a constant
+// penalty per component (collocation -12 /
+// non-collocation -3 in the shipped schema,
+// -13.81 constant when grammar is inert), while a
+// phrase candidate exports its single word prior
+// with no grammar term. Exported raw, a two-word
+// exact sentence sits ~7-29 nats below a one-edit
+// correction word (txir: exact tie-chuan sentence
+// -23.5 grammar-active / -46.2 inert vs tong
+// chuan -16.8), so the Swift rerank blend buried
+// the sentence PrepareCandidate had placed first.
+// Refund the constant per component and average:
+// average word prior + average collocation
+// evidence, comparable to a phrase logScore in
+// the same consumed group. Poet-internal weight
+// is unchanged, so sentence-vs-sentence choice
+// (grammar collocation) is untouched; correction
+// edits inside a sentence still pay through
+// component weights and the poet surcharge,
+// diluted by component count like every other
+// per-component term.
+double SentenceExportScore(double poet_weight,
+                           size_t components) {
+  if (components <= 1) return poet_weight;
+  const double kGrammarConstant = 12.0;
+  return (poet_weight +
+          kGrammarConstant * components) /
+         components;
+}
+
 }  // namespace
 
 extern "C" {
@@ -451,8 +483,12 @@ int32_t rime_query_candidates(const char* schema_c,
           cost += part.corr_first_cost;
           commits = std::max(commits, part.commit_count);
         }
-        if (sentence->components().size() > 1)
+        if (sentence->components().size() > 1) {
           row.source = 1;
+          row.log_score = SentenceExportScore(
+              entry.weight,
+              sentence->components().size());
+        }
       }
       if (edits > 0) {
         row.source = 2;
@@ -467,7 +503,10 @@ int32_t rime_query_candidates(const char* schema_c,
         row.learn_in_score = std::log1p(commits);
         row.learn_pinned = commits >= 3 ? 1 : 0;
       }
-      row.low_evidence = entry.weight < -14.0 ? 1 : 0;
+      // On the exported scale: a sentence's raw
+      // poet weight is always below -14, which
+      // marked every exact sentence low-evidence.
+      row.low_evidence = row.log_score < -14.0 ? 1 : 0;
       std::string intended = entry.intended_code;
       if (auto* sentence =
               dynamic_cast<Sentence*>(genuine.get())) {

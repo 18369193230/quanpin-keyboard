@@ -352,7 +352,7 @@ final class RimePackManager {
 
     func install(
         _ entry: RimePackEntry,
-        catalog: [RimePackEntry] = [],
+        catalog: [RimePackEntry],
         progress: DictionaryDownloader.Progress? = nil,
         completion: @escaping (Result<Void, Error>) -> Void
     ) {

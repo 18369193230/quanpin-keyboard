@@ -516,8 +516,19 @@ string ScriptSyllabifier::GetOriginalSpelling(const Phrase& cand) const {
 
 template <class Ptr, class Iter>
 static bool has_exact_match_phrase(Ptr ptr, Iter iter, size_t consumed) {
+  // Exact means the typed code reads this phrase
+  // with no correction edit. IsExactMatch alone is
+  // only code-length coverage: a one-edit correction
+  // phrase also satisfies it, and treating that as
+  // reliable suppressed sentence composition
+  // entirely (txir = tie chuan has no exact word,
+  // so the exact sentence was never made and the
+  // head was correction garbage: tong chuan / tiao
+  // chuan / ti xuan / tie chuang, 2026-12-27
+  // device screenshot).
   return ptr && iter->first == consumed && !iter->second.exhausted() &&
-         iter->second.Peek()->IsExactMatch();
+         iter->second.Peek()->IsExactMatch() &&
+         iter->second.Peek()->corr_edits == 0;
 }
 
 // ScriptTranslation implementation
@@ -552,12 +563,21 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   if (user_phrase_)
     user_phrase_iter_ = user_phrase_->rbegin();
 
-  // A full-length phrase, exact or one-edit correction, is reliable
-  // evidence for the whole input; sentence composition (which is
-  // always placed first) then only competes when no single word
-  // covers the input.  Upstream treated a correction top phrase as
-  // unreliable and composed a sentence over the correction graph,
-  // which let grammar-collocation garbage outrank the corrected word.
+  // Only an exact full-length phrase is reliable
+  // evidence for the whole input. A one-edit
+  // correction phrase covering the input must not
+  // suppress sentence composition: when no exact
+  // word exists (txir tie chuan), the exact
+  // sentence is the only candidate that reads as
+  // typed, and without it correction neighbours
+  // fill the head. The sentence is placed first
+  // by PrepareCandidate; its exported score is
+  // normalised in candidate_query so the Swift
+  // rerank blend does not bury it under the
+  // correction words it was composed against.
+  // Correction recovery is preserved: the
+  // corrected word stays right behind the exact
+  // sentence, inside the top five.
   bool has_reliable_phrase =
       has_exact_match_phrase(phrase_, phrase_iter_, consumed);
 
