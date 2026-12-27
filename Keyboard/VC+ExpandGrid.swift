@@ -1447,9 +1447,12 @@ extension KeyboardViewController {
         }
     }
 
-    private static let stripFont = UIFont.systemFont(ofSize: 20)
-    private static let stripFontSemibold =
-        UIFont.systemFont(ofSize: 20, weight: .semibold)
+    private static var stripFont: UIFont {
+        CandidateFont.font(weight: .regular)
+    }
+    private static var stripFontSemibold: UIFont {
+        CandidateFont.font(weight: .semibold)
+    }
 
     /// Only touch properties that actually changed, so unchanged
     /// buttons keep their measured intrinsic size.
@@ -1463,7 +1466,9 @@ extension KeyboardViewController {
         if button.currentTitle != title {
             button.setTitle(title, for: .normal)
         }
-        let font = semibold ? Self.stripFontSemibold : Self.stripFont
+        let font = CandidateFont.font(
+            weight: semibold ? .semibold : .regular,
+            title: title)
         if button.titleLabel?.font != font {
             button.titleLabel?.font = font
         }

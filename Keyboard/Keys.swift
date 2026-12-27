@@ -314,6 +314,17 @@ final class KeyButton: UIControl {
         longPressTimer?.invalidate()
         longPressTimer = nil
         hideOptions()
+        // Panel switch on touch-down (123) removes
+        // the key mid-press; without this the cached
+        // panel returns with the key stuck in the
+        // light-gray highlighted state.
+        activeTouch = nil
+        extraTouches.removeAll()
+        if touchDownFired {
+            touchDownFired = false
+            onTouchUp?()
+        }
+        setHighlighted(false)
     }
 
     /// Slightly larger hit area than the visible key, like system
@@ -831,5 +842,7 @@ final class DeleteKey: UIControl {
     func resetTransientState() {
         repeatTimer?.invalidate()
         repeatTimer = nil
+        activeTouch = nil
+        setHighlighted(false)
     }
 }

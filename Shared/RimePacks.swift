@@ -65,8 +65,13 @@ struct RimePackEntry: Codable, Equatable {
     var isRimeBase: Bool { kind == "rime-base" }
     var isRimePack: Bool { kind == "rime-pack" }
     var isRimeGrammar: Bool { kind == "rime-grammar" }
+    /// Font pack rides the same tar channel;
+    /// payload is .ttf + OFL license, installed
+    /// under dicts/fonts/, no prism compile.
+    var isFontPack: Bool { kind == "font-pack" }
     var isRime: Bool {
         isRimeBase || isRimePack || isRimeGrammar
+            || isFontPack
     }
     /// Install order: bases first (prism compile and
     /// pack syllabary depend on them), grammar last.
@@ -457,6 +462,8 @@ final class RimePackManager {
                 && has(".schema.yaml")
         } else if entry.isRimeGrammar {
             ok = has(".gram")
+        } else if entry.isFontPack {
+            ok = has(".ttf")
         } else {
             ok = has(".table.bin")
         }
@@ -464,8 +471,15 @@ final class RimePackManager {
     }
 
     private func destination(
-        for name: String, rimeDir: URL
+        for name: String, rimeDir: URL,
+        entry: RimePackEntry? = nil
     ) -> URL {
+        if entry?.isFontPack == true {
+            return SharedContainer.dictsDirectory()
+                .appendingPathComponent("fonts",
+                                        isDirectory: true)
+                .appendingPathComponent(name)
+        }
         if name.hasSuffix(".table.bin")
             || name.hasSuffix(".reverse.bin")
             || name.hasSuffix(".prism.bin") {
@@ -490,6 +504,12 @@ final class RimePackManager {
         try fm.createDirectory(
             at: rimeDir.appendingPathComponent("build"),
             withIntermediateDirectories: true)
+        if entry.isFontPack {
+            try fm.createDirectory(
+                at: SharedContainer.dictsDirectory()
+                    .appendingPathComponent("fonts"),
+                withIntermediateDirectories: true)
+        }
         try? fm.removeItem(at: prev)
         try fm.createDirectory(
             at: prev, withIntermediateDirectories: true)
@@ -497,7 +517,8 @@ final class RimePackManager {
         do {
             for name in names {
                 let dest = destination(
-                    for: name, rimeDir: rimeDir)
+                    for: name, rimeDir: rimeDir,
+                    entry: entry)
                 if fm.fileExists(atPath: dest.path) {
                     try fm.moveItem(
                         at: dest,
@@ -511,8 +532,10 @@ final class RimePackManager {
             // Fuzzy switches live in the schema text;
             // regenerate before compiling so the prism
             // matches the current settings.
-            regenerateFuzzySchemas(rimeDir: rimeDir)
-            if let compilePrism,
+            if !entry.isFontPack {
+                regenerateFuzzySchemas(rimeDir: rimeDir)
+            }
+            if !entry.isFontPack, let compilePrism,
                !compilePrism(rimeDir) {
                 throw RimePackError.compileFailed
             }
@@ -521,7 +544,8 @@ final class RimePackManager {
             // files drop, version never recorded.
             for name in swapped {
                 let dest = destination(
-                    for: name, rimeDir: rimeDir)
+                    for: name, rimeDir: rimeDir,
+                    entry: entry)
                 try? fm.removeItem(at: dest)
                 let old = prev.appendingPathComponent(name)
                 if fm.fileExists(atPath: old.path) {

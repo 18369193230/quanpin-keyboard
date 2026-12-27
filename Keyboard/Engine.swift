@@ -29,9 +29,10 @@ struct CloudDictionary: Codable {
     var isPoetry: Bool { kind == "poetry" }
     var isEnWords: Bool { kind == "enwords" }
     var isBase: Bool { kind == nil || kind == "base" }
+    var isFontPack: Bool { kind == "font-pack" }
     var isRime: Bool {
         kind == "rime-base" || kind == "rime-pack"
-            || kind == "rime-grammar"
+            || kind == "rime-grammar" || isFontPack
     }
     /// Manifest-driven packs: a new pack of a known
     /// kind needs only a manifest entry, no app

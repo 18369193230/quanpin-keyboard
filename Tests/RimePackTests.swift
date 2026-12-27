@@ -31,6 +31,9 @@ final class RimePackTests: XCTestCase {
            "version":"2026.12.26.1","url":"u","sha256":"",
            "bytes":1,"entries":0,"kind":"rime-grammar",
            "requires_base_version":"2026.12.26.1"},
+          {"id":"ziran-font","name":"生僻字字体",
+           "version":"2026.12.27.1","url":"u","sha256":"",
+           "bytes":1,"entries":16588,"kind":"font-pack"},
           {"id":"future1","name":"未来","version":"1",
            "url":"u","sha256":"","bytes":1,"entries":1,
            "kind":"hologram"}
@@ -41,7 +44,8 @@ final class RimePackTests: XCTestCase {
         XCTAssertEqual(
             catalog?.map(\.id),
             ["rime-wanxiang-quanpin",
-             "rime-wanxiang-grammar"])
+             "rime-wanxiang-grammar",
+             "ziran-font"])
         XCTAssertEqual(
             catalog?.last?.requiresBaseVersion,
             "2026.12.26.1")
@@ -50,13 +54,14 @@ final class RimePackTests: XCTestCase {
         // them bases-first, grammar last.
         let legacy = CloudDictionary.decodeCatalog(
             Data(json.utf8))
-        XCTAssertEqual(legacy?.count, 2)
+        XCTAssertEqual(legacy?.count, 3)
         let pending = CloudDictionary.pendingPacks(
             catalog: legacy ?? [], hasBase: false,
             importedVersion: { _ in nil })
         XCTAssertEqual(
             pending.map(\.id),
             ["rime-wanxiang-quanpin",
+             "ziran-font",
              "rime-wanxiang-grammar"])
     }
 
