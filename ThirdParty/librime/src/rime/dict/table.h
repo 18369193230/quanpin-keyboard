@@ -172,22 +172,36 @@ class TableQuery {
   void Reset();
 
   size_t level() const { return level_; }
-  const Code& index_code() const { return index_code_; }
+  // Materialised on demand (Access paths); the query state itself
+  // is fixed-size so copying it in the best-first table walk is
+  // allocation-free.  Vector-backed state cost four heap
+  // allocations per pushed state -- thousands per keystroke on
+  // correction graphs, feeding both compute time and allocator
+  // fragmentation (device allocated platform).
+  Code index_code() const {
+    Code code;
+    for (size_t i = 0; i < level_; ++i)
+      code.push_back(index_ids_[i]);
+    return code;
+  }
+  SyllableId index_id(size_t i) const { return index_ids_[i]; }
 
   double credibility_sum() const {
-    return credibility_.empty() ? 0 : credibility_.back();
+    return level_ == 0 ? 0 : credibility_[level_ - 1];
   }
   double quality_len_sum() const {
-    return quality_len_.empty() ? 0 : quality_len_.back();
+    return level_ == 0 ? 0 : quality_len_[level_ - 1];
   }
-  size_t last_pos() const { return last_pos_.empty() ? 0 : last_pos_.back(); }
+  size_t last_pos() const {
+    return level_ == 0 ? 0 : last_pos_[level_ - 1];
+  }
 
  protected:
   size_t level_ = 0;
-  Code index_code_;
-  vector<double> credibility_;
-  vector<double> quality_len_;
-  vector<size_t> last_pos_;
+  SyllableId index_ids_[Code::kIndexCodeMaxLength] = {};
+  double credibility_[Code::kIndexCodeMaxLength] = {};
+  double quality_len_[Code::kIndexCodeMaxLength] = {};
+  size_t last_pos_[Code::kIndexCodeMaxLength] = {};
 
  private:
   bool Walk(SyllableId syllable_id);
@@ -222,7 +236,8 @@ class Table : public MappedFile {
                       size_t start_pos,
                       TableQueryResult* result,
                       size_t max_pops = 60000,
-                      size_t max_accessors_per_end = 0);
+                      size_t max_accessors_per_end = 0,
+                      bool exact_only = false);
   RIME_DLL string GetEntryText(const table::Entry& entry);
 
   uint32_t dict_file_checksum() const;

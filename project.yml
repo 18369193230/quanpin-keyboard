@@ -66,8 +66,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bianyuan.shuangpin
-        MARKETING_VERSION: 1.0.91
-        CURRENT_PROJECT_VERSION: 228
+        MARKETING_VERSION: 1.0.92
+        CURRENT_PROJECT_VERSION: 229
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         OTHER_LDFLAGS: "-lc++"
@@ -113,8 +113,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bianyuan.shuangpin.keyboard
-        MARKETING_VERSION: 1.0.91
-        CURRENT_PROJECT_VERSION: 228
+        MARKETING_VERSION: 1.0.92
+        CURRENT_PROJECT_VERSION: 229
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         OTHER_LDFLAGS: "-lc++"

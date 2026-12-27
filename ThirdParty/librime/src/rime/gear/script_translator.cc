@@ -534,7 +534,8 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   }();
   phrase_ = dict->Lookup(syllable_graph, 0, &translator_->blacklist(),
                          predict_word, 0.0,
-                         translator_->abbrev_prior_lambda(), 0, 60000,
+                         translator_->abbrev_prior_lambda(),
+                         []{const char* e=std::getenv("RIME_PHRASE_MAX_CHUNKS");return e?(size_t)std::atoi(e):(size_t)32;}(), 60000,
                          kPhraseMaxAccessors);
   if (user_dict) {
     const size_t kUnlimitedDepth = 0;

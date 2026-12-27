@@ -8,6 +8,49 @@ final class PipelineTests: XCTestCase {
         Candidate(text: t, consumed: c, score: 4000)
     }
 
+    func testRerankHead_correctionHeavy_exactReserved() {
+        // 14 corrections then exact words buried
+        // past the window: half the head is exact,
+        // corrections keep relative order, blend
+        // still decides final order.
+        var list: [Candidate] = (0..<14).map {
+            Candidate(text: "纠\($0)", consumed: 4,
+                      logScore: -8, source: .rimeCorrection)
+        }
+        list += (0..<10).map {
+            Candidate(text: "正\($0)", consumed: 4,
+                      logScore: -9, source: .rimeExact)
+        }
+        let head = CandidatePipeline.rerankHead(list)
+        XCTAssertEqual(head.count, 16)
+        XCTAssertEqual(head.filter {
+            !$0.source.isCorrection
+        }.count, 8)
+        XCTAssertTrue(head.contains { $0.text == "正5" })
+        // Short lists pass through untouched.
+        XCTAssertEqual(CandidatePipeline.rerankHead(
+            Array(list.prefix(5))).count, 5)
+    }
+
+    func testPairedSymbol_textAfterCursor_noCompletion() {
+        // Cursor mid-sentence: only the typed symbol.
+        XCTAssertFalse(CandidatePipeline
+            .shouldCompletePair(contextAfterInput: "字"))
+        XCTAssertFalse(CandidatePipeline
+            .shouldCompletePair(contextAfterInput: "abc"))
+        XCTAssertFalse(CandidatePipeline
+            .shouldCompletePair(contextAfterInput: "）"))
+        // End of text / whitespace after: complete.
+        XCTAssertTrue(CandidatePipeline
+            .shouldCompletePair(contextAfterInput: nil))
+        XCTAssertTrue(CandidatePipeline
+            .shouldCompletePair(contextAfterInput: ""))
+        XCTAssertTrue(CandidatePipeline
+            .shouldCompletePair(contextAfterInput: " 字"))
+        XCTAssertTrue(CandidatePipeline
+            .shouldCompletePair(contextAfterInput: "\n字"))
+    }
+
     func testPipeline_mixedLanes_invariantAndStable() {
         // Engine whole word, singles, beam whole word,
         // English full, partial prefix: full tier keeps

@@ -5,6 +5,7 @@
 // 2011-07-02 GONG Chen <chen.sst@gmail.com>
 //
 #include <cfloat>
+#include <cstdlib>
 #include <cstring>
 #include <algorithm>
 #include <queue>
@@ -106,11 +107,11 @@ bool TableQuery::Advance(SyllableId syllable_id,
   if (!Walk(syllable_id)) {
     return false;
   }
+  credibility_[level_] = credibility_sum() + credibility;
+  quality_len_[level_] = quality_len_sum() + quality_len;
+  last_pos_[level_] = last_pos;
+  index_ids_[level_] = syllable_id;
   ++level_;
-  index_code_.push_back(syllable_id);
-  credibility_.push_back(credibility_sum() + credibility);
-  quality_len_.push_back(quality_len_sum() + quality_len);
-  last_pos_.push_back(last_pos);
   return true;
 }
 
@@ -118,21 +119,11 @@ bool TableQuery::Backdate() {
   if (level_ == 0)
     return false;
   --level_;
-  if (index_code_.size() > level_) {
-    index_code_.pop_back();
-    credibility_.pop_back();
-    quality_len_.pop_back();
-    last_pos_.pop_back();
-  }
   return true;
 }
 
 void TableQuery::Reset() {
   level_ = 0;
-  index_code_.clear();
-  credibility_.clear();
-  quality_len_.clear();
-  last_pos_.clear();
 }
 
 inline static bool node_less(const table::TrunkIndexNode& a,
@@ -197,7 +188,7 @@ TableAccessor TableQuery::Access(SyllableId syllable_id,
         syllable_id >= static_cast<SyllableId>(lv1_index_->size))
       return TableAccessor();
     auto node = &lv1_index_->at[syllable_id];
-    return TableAccessor(add_syllable(index_code_, syllable_id), &node->entries,
+    return TableAccessor(add_syllable(index_code(), syllable_id), &node->entries,
                          credibility, quality_len);
   } else if (level_ == 1 || level_ == 2) {
     auto index = (level_ == 1) ? lv2_index_ : lv3_index_;
@@ -206,12 +197,12 @@ TableAccessor TableQuery::Access(SyllableId syllable_id,
     auto node = find_node(index->begin(), index->end(), syllable_id);
     if (node == index->end())
       return TableAccessor();
-    return TableAccessor(add_syllable(index_code_, syllable_id), &node->entries,
+    return TableAccessor(add_syllable(index_code(), syllable_id), &node->entries,
                          credibility, quality_len);
   } else if (level_ == 3) {
     if (!lv4_index_)
       return TableAccessor();
-    return TableAccessor(index_code_, lv4_index_, credibility, quality_len);
+    return TableAccessor(index_code(), lv4_index_, credibility, quality_len);
   }
   return TableAccessor();
 }
@@ -572,7 +563,8 @@ bool Table::Query(const SyllableGraph& syll_graph,
                   size_t start_pos,
                   TableQueryResult* result,
                   size_t max_pops,
-                  size_t max_accessors_per_end) {
+                  size_t max_accessors_per_end,
+                  bool exact_only) {
   if (!result || !index_ || start_pos >= syll_graph.interpreted_length)
     return false;
   result->clear();
@@ -624,6 +616,32 @@ bool Table::Query(const SyllableGraph& syll_graph,
     }
   };
   const size_t kMaxTableQueryPops = max_pops;
+  // Beam margin pruning (fork): correction paths compete with the
+  // exact parse on one log scale, but exploring every correction
+  // spelling at full width is what made odd-length compute slow
+  // and filled the candidate head with corrections (12/16 on
+  // device).  Staged like fcitx libime: exact paths are explored
+  // first (best-first by credibility), then a correction state /
+  // accessor survives only within a margin of the best exact head
+  // score at the same end position -- wide enough for the context
+  // rerank (bounded model swing ~2.8 nat) to still let context
+  // decide exact vs correction, narrow enough to cut the tail
+  // that could never win.  No exact accessor at that end (true
+  // typo, no legal parse) means no pruning there.  Margin fitted
+  // offline on merge/rank/injection sets; env overrides for sweeps.
+  static const double kCorrMargin = [] {
+    const char* env = std::getenv("RIME_CORR_MARGIN");
+    return env ? std::atof(env) : 6.0;
+  }();
+  static const bool kCorrPruneOff =
+      std::getenv("RIME_CORR_NO_PRUNE") != nullptr;
+  // Optimistic raw entry weight for state upper bounds
+  // (entry->weight scale; observed heads top out ~14).
+  static const double kOptimisticWeight = [] {
+    const char* env = std::getenv("RIME_CORR_OPT_WEIGHT");
+    return env ? std::atof(env) : 15.0;
+  }();
+  map<size_t, double> best_exact_by_end;
   // Per-end accessor top-k by head score (credibility + head entry
   // weight): accessors past the cap would only become chunks that
   // enrollment/menu order never reaches, but each still costs a
@@ -635,6 +653,13 @@ bool Table::Query(const SyllableGraph& syll_graph,
     return accessor.credibility() + (entry ? entry->weight : -1e30);
   };
   auto push_accessor = [&](size_t end_pos, const TableAccessor& accessor) {
+    if (!kCorrPruneOff && accessor.corr_edits == 0 &&
+        accessor.abbrev_syllables == 0) {
+      double score = accessor_score(accessor);
+      auto it = best_exact_by_end.find(end_pos);
+      if (it == best_exact_by_end.end() || score > it->second)
+        best_exact_by_end[end_pos] = score;
+    }
     auto& accessors = (*result)[end_pos];
     if (max_accessors_per_end == 0 ||
         accessors.size() < max_accessors_per_end) {
@@ -676,7 +701,7 @@ bool Table::Query(const SyllableGraph& syll_graph,
       // Pack pos/edits/abbrev/pending/sig/index-code (<=3 syllables,
       // 21 bits each; syllable ids are table indices far below 2^21).
       VisitedKey key;
-      const Code& index_code = query.index_code();
+      const size_t index_code_size = query.level();
       key.hi = static_cast<uint64_t>(current_pos & 0xffff) |
                (static_cast<uint64_t>(state.edits) << 16) |
                (static_cast<uint64_t>(state.abbrev > 0 ? 1 : 0) << 18) |
@@ -686,18 +711,27 @@ bool Table::Query(const SyllableGraph& syll_graph,
                (static_cast<uint64_t>(
                     static_cast<uint32_t>(state.sig))
                 << 27) |
-               (static_cast<uint64_t>(index_code.size()) << 51);
-      if (!index_code.empty())
-        key.lo |= static_cast<uint64_t>(index_code[0] + 1);
-      if (index_code.size() > 1)
-        key.lo |= static_cast<uint64_t>(index_code[1] + 1) << 21;
-      if (index_code.size() > 2)
-        key.lo |= static_cast<uint64_t>(index_code[2] + 1) << 42;
+               (static_cast<uint64_t>(index_code_size) << 51);
+      if (index_code_size > 0)
+        key.lo |= static_cast<uint64_t>(query.index_id(0) + 1);
+      if (index_code_size > 1)
+        key.lo |= static_cast<uint64_t>(query.index_id(1) + 1) << 21;
+      if (index_code_size > 2)
+        key.lo |= static_cast<uint64_t>(query.index_id(2) + 1) << 42;
       double credibility = query.credibility_sum();
       auto it = visited.find(key);
       if (it != visited.end() && it->second >= credibility - 1e-9)
         continue;
       visited[key] = credibility;
+    }
+    if (!kCorrPruneOff && state.edits > 0) {
+      // Upper bound for any completion of this correction state
+      // vs the best exact head at the full interpreted length.
+      auto it = best_exact_by_end.find(syll_graph.interpreted_length);
+      if (it != best_exact_by_end.end() &&
+          query.credibility_sum() + kOptimisticWeight <
+              it->second - kCorrMargin)
+        continue;
     }
     auto index = syll_graph.indices.find(current_pos);
     if (index == syll_graph.indices.end()) {
@@ -719,6 +753,15 @@ bool Table::Query(const SyllableGraph& syll_graph,
       SyllableId syll_id = spellings.first;
       for (auto props : spellings.second) {
         if (props->pending_in != state.pending)
+          continue;
+        // Auxiliary pack tables walk exact/abbrev/fuzzy edges
+        // only (staged correction): the correction graph walk is
+        // graph-sized, not table-sized, so running it per pack
+        // multiplied compute by the pack count (device p95
+        // 23.9 -> 37.3ms when the classification pack mounted).
+        // Correction generation stays on the primary table;
+        // pack words compete exact, context rerank decides.
+        if (exact_only && props->edit_counts)
           continue;
         int new_edits = state.edits + (props->edit_counts ? 1 : 0);
         if (new_edits > kMaxCorrectionEdits)
@@ -780,6 +823,26 @@ bool Table::Query(const SyllableGraph& syll_graph,
           query.Backdate();
         }
       }
+    }
+  }
+  if (!kCorrPruneOff) {
+    // Deterministic share cut, independent of discovery order:
+    // correction accessors beyond the margin of the best exact
+    // head at the same end never become chunks.  Exact/abbrev
+    // accessors and ends without an exact head are untouched.
+    for (auto& v : *result) {
+      auto it = best_exact_by_end.find(v.first);
+      if (it == best_exact_by_end.end())
+        continue;
+      double floor_score = it->second - kCorrMargin;
+      auto& accessors = v.second;
+      accessors.erase(
+          std::remove_if(accessors.begin(), accessors.end(),
+                         [&](const TableAccessor& a) {
+                           return a.corr_edits > 0 &&
+                                  accessor_score(a) < floor_score;
+                         }),
+          accessors.end());
     }
   }
   return !result->empty();

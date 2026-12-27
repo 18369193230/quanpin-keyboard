@@ -88,7 +88,7 @@ extension KeyboardViewController {
         // it does pay for the extra rows; ANE is the
         // normal path.) Promotion from ranks 11-16 into
         // the top 10 is gated below.
-        let head = Array(candidates.prefix(16))
+        let head = CandidatePipeline.rerankHead(candidates)
         // Prefer the cached context; only read the host once
         // when nothing is cached yet. Only the last sentence
         // conditions the rerank: earlier sentences are topic

@@ -187,6 +187,58 @@ enum CandidatePipeline {
         return false
     }
 
+    /// Rerank head selection (2026-12-27): the
+    /// engine head can be correction-heavy (12/16
+    /// on device), burying exact words past the
+    /// rerank window so context never gets to
+    /// decide exact vs correction.  Reserve half
+    /// the head for non-correction candidates
+    /// (exact/sentence/learned/English/cloud),
+    /// pulling them up from beyond the window;
+    /// relative order inside each class is kept
+    /// and the blend still decides final order --
+    /// this is admission to context scoring, not
+    /// exact priority.
+    static func rerankHead(
+        _ list: [Candidate], limit: Int = 16
+    ) -> [Candidate] {
+        guard list.count > limit else { return list }
+        var head = Array(list.prefix(limit))
+        let reserve = limit / 2
+        var exactInHead = head.filter {
+            !$0.source.isCorrection
+        }.count
+        guard exactInHead < reserve else { return head }
+        for cand in list.dropFirst(limit)
+        where !cand.source.isCorrection {
+            if exactInHead >= reserve { break }
+            if head.contains(where: {
+                $0.text == cand.text
+                    && $0.consumed == cand.consumed
+            }) { continue }
+            // Replace the lowest-ranked correction.
+            guard let at = head.lastIndex(where: {
+                $0.source.isCorrection
+            }) else { break }
+            head[at] = cand
+            exactInHead += 1
+        }
+        return head
+    }
+
+    /// Paired-symbol completion gate (2026-12-27
+    /// user detail): with text after the cursor the
+    /// closing half would land mid-sentence, so only
+    /// the typed symbol is inserted.  Whitespace or
+    /// a newline after the cursor still completes.
+    static func shouldCompletePair(
+        contextAfterInput: String?
+    ) -> Bool {
+        guard let first = contextAfterInput?.first
+        else { return true }
+        return first.isWhitespace
+    }
+
     /// Pure predicate form for tests.
     static func invariantHolds(
         _ list: [Candidate], bufferCount: Int

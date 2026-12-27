@@ -1571,6 +1571,15 @@ extension KeyboardViewController {
     /// Insert a symbol, auto-completing paired symbols: typing the
     /// left half inserts both halves with the cursor in the middle.
     func insertPairedSymbol(_ symbol: String) {
+        // Text after the cursor: no pair completion,
+        // insert only what was typed.
+        guard CandidatePipeline.shouldCompletePair(
+            contextAfterInput: textDocumentProxy
+                .documentContextAfterInput)
+        else {
+            textDocumentProxy.insertText(symbol)
+            return
+        }
         let closing: [String: String] = [
             "\"": "\"", "'": "'", "“": "”", "‘": "’",
             "《": "》", "「": "」", "『": "』", "（": "）",

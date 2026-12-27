@@ -124,3 +124,28 @@ p95 23.94ms、allocated 平台爬升的 fork 侧机制）：
 p95 60.4→10.7，奇数 9–15 avg138.8→16.1 p95 378→47.7；
 全拼全长 avg28.0→3.8。奇数 9–15 每查询堆分配量
 29.3MB/476k 次→3.65MB/71k 次（LD_PRELOAD 计数）。保留边奇数 9–15 avg1458→716。
+
+## 8. aux-exact + corr-margin（2026-12-27，无存档 diff）
+
+真机 1.0.91 compute-sp<=8 p95 37.25ms（1.0.89 为 23.39）+
+纠错占候选头 12/16。根源：纠错图走法是图大小驱动、与表大小
+无关，分类包挂载后三张表（主/生僻/分类）每键各走一遍全图；
+桌面三表模拟 avg 1.72→6.57ms、p95 5.4→27.2。
+
+- `dict/dictionary.cc` + `dict/table.h/.cc`：辅助包表只走
+  exact/abbrev/fuzzy 边（分阶段纠错，fcitx libime 口径），
+  纠错生成只在主表；包词 exact 竞争、上下文 rerank 决定。
+  三表模拟 avg 2.28、p95 6.92。env `RIME_AUX_FULL_WALK` 关。
+- `dict/table.cc`：beam margin 剪枝——纠错 accessor 只保留在
+  同终点最佳 exact 头分 6 nat 内（上下文 rerank 有界摆幅
+  ~5.5 nat 内仍可翻盘），无 exact 头的终点不剪（真打错全开）；
+  纠错状态上界剪枝同 margin。纠错头占比 11.9→10.1/16，
+  离线 merge/rank 首选各 +1，注入 neighbor top1 239（关剪枝
+  243）、clean 357（356）。env `RIME_CORR_MARGIN/_NO_PRUNE`。
+- `dict/table.h/.cc`：TableQuery 状态改固定数组，拷贝零分配
+  （原每状态 4 个 vector 堆分配，喂 compute 与碎片）。
+- `gear/script_translator.cc`：Evaluate 主查询 chunk 上限
+  32/终点（与组句准备同口径，原不限）。env
+  `RIME_PHRASE_MAX_CHUNKS`。
+- Swift 侧（非 fork）：rerank head 保底半数非纠错候选，
+  exact 不被纠错埋出上下文评分窗；成对符号光标后有字不补全。

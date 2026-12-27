@@ -389,10 +389,11 @@ static void lookup_table(Table* table,
                          double initial_credibility,
                          double abbrev_prior_lambda,
                          size_t max_table_pops,
-                         size_t max_accessors_per_end) {
+                         size_t max_accessors_per_end,
+                         bool exact_only) {
   TableQueryResult result;
   if (!table->Query(syllable_graph, start_pos, &result, max_table_pops,
-                   max_accessors_per_end)) {
+                   max_accessors_per_end, exact_only)) {
     return;
   }
   // copy result
@@ -407,6 +408,8 @@ static void lookup_table(Table* table,
               a.extra_code(), 0, syllable_graph, end_pos, predict_word,
               a.corr_edits, a.corr_sig, a.corr_pending);
           if (!match.success)
+            continue;
+          if (exact_only && match.edits > 0)
             continue;
           size_t matching_code_size = a.index_code().size() + match.depth;
           dictionary::Chunk chunk{table, a.code(), a.entry(),
@@ -456,12 +459,19 @@ an<DictEntryCollector> Dictionary::Lookup(const SyllableGraph& syllable_graph,
   if (!loaded())
     return nullptr;
   auto collector = New<DictEntryCollector>();
-  for (const auto& table : tables_) {
+  for (size_t i = 0; i < tables_.size(); ++i) {
+    const auto& table = tables_[i];
     if (!table->IsOpen())
       continue;
+    // Primary table full correction walk; auxiliary packs
+    // exact-only (see Table::Query).  Env kill-switch for
+    // offline A/B.
+    static const bool kAuxFullWalk =
+        std::getenv("RIME_AUX_FULL_WALK") != nullptr;
     lookup_table(table.get(), collector.get(), syllable_graph, start_pos,
                  predict_word, initial_credibility, abbrev_prior_lambda,
-                 max_table_pops, max_accessors_per_end);
+                 max_table_pops, max_accessors_per_end,
+                 i > 0 && !kAuxFullWalk);
   }
   if (collector->empty())
     return nullptr;
