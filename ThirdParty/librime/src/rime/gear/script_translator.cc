@@ -225,6 +225,27 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
                           &correction_gate_.transpose_slope) |
         config->GetDouble(name_space_ + "/correction_abbrev_delta",
                           &correction_gate_.abbrev_delta);
+    // Fitted floor for the exact-parse gate (transpose/confusion): when
+    // the typed input already parses as a legal word, a correction must
+    // pay extra beyond its edit cost, or a ~10x more frequent neighbour
+    // word steals first place (shuangpin muzi: 母子 lost to transposed
+    // 美食).  Same principle as fcitx libime's staged correction with
+    // distance thresholds (transposition correction off for shuangpin)
+    // and upstream librime's correction penalty log(0.01) = -4.61 nat
+    // vs fuzzy log(0.5): exact legal parses are kept by default in the
+    // noisy channel, correction wins only on strong evidence.  Values
+    // fitted offline on the injection set (clean/merge/rank held,
+    // transpose/confusion recovery kept, muzi back to #1); schema may
+    // raise them, <= 0 means "use the floor" so shipped dictionary
+    // packs (gate = 0) need no re-download.  Note cross-syllable
+    // transposition pays this gate on both syllable edges (effective
+    // 1.2 nat) -- that double charge is part of the fitted pricing,
+    // do not "fix" it in isolation.
+    if (correction_gate_.transpose <= 0.0)
+      correction_gate_.transpose = 0.6;
+    if (correction_gate_.confusion <= 0.0)
+      correction_gate_.confusion = 0.3;
+    has_correction_gate_ = true;
     // Abbrev (jianpin) prior reweighting: per-schema lambda (0 = off,
     // e.g. shuangpin) + prior table file in the user data dir.
     config->GetDouble(name_space_ + "/abbrev_prior_lambda",
