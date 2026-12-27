@@ -47,7 +47,7 @@ final class RimePackTests: XCTestCase {
              "rime-wanxiang-grammar",
              "ziran-font"])
         XCTAssertEqual(
-            catalog?.last?.requiresBaseVersion,
+            catalog?[1].requiresBaseVersion,
             "2026.12.26.1")
         // The app decoder drops the legacy base kind
         // and keeps rime entries; pendingPacks routes
