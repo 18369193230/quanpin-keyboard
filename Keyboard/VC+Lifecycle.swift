@@ -375,7 +375,7 @@ extension KeyboardViewController {
            !buffer.isEmpty {
             scheduleCandidateRefresh()
         }
-        // One librime fork ranks both modes (schema
+        // Upstream librime ranks both modes (schema
         // per mode), so there is no inactive engine
         // to release on a mode switch. Both reload
         // checks run every appear: Engine's substrate

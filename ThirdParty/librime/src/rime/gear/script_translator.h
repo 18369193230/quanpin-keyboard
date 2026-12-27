@@ -11,7 +11,6 @@
 #include <rime/translation.h>
 #include <rime/translator.h>
 #include <rime/algo/algebra.h>
-#include <rime/algo/syllabifier.h>
 #include <rime/gear/memory.h>
 #include <rime/gear/translator_commons.h>
 
@@ -53,9 +52,6 @@ class ScriptTranslator : public Translator,
   bool enable_word_completion() const { return enable_word_completion_; }
   int max_word_length() const { return max_word_length_; }
   int core_word_length() const;
-  const CorrectionGate& correction_gate() const { return correction_gate_; }
-  double abbrev_prior_lambda() const { return abbrev_prior_lambda_; }
-  bool has_correction_gate() const { return has_correction_gate_; }
 
  protected:
   int max_homophones_ = 1;
@@ -64,14 +60,7 @@ class ScriptTranslator : public Translator,
   int core_word_length_ = 0;
   bool always_show_comments_ = false;
   bool enable_correction_ = false;
-  // Fork correction edges, decoupled from upstream enable_correction
-  // (whose ToleranceSearch path the fork removed).  Defaults to
-  // enable_correction_ when translator/enable_correction_edges is absent.
-  bool enable_correction_edges_ = false;
   bool enable_word_completion_ = false;
-  CorrectionGate correction_gate_;
-  double abbrev_prior_lambda_ = 0.0;
-  bool has_correction_gate_ = false;
   the<Corrector> corrector_;
   the<Poet> poet_;
   vector<an<Phrase>> queue_;

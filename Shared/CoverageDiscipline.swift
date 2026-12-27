@@ -10,14 +10,14 @@ enum CoverageDiscipline {
     /// The invariant, stated once: no full-coverage
     /// candidate ever sits behind a partial-coverage
     /// one. Full coverage is consumed == bufferCount,
-    /// whatever the source -- exact, clean-beam
-    /// composition, fuzzy, corrected, cloud, raw/mixed
-    /// English, learned pin. Partial is everything
+    /// whatever the source -- exact, sentence
+    /// composition, cloud, raw/mixed English,
+    /// learned pin. Partial is everything
     /// else (single chars, prefix words, completions
     /// past the buffer, unknown rows). Stable two-tier
     /// partition: ranked order inside a tier is
     /// untouched, so deliberate placements (English
-    /// second, learned pin, correction at the head)
+    /// second, learned pin at the head)
     /// survive; singles stay in the list after every
     /// whole word, fully reachable in the expand grid.
     ///

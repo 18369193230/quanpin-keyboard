@@ -9,8 +9,6 @@
 #ifndef RIME_PRISM_H_
 #define RIME_PRISM_H_
 
-#include <mutex>
-#include <unordered_map>
 #include <darts.h>
 #include <rime/common.h>
 #include <rime/algo/spelling.h>
@@ -87,17 +85,6 @@ class Prism : public MappedFile {
                              size_t limit);
   SpellingAccessor QuerySpelling(SyllableId spelling_id);
 
-  // Read-only trie traversal for correction-edge expansion: enumerate the
-  // child transitions of a double-array node.  Node 0 is the root.
-  // value is the spelling id if the child node terminates a spelling,
-  // else -1.
-  struct Child {
-    char ch;
-    size_t node_pos;
-    int value;
-  };
-  RIME_DLL void Children(size_t node_pos, vector<Child>* result) const;
-
   RIME_DLL size_t array_size() const;
 
   uint32_t dict_file_checksum() const;
@@ -105,10 +92,6 @@ class Prism : public MappedFile {
   Darts::DoubleArray& trie() const { return *trie_; }
 
  protected:
-  // Child-transition cache for correction expansion; the trie is
-  // immutable after Load/Build, so entries never invalidate.
-  mutable std::mutex child_cache_mutex_;
-  mutable std::unordered_map<size_t, vector<Child>> child_cache_;
   the<Darts::DoubleArray> trie_;
   prism::Metadata* metadata_ = nullptr;
   prism::SpellingMap* spelling_map_ = nullptr;

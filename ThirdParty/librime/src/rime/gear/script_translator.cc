@@ -7,7 +7,6 @@
 // 2011-07-10 GONG Chen <chen.sst@gmail.com>
 //
 #include <algorithm>
-#include <cstdlib>
 #include <stack>
 #include <cmath>
 #include <boost/algorithm/string/join.hpp>
@@ -20,7 +19,6 @@
 #include <rime/engine.h>
 #include <rime/language.h>
 #include <rime/schema.h>
-#include <rime/service.h>
 #include <rime/translation.h>
 #include <rime/algo/syllabifier.h>
 #include <rime/dict/corrector.h>
@@ -92,9 +90,6 @@ class ScriptSyllabifier : public PhraseSyllabifier {
     if (corrector) {
       syllabifier_.EnableCorrection(corrector);
     }
-    if (translator->has_correction_gate()) {
-      syllabifier_.SetCorrectionGate(translator->correction_gate());
-    }
   }
 
   virtual Spans Syllabify(const Phrase* phrase);
@@ -143,10 +138,8 @@ class ScriptTranslation : public Translation {
   bool IsNormalSpelling() const;
   bool PrepareCandidate();
   template <class QueryResult>
-  void EnrollEntries(
-      map<int, DictEntryList>& entries_by_end_pos,
-      const an<QueryResult>& query_result,
-      const function<bool(const an<DictEntry>&)>& accept = nullptr);
+  void EnrollEntries(map<int, DictEntryList>& entries_by_end_pos,
+                     const an<QueryResult>& query_result);
   WordGraph PrepareForMakingSentence(Dictionary* dict,
                                      UserDictionary* user_dict);
   an<Sentence> MakeSentence(Dictionary* dict, UserDictionary* user_dict);
@@ -176,10 +169,7 @@ class ScriptTranslation : public Translation {
   DictEntryCollector::reverse_iterator phrase_iter_;
   UserDictEntryCollector::reverse_iterator user_phrase_iter_;
 
-  // Correction candidates compete by score on the unified log scale;
-  // no small lane quota (upstream 4) that would hide a correctly priced
-  // correction below exact candidates it outranks on merit alone.
-  const size_t max_corrections_ = 64;
+  const size_t max_corrections_ = 4;
   size_t correction_count_ = 0;
   int max_sentences_ = 1;
   double sentence_cutoff_threshold_ = 0.1;
@@ -200,82 +190,14 @@ ScriptTranslator::ScriptTranslator(const Ticket& ticket)
     config->GetBool(name_space_ + "/always_show_comments",
                     &always_show_comments_);
     config->GetBool(name_space_ + "/enable_correction", &enable_correction_);
-    enable_correction_edges_ = enable_correction_;
-    config->GetBool(name_space_ + "/enable_correction_edges",
-                    &enable_correction_edges_);
     if (!config->GetBool(name_space_ + "/enable_word_completion",
                          &enable_word_completion_)) {
       enable_word_completion_ = enable_completion_;
     }
     config->GetInt(name_space_ + "/max_homophones", &max_homophones_);
-    // Correction-edge gate pricing (fork, ENGINE-DESIGN §2.1 config面):
-    // per-schema constants, mechanism in syllabifier.cc.
-    has_correction_gate_ =
-        config->GetDouble(name_space_ + "/correction_gate_neighbor",
-                          &correction_gate_.neighbor) |
-        config->GetDouble(name_space_ + "/correction_gate_confusion",
-                          &correction_gate_.confusion) |
-        config->GetDouble(name_space_ + "/correction_gate_transpose",
-                          &correction_gate_.transpose) |
-        config->GetDouble(name_space_ + "/correction_gate_abbrev",
-                          &correction_gate_.abbrev) |
-        config->GetDouble(name_space_ + "/correction_gate_len_slope",
-                          &correction_gate_.len_slope) |
-        config->GetDouble(name_space_ + "/correction_gate_transpose_slope",
-                          &correction_gate_.transpose_slope) |
-        config->GetDouble(name_space_ + "/correction_abbrev_delta",
-                          &correction_gate_.abbrev_delta);
-    // Exact-parse gate floors, priced to open-source correction
-    // scales instead of fitted constants (2026-12-27, zhao shi:
-    // correction words at 2.3 nat total buried the exact reading).
-    // fcitx libime (constants.h, pinyindictionary.cpp): neighbour
-    // correction factor 10 x log10(0.5) = 2^-10 per syllable
-    // (6.93 nat); advanced typo (transposition) factor 5 (3.47 nat);
-    // fuzzy factor 1 (0.69 nat).  librime upstream correction is
-    // log(0.01) = 4.61 nat flat.  When the typed input already
-    // parses exact, a substitution edit must pay the libime
-    // correction price in total (base cost + gate): neighbour
-    // 3.2 + 2.5 (schema) already sits between the two; confusion
-    // was 2.0 + 0.3, below both, raised to upstream: 2.0 + 2.61.  Transposition pays the
-    // advanced-typo price: 1.6 + 2 x 0.94 (cross-syllable edges
-    // charge the gate twice).  Omission/extra ride the neighbour
-    // gate, landing above upstream's 4.61.  Schema may raise any
-    // gate; below-floor values (shipped packs carry
-    // confusion/transpose 0) are raised to the floor so no pack
-    // re-download is needed.  No exact parse: gate open, base
-    // costs keep true-typo recovery (libime visibility filter
-    // equivalent: correction only competes near exact).
-    if (correction_gate_.neighbor < 1.41)
-      correction_gate_.neighbor = 1.41;
-    if (correction_gate_.transpose < 0.94)
-      correction_gate_.transpose = 0.94;
-    if (correction_gate_.confusion < 2.61)
-      correction_gate_.confusion = 2.61;
-    has_correction_gate_ = true;
-    // Abbrev (jianpin) prior reweighting: per-schema lambda (0 = off,
-    // e.g. shuangpin) + prior table file in the user data dir.
-    config->GetDouble(name_space_ + "/abbrev_prior_lambda",
-                      &abbrev_prior_lambda_);
-    string abbrev_prior_file;
-    if (config->GetString(name_space_ + "/abbrev_prior_file",
-                          &abbrev_prior_file)) {
-      // Resolve relative to the user data directory.
-      SetAbbrevPriorFile(
-          (Service::instance().deployer().user_data_dir / abbrev_prior_file)
-              .string());
-    }
-    double abbrev_prior_frac_pow = 4.0;
-    if (config->GetDouble(name_space_ + "/abbrev_prior_frac_pow",
-                          &abbrev_prior_frac_pow))
-      SetAbbrevPriorFracPow(abbrev_prior_frac_pow);
-    if (const char* env = std::getenv("RIME_ABBREV_PRIOR_LAMBDA"))
-      abbrev_prior_lambda_ = std::atof(env);
     poet_.reset(new Poet(language(), config));
   }
-  // The corrector object is only a gate token for the fork correction
-  // edges (syllabifier never calls ToleranceSearch); create it when the
-  // edges are on, regardless of upstream enable_correction.
-  if (enable_correction_edges_) {
+  if (enable_correction_) {
     if (auto* corrector = Corrector::Require("corrector")) {
       corrector_.reset(corrector->Create(ticket));
     }
@@ -522,19 +444,8 @@ string ScriptSyllabifier::GetOriginalSpelling(const Phrase& cand) const {
 
 template <class Ptr, class Iter>
 static bool has_exact_match_phrase(Ptr ptr, Iter iter, size_t consumed) {
-  // Exact means the typed code reads this phrase
-  // with no correction edit. IsExactMatch alone is
-  // only code-length coverage: a one-edit correction
-  // phrase also satisfies it, and treating that as
-  // reliable suppressed sentence composition
-  // entirely (txir = tie chuan has no exact word,
-  // so the exact sentence was never made and the
-  // head was correction garbage: tong chuan / tiao
-  // chuan / ti xuan / tie chuang, 2026-12-27
-  // device screenshot).
   return ptr && iter->first == consumed && !iter->second.exhausted() &&
-         iter->second.Peek()->IsExactMatch() &&
-         iter->second.Peek()->corr_edits == 0;
+         iter->second.Peek()->IsExactMatch();
 }
 
 // ScriptTranslation implementation
@@ -545,15 +456,8 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   bool predict_word = translator_->enable_word_completion() &&
                       start_ + consumed == end_of_input_;
 
-  static const size_t kPhraseMaxAccessors = [] {
-    const char* env = std::getenv("RIME_PHRASE_MAX_ACCESSORS");
-    return env ? static_cast<size_t>(std::atoi(env)) : size_t{0};
-  }();
-  phrase_ = dict->Lookup(syllable_graph, 0, &translator_->blacklist(),
-                         predict_word, 0.0,
-                         translator_->abbrev_prior_lambda(),
-                         []{const char* e=std::getenv("RIME_PHRASE_MAX_CHUNKS");return e?(size_t)std::atoi(e):(size_t)32;}(), 60000,
-                         kPhraseMaxAccessors);
+  phrase_ =
+      dict->Lookup(syllable_graph, 0, &translator_->blacklist(), predict_word);
   if (user_dict) {
     const size_t kUnlimitedDepth = 0;
     const size_t kNumSyllablesToPredictWord = 4;
@@ -569,26 +473,19 @@ bool ScriptTranslation::Evaluate(Dictionary* dict, UserDictionary* user_dict) {
   if (user_phrase_)
     user_phrase_iter_ = user_phrase_->rbegin();
 
-  // Only an exact full-length phrase is reliable
-  // evidence for the whole input. A one-edit
-  // correction phrase covering the input must not
-  // suppress sentence composition: when no exact
-  // word exists (txir tie chuan), the exact
-  // sentence is the only candidate that reads as
-  // typed, and without it correction neighbours
-  // fill the head. The sentence is placed first
-  // by PrepareCandidate; its exported score is
-  // normalised in candidate_query so the Swift
-  // rerank blend does not bury it under the
-  // correction words it was composed against.
-  // Correction recovery is preserved: the
-  // corrected word stays right behind the exact
-  // sentence, inside the top five.
+  auto is_correction_match = [&](auto& iter_pair, size_t len) {
+    if (iter_pair.first != len || iter_pair.second.exhausted())
+      return false;
+    return syllabifier_->IsCorrection(iter_pair.second.Peek()->code, len);
+  };
+
   bool has_reliable_phrase =
-      has_exact_match_phrase(phrase_, phrase_iter_, consumed);
+      has_exact_match_phrase(phrase_, phrase_iter_, consumed) &&
+      !is_correction_match(*phrase_iter_, consumed);
 
   bool has_reliable_user_phrase =
-      has_exact_match_phrase(user_phrase_, user_phrase_iter_, consumed);
+      has_exact_match_phrase(user_phrase_, user_phrase_iter_, consumed) &&
+      !is_correction_match(*user_phrase_iter_, consumed);
 
   bool has_at_least_two_syllables = syllable_graph.edges.size() >= 2;
   DLOG(INFO) << "consumed: " << consumed
@@ -784,16 +681,13 @@ bool ScriptTranslation::CheckEmpty() {
 template <class QueryResult>
 void ScriptTranslation::EnrollEntries(
     map<int, DictEntryList>& entries_by_end_pos,
-    const an<QueryResult>& query_result,
-    const function<bool(const an<DictEntry>&)>& accept) {
+    const an<QueryResult>& query_result) {
   if (query_result) {
     for (auto& y : *query_result) {
       DictEntryList& homophones = entries_by_end_pos[y.first];
       while (homophones.size() < translator_->max_homophones() &&
              !y.second.exhausted()) {
-        auto entry = y.second.Peek();
-        if (!accept || accept(entry))
-          homophones.push_back(entry);
+        homophones.push_back(y.second.Peek());
         if (!y.second.Next())
           break;
       }
@@ -806,70 +700,17 @@ WordGraph ScriptTranslation::PrepareForMakingSentence(
     UserDictionary* user_dict) {
   const int kMaxSyllablesForUserPhraseQuery = 5;
   const auto& syllable_graph = syllabifier_->syllable_graph();
-  // Enroll takes at most max_homophones entries per (start, end);
-  // keeping 4x that many chunks per end bounds the partial sorts in
-  // EnrollEntries and the transient chunk list without starving the
-  // enrollment (a chunk's head is its best entry; 4x headroom covers
-  // blacklist skips and multi-entry chunks).
-  static const size_t kChunkMultiple = [] {
-    const char* env = std::getenv("RIME_CHUNK_MULTIPLE");
-    return env ? static_cast<size_t>(std::atoi(env)) : size_t{4};
-  }();
-  const size_t max_chunks_per_end =
-      static_cast<size_t>(translator_->max_homophones()) * kChunkMultiple;
   WordGraph graph;
   for (const auto& x : syllable_graph.edges) {
     auto& same_start_pos = graph[x.first];
-    static const bool kNoReuse = std::getenv("RIME_PREPARE_NO_REUSE");
-    if (!kNoReuse && x.first == 0 && (phrase_ || user_phrase_)) {
-      // Reuse the start-0 queries Evaluate already ran instead of
-      // re-walking the table/userdb for start 0 (the widest walk).
-      // The phrase query may be predictive and the user query
-      // unlimited-depth; filter to what a fresh Prepare lookup
-      // (predict_word=false, user depth<=5) would have enrolled.
-      if (user_phrase_) {
-        auto reuse = New<UserDictEntryCollector>(*user_phrase_);
-        EnrollEntries(same_start_pos, reuse,
-                      [](const an<DictEntry>& entry) {
-                        return entry && entry->IsExactMatch() &&
-                               entry->code.size() <=
-                                   kMaxSyllablesForUserPhraseQuery;
-                      });
-      }
-      if (phrase_) {
-        auto reuse = New<DictEntryCollector>();
-        for (const auto& y : *phrase_) {
-          auto& cloned = (*reuse)[y.first];
-          cloned = y.second.Clone();
-          cloned.TruncateChunks(max_chunks_per_end);
-        }
-        EnrollEntries(same_start_pos, reuse,
-                      [](const an<DictEntry>& entry) {
-                        return entry && entry->IsExactMatch();
-                      });
-      }
-      continue;
-    }
     if (user_dict) {
       EnrollEntries(same_start_pos,
                     user_dict->Lookup(syllable_graph, x.first,
                                       kMaxSyllablesForUserPhraseQuery));
     }
     // merge lookup results
-    static const size_t kPrepareMaxPops = [] {
-      const char* env = std::getenv("RIME_PREPARE_MAX_POPS");
-      return env ? static_cast<size_t>(std::atoi(env)) : size_t{3000};
-    }();
-    static const size_t kPrepareMaxAccessors = [] {
-      const char* env = std::getenv("RIME_PREPARE_MAX_ACCESSORS");
-      return env ? static_cast<size_t>(std::atoi(env)) : size_t{64};
-    }();
-    EnrollEntries(same_start_pos,
-                  dict->Lookup(syllable_graph, x.first,
-                               &translator_->blacklist(), false, 0.0,
-                               translator_->abbrev_prior_lambda(),
-                               max_chunks_per_end, kPrepareMaxPops,
-                               kPrepareMaxAccessors));
+    EnrollEntries(same_start_pos, dict->Lookup(syllable_graph, x.first,
+                                               &translator_->blacklist()));
   }
   return graph;
 }

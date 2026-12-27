@@ -4,12 +4,10 @@ import UIKit
 extension KeyboardViewController {
 
     /// Candidate generation routed by input mode to
-    /// the one librime fork (ENGINE-DESIGN §3):
-    /// quanpin buffer to the quanpin schema,
-    /// shuangpin code as typed to the ziranma schema
-    /// (correction is key-level in the syllable
-    /// graph, so no decode-to-pinyin and no separate
-    /// code-correction lane). English/mixed and
+    /// upstream librime: quanpin buffer to the
+    /// quanpin schema, shuangpin code as typed to
+    /// the ziranma schema (no decode-to-pinyin).
+    /// English/mixed and
     /// learned phrases merge here, on the raw buffer,
     /// priced on the same nat scale. Mode is a
     /// parameter, not re-read from Settings inside
@@ -132,7 +130,6 @@ extension KeyboardViewController {
             }), existing.consumed < buffer.count,
                result.contains(where: {
                    $0.consumed == buffer.count
-                       && !$0.source.isCorrection
                }) {
                 continue
             }

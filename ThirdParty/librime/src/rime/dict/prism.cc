@@ -323,32 +323,6 @@ void Prism::ExpandSearch(const string& key,
   }
 }
 
-void Prism::Children(size_t node_pos, vector<Child>* result) const {
-  {
-    std::lock_guard<std::mutex> lock(child_cache_mutex_);
-    auto it = child_cache_.find(node_pos);
-    if (it != child_cache_.end()) {
-      *result = it->second;
-      return;
-    }
-  }
-  result->clear();
-  const char* c =
-      (format_ > 1.0 - DBL_EPSILON && metadata_) ? metadata_->alphabet
-                                                 : kDefaultAlphabet;
-  for (; *c; ++c) {
-    char key[2] = {*c, '\0'};
-    size_t n_pos = node_pos;
-    size_t k_pos = 0;
-    int ret = trie_->traverse(key, n_pos, k_pos, 1);
-    if (ret == -2)
-      continue;
-    result->push_back(Child{*c, n_pos, ret});
-  }
-  std::lock_guard<std::mutex> lock(child_cache_mutex_);
-  child_cache_[node_pos] = *result;
-}
-
 SpellingAccessor Prism::QuerySpelling(SyllableId spelling_id) {
   return SpellingAccessor(spelling_map_, spelling_id);
 }

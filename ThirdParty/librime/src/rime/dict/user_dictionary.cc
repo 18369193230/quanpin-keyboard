@@ -31,11 +31,6 @@ struct DfsState {
   Code code;
   vector<double> credibility;
   vector<double> quality_len;
-  // Correction state stacks, parallel to credibility.
-  vector<int> corr_edits;
-  vector<int> corr_sig;
-  vector<char> corr_pending;
-  vector<double> corr_first_cost;
   hash_map<int, DictEntryList> query_result;
   an<DbAccessor> accessor;
   string key;
@@ -82,13 +77,6 @@ void DfsState::RecruitEntry(size_t pos,
       key, value, present_tick, credibility.back(), quality_len.back(),
       syllabary ? &full_code : nullptr);
   if (e) {
-    e->corr_edits = corr_edits.back();
-    e->corr_sig = corr_sig.back();
-    e->corr_first_cost = corr_first_cost.back();
-    e->intended_code = full_code;
-    while (!e->intended_code.empty() &&
-           e->intended_code.back() == ' ')
-      e->intended_code.pop_back();
     if (syllabary) {
       vector<string> syllables =
           strings::split(full_code, " ", strings::SplitBehavior::SkipToken);
@@ -191,18 +179,7 @@ bool UserDictionary::Load() {
     }
     return false;
   }
-  if (!FetchTickCount() && !Initialize())
-    return false;
-  // Cache emptiness: DfsLookup over the correction graph is the most
-  // expensive traversal in the engine and is pure waste on an empty
-  // user dictionary (the common case before any learning).
-  empty_ = true;
-  if (auto accessor = db_->Query("")) {
-    string key, value;
-    accessor->Jump(" ");  // skip metadata
-    empty_ = !accessor->GetNextRecord(&key, &value);
-  }
-  return true;
+  return FetchTickCount() || Initialize();
 }
 
 bool UserDictionary::loaded() const {
@@ -261,33 +238,8 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
       auto props = spelling.second[i];
       if (i > 0 && props->type >= kAbbreviation)
         continue;
-      if (props->pending_in != state->corr_pending.back())
-        continue;
-      int new_edits =
-          state->corr_edits.back() + (props->edit_counts ? 1 : 0);
-      if (new_edits > kMaxCorrectionEdits)
-        continue;
-      if (state->corr_edits.back() == 1 && props->edit_counts &&
-          props->edit_sig != state->corr_sig.back() &&
-          syll_graph.input_length < 12)
-        continue;
-      double credibility = props->credibility;
-      if (state->corr_edits.back() >= 1 && props->edit_counts &&
-          props->edit_sig == state->corr_sig.back() &&
-          props->edit_cost > CorrectionSystematicCost())
-        credibility += props->edit_cost - CorrectionSystematicCost();
-      int new_sig = state->corr_edits.back() == 0 && props->edit_counts
-                        ? props->edit_sig
-                        : state->corr_sig.back();
-      state->corr_first_cost.push_back(
-          new_edits == 1 && props->edit_counts
-              ? props->edit_cost
-              : state->corr_first_cost.back());
-      state->corr_edits.push_back(new_edits);
-      state->corr_sig.push_back(new_sig);
-      state->corr_pending.push_back(props->pending_out);
       state->credibility.push_back(state->credibility.back() +
-                                   credibility);
+                                   props->credibility);
       size_t end_pos = props->end_pos;
       // 全碼匹配長度積分
       bool is_normal_spelling = props->type == kNormalSpelling;
@@ -298,10 +250,6 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
       BOOST_SCOPE_EXIT((&state)) {
         state->credibility.pop_back();
         state->quality_len.pop_back();
-        state->corr_edits.pop_back();
-        state->corr_sig.pop_back();
-        state->corr_pending.pop_back();
-        state->corr_first_cost.pop_back();
       }
       BOOST_SCOPE_EXIT_END
       DLOG(INFO) << "edge: [" << current_pos << ", " << end_pos << ")";
@@ -310,8 +258,7 @@ void UserDictionary::DfsLookup(const SyllableGraph& syll_graph,
         if (!state->ForwardScan(prefix))  // reached the end of db
           continue;
       }
-      while (!state->corr_pending.back() &&
-             state->IsExactMatch(prefix)) {  // 'b |e ' vs. 'b e \tBe'
+      while (state->IsExactMatch(prefix)) {  // 'b |e ' vs. 'b e \tBe'
         DLOG(INFO) << "match found for '" << prefix << "'.";
         state->RecruitEntry(end_pos);
         if (!state->NextEntry())  // reached the end of db
@@ -370,7 +317,7 @@ an<UserDictEntryCollector> UserDictionary::Lookup(
     size_t depth_limit,
     size_t predict_word_from_depth,
     double initial_credibility) {
-  if (!table_ || !prism_ || !loaded() || empty_ ||
+  if (!table_ || !prism_ || !loaded() ||
       start_pos >= syll_graph.interpreted_length)
     return nullptr;
   DfsState state;
@@ -380,10 +327,6 @@ an<UserDictEntryCollector> UserDictionary::Lookup(
   state.present_tick = tick_ + 1;
   state.credibility.push_back(initial_credibility);
   state.quality_len.push_back(0.0);
-  state.corr_edits.push_back(0);
-  state.corr_sig.push_back(0);
-  state.corr_pending.push_back(0);
-  state.corr_first_cost.push_back(0.0);
   state.accessor = db_->Query("");
   state.accessor->Jump(" ");  // skip metadata
   string prefix;
@@ -453,10 +396,6 @@ size_t UserDictionary::LookupWords(UserDictEntryIterator* result,
     if (!e)
       continue;
     e->custom_code = full_code;
-    e->intended_code = full_code;
-    while (!e->intended_code.empty() &&
-           e->intended_code.back() == ' ')
-      e->intended_code.pop_back();
     boost::trim_right(full_code);  // remove trailing space a user dict key has
     if (full_code.length() > len) {
       e->comment = "~" + full_code.substr(len);
@@ -514,7 +453,6 @@ bool UserDictionary::UpdateEntry(const DictEntry& entry,
     v.dee = algo::formula_d(0.0, (double)tick_, v.dee, (double)v.tick);
   }
   v.tick = tick_;
-  empty_ = false;
   return db_->Update(key, v.Pack());
 }
 

@@ -1,13 +1,15 @@
 import Darwin
 import Foundation
 
-/// Structured candidate from the librime fork
-/// (ENGINE-DESIGN §3), the one candidate type every
-/// lane produces: engine, cloud dict, English,
+/// Structured candidate from upstream librime
+/// (2026-12-27: fork correction removed, engine is
+/// open-source original; candidate order is upstream
+/// order), the one candidate type every lane
+/// produces: engine, cloud dict, English,
 /// calculator, learned phrase. One currency:
 /// logScore in nats (word prior + grammar + learning
-/// + code-channel credibility, correction priced
-/// inside). `score` is the same quantity in the
+/// + upstream spelling credibility). `score` is the
+/// same quantity in the
 /// merge/rerank layer's calibrated points
 /// (434 points/nat, rerank model weight 200
 /// points/nat = 0.46 nat), derived, never stored,
@@ -16,26 +18,16 @@ struct EngineCandidate {
     enum Source {
         case rimeExact
         case rimeSentence
-        case rimeCorrection
         case cloudDict
         case english
         case calculator
         case learnedPhrase
-        var isCorrection: Bool {
-            self == .rimeCorrection
-        }
         /// Legacy names: the archived old engine
         /// (files retained until the backup batch)
         /// and its tests still construct candidates
         /// with these; they are the same lanes.
         static var exact: Source { .rimeExact }
         static var beamClean: Source { .rimeSentence }
-        static var fuzzy: Source { .rimeCorrection }
-        static var corrected: Source { .rimeCorrection }
-    }
-    enum EditKind {
-        case neighbor, omission, extra
-        case transpose, confusion
     }
     let text: String
     /// Input letters selecting this candidate
@@ -43,10 +35,6 @@ struct EngineCandidate {
     let consumed: Int
     let logScore: Double
     var source: Source = .rimeExact
-    var editKind: EditKind?
-    /// Nats, already inside logScore; exported for
-    /// logs/rerank attribution.
-    var editCost: Double = 0
     /// consumed / buffer length; filled by
     /// CandidatePipeline.finalize, the one place
     /// that knows the buffer.
@@ -80,8 +68,6 @@ struct EngineCandidate {
     init(text: String, consumed: Int,
          logScore: Double,
          source: Source = .rimeExact,
-         editKind: EditKind? = nil,
-         editCost: Double = 0,
          learnInScore: Double = 0,
          learnPinned: Bool = false,
          intendedCode: String = "",
@@ -91,8 +77,6 @@ struct EngineCandidate {
         self.consumed = consumed
         self.logScore = logScore
         self.source = source
-        self.editKind = editKind
-        self.editCost = editCost
         self.learnInScore = learnInScore
         self.learnPinned = learnPinned
         self.intendedCode = intendedCode
@@ -127,15 +111,14 @@ struct EngineCandidate {
 /// it is this type, not an adapter over it.
 typealias Candidate = EngineCandidate
 
-// MARK: - Fork C API (ENGINE-DESIGN §2-3)
+// MARK: - Candidate-query C API
 //
-// Contract the ThirdParty/librime fork implements;
-// Swift owns the out array, the fork fills up to
-// `capacity` rows and mallocs text/intended_code,
-// released by rime_free_candidates. Source codes:
-// 0 exact, 1 sentence, 2 correction. Edit codes:
-// 0 none, 1 neighbor, 2 omission, 3 extra,
-// 4 transpose, 5 confusion. Fuzzy mask bits in
+// Contract candidate_query.cc implements over
+// upstream librime; Swift owns the out array, the
+// shell fills up to `capacity` rows and mallocs
+// text/intended_code, released by
+// rime_free_candidates. Source codes: 0 word,
+// 1 multi-component sentence. Fuzzy mask bits in
 // Settings.fuzzyPinyin id order: zh_z, ch_c, sh_s,
 // an_ang, en_eng, in_ing, l_n, f_h, r_l.
 // learn_pinned: userdb commits >= 3 (only surfaces
@@ -147,11 +130,9 @@ private struct RimeCandidateC {
     var intendedCode: UnsafePointer<CChar>?
     var consumed: Int32 = 0
     var source: Int32 = 0
-    var editKind: Int32 = 0
     var lowEvidence: Int32 = 0
     var learnPinned: Int32 = 0
     var logScore: Double = 0
-    var editCost: Double = 0
     var coverage: Double = 0
     var learnInScore: Double = 0
 }
@@ -224,13 +205,12 @@ private func rimeDictVersion()
 @_silgen_name("rime_grammar_registered")
 private func rimeGrammarRegistered() -> Int32
 
-/// Swift side of the fork: schema selection, fuzzy
+/// Swift side of the bridge: schema selection, fuzzy
 /// mask, candidate conversion, lifecycle. Runs on
 /// the existing candidateQueue for queries; the lock
 /// covers main-thread learn/preview calls. One
 /// engine both modes -- shuangpin codes go to the
-/// ziranma schema as typed (correction is key-level
-/// in the syllable graph), no decode-to-pinyin.
+/// ziranma schema as typed, no decode-to-pinyin.
 final class RimeBridge {
     static let shared = RimeBridge()
     private let lock = NSLock()
@@ -251,7 +231,7 @@ final class RimeBridge {
     }
 
     /// Rime user data dir in the shared container;
-    /// the fork reads it from RIME_USER_DIR (the C
+    /// the shell reads it from RIME_USER_DIR (the C
     /// contract carries no path).
     static var rimeDirectory: URL {
         RimePackManager.shared.rimeDirectory()
@@ -302,11 +282,11 @@ final class RimeBridge {
         return rimeHasDictionary() != 0
     }
 
-    /// Engine identity for the PerfLog head/owners
-    /// (§3.1): fork version + dictionary pack
-    /// version, read from the fork, never guessed.
+    /// Engine identity for the PerfLog head/owners:
+    /// upstream version + dictionary pack version,
+    /// read from the engine, never guessed.
     var engineTag: String {
-        "librime-fork/\(version)"
+        "librime-upstream/\(version)"
     }
     var version: String {
         rimeEngineVersion().map {
@@ -319,14 +299,14 @@ final class RimeBridge {
         } ?? "unknown"
     }
     var engineLine: String {
-        "engine=librime-fork version=\(version)"
+        "engine=librime-upstream version=\(version)"
             + " dict=\(dictVersion)"
             + " schema=\(Self.schema(quanpin: Settings.inputMode == "quanpin"))"
     }
 
     /// Engine + grammar identity for the PerfLog
     /// head, refreshed after every deploy: module
-    /// loaded (fork registry), .gram file/size and
+    /// loaded (registry), .gram file/size and
     /// recorded pack version (pack manager). Deploy
     /// time only, never per key; the rime/ listing
     /// is a few dozen names. Caller holds lock.
@@ -481,28 +461,12 @@ final class RimeBridge {
             guard let textPtr = row.text else {
                 continue
             }
-            let source: EngineCandidate.Source =
-                switch row.source {
-                case 1: .rimeSentence
-                case 2: .rimeCorrection
-                default: .rimeExact
-                }
-            let editKind: EngineCandidate.EditKind? =
-                switch row.editKind {
-                case 1: .neighbor
-                case 2: .omission
-                case 3: .extra
-                case 4: .transpose
-                case 5: .confusion
-                default: nil
-                }
             result.append(EngineCandidate(
                 text: String(cString: textPtr),
                 consumed: Int(row.consumed),
                 logScore: row.logScore,
-                source: source,
-                editKind: editKind,
-                editCost: row.editCost,
+                source: row.source == 1
+                    ? .rimeSentence : .rimeExact,
                 learnInScore: row.learnInScore,
                 learnPinned: row.learnPinned != 0,
                 intendedCode: row.intendedCode.map {
@@ -558,8 +522,8 @@ final class RimeBridge {
 
     /// Cloud LLM sentence admission: every character
     /// reads as the buffer syllable at its position
-    /// (fork reverse lookup, schema-aware, so
-    /// shuangpin codes check as typed).
+    /// (reverse lookup, schema-aware, so shuangpin
+    /// codes check as typed).
     func sentenceAligns(_ sentence: String,
                         buffer: String,
                         quanpin: Bool) -> Bool {
@@ -577,9 +541,9 @@ final class RimeBridge {
             }
     }
 
-    /// Pick write-back: intended code (corrected
-    /// syllables), never the mistyped buffer, so
-    /// userdb does not learn the typo.
+    /// Pick write-back under the candidate's own
+    /// syllable code, never the raw buffer, so
+    /// userdb learns the reading that was picked.
     func learn(intendedCode: String, text: String,
                preceding: String = "") {
         lock.lock()

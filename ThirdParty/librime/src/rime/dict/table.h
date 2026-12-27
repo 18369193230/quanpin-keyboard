@@ -127,15 +127,6 @@ class TableAccessor {
   Code code() const;
   double credibility() const { return credibility_; }
   double quality_len() const { return quality_len_; }
-  // Correction state at the end of the indexed prefix, carried into
-  // extra-code matching (words longer than the index code).
-  int corr_edits = 0;
-  int corr_sig = 0;
-  char corr_pending = 0;
-  // Abbreviation (jianpin) syllables in the indexed prefix, for the
-  // abbrev-prior candidate reweighting in dictionary.cc.
-  int abbrev_syllables = 0;
-  double corr_first_cost = 0.0;
 
  private:
   Code index_code_;
@@ -172,36 +163,21 @@ class TableQuery {
   void Reset();
 
   size_t level() const { return level_; }
-  // Materialised on demand (Access paths); the query state itself
-  // is fixed-size so copying it in the best-first table walk is
-  // allocation-free.  Vector-backed state cost four heap
-  // allocations per pushed state -- thousands per keystroke on
-  // correction graphs, feeding both compute time and allocator
-  // fragmentation (device allocated platform).
-  Code index_code() const {
-    Code code;
-    for (size_t i = 0; i < level_; ++i)
-      code.push_back(index_ids_[i]);
-    return code;
-  }
-  SyllableId index_id(size_t i) const { return index_ids_[i]; }
 
   double credibility_sum() const {
-    return level_ == 0 ? 0 : credibility_[level_ - 1];
+    return credibility_.empty() ? 0 : credibility_.back();
   }
   double quality_len_sum() const {
-    return level_ == 0 ? 0 : quality_len_[level_ - 1];
+    return quality_len_.empty() ? 0 : quality_len_.back();
   }
-  size_t last_pos() const {
-    return level_ == 0 ? 0 : last_pos_[level_ - 1];
-  }
+  size_t last_pos() const { return last_pos_.empty() ? 0 : last_pos_.back(); }
 
  protected:
   size_t level_ = 0;
-  SyllableId index_ids_[Code::kIndexCodeMaxLength] = {};
-  double credibility_[Code::kIndexCodeMaxLength] = {};
-  double quality_len_[Code::kIndexCodeMaxLength] = {};
-  size_t last_pos_[Code::kIndexCodeMaxLength] = {};
+  Code index_code_;
+  vector<double> credibility_;
+  vector<double> quality_len_;
+  vector<size_t> last_pos_;
 
  private:
   bool Walk(SyllableId syllable_id);
@@ -228,16 +204,9 @@ class Table : public MappedFile {
   RIME_DLL string GetSyllableById(int syllable_id);
   RIME_DLL TableAccessor QueryWords(int syllable_id);
   RIME_DLL TableAccessor QueryPhrases(const Code& code);
-  // max_pops bounds best-first state expansions (deterministic hard
-  // limit, not a timeout); sentence preparation passes a smaller
-  // budget than the phrase query because it re-walks from every
-  // start position and only enrolls max_homophones per end.
   RIME_DLL bool Query(const SyllableGraph& syll_graph,
                       size_t start_pos,
-                      TableQueryResult* result,
-                      size_t max_pops = 60000,
-                      size_t max_accessors_per_end = 0,
-                      bool exact_only = false);
+                      TableQueryResult* result);
   RIME_DLL string GetEntryText(const table::Entry& entry);
 
   uint32_t dict_file_checksum() const;

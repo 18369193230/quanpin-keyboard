@@ -273,6 +273,87 @@ final class RimePackTests: XCTestCase {
             updated)
     }
 
+    func testSchemaWithUpstreamConfig_forkSchemaRewritten() {
+        // Installed packs carry fork-era schema text;
+        // regeneration must land on upstream librime
+        // + wanxiang recipe values with no re-download:
+        // correction on, fork keys dropped, grammar
+        // -10/-20/-35/-12, initial_quality 3.
+        let fork = """
+        schema:
+          schema_id: wanxiang_quanpin
+        translator:
+          dictionary: wanxiang_qp
+          enable_correction: false
+          enable_correction_edges: true
+          correction_gate_floor: 2.61
+          correction_abbrev_delta: 1.5
+          abbrev_prior_lambda: 0.5
+          abbrev_prior_file: abbrev_prior.tsv
+          initial_quality: 0
+          packs:
+            - wanxiang_rare
+        grammar:
+          language: wanxiang-lts-zh-hans
+          collocation_penalty: -12
+          non_collocation_penalty: -3
+          weak_collocation_penalty: -35
+          rear_penalty: -12
+        """
+        let updated =
+            RimePackManager.schemaWithUpstreamConfig(fork)
+        XCTAssertTrue(updated.contains(
+            "  enable_correction: true"))
+        XCTAssertTrue(updated.contains(
+            "  initial_quality: 3"))
+        XCTAssertTrue(updated.contains(
+            "  collocation_penalty: -10"))
+        XCTAssertTrue(updated.contains(
+            "  non_collocation_penalty: -20"))
+        XCTAssertTrue(updated.contains(
+            "  weak_collocation_penalty: -35"))
+        XCTAssertTrue(updated.contains(
+            "  rear_penalty: -12"))
+        for dropped in ["enable_correction_edges",
+                        "correction_gate_",
+                        "correction_abbrev_delta",
+                        "abbrev_prior_"] {
+            XCTAssertFalse(updated.contains(dropped),
+                           dropped)
+        }
+        // Idempotent: regenerating on every deploy
+        // changes nothing further (no spurious
+        // prism rebuild).
+        XCTAssertEqual(
+            RimePackManager.schemaWithUpstreamConfig(
+                updated),
+            updated)
+        // Missing keys are inserted under their
+        // block, not duplicated on the next pass.
+        let bare = """
+        translator:
+          dictionary: wanxiang_qp
+        grammar:
+          language: wanxiang-lts-zh-hans
+        """
+        let filled =
+            RimePackManager.schemaWithUpstreamConfig(bare)
+        XCTAssertTrue(filled.contains(
+            "translator:\n  enable_correction: true\n"
+                + "  initial_quality: 3\n"
+                + "  dictionary: wanxiang_qp"))
+        XCTAssertTrue(filled.contains(
+            "grammar:\n  collocation_penalty: -10\n"
+                + "  non_collocation_penalty: -20\n"
+                + "  weak_collocation_penalty: -35\n"
+                + "  rear_penalty: -12\n"
+                + "  language: wanxiang-lts-zh-hans"))
+        XCTAssertEqual(
+            RimePackManager.schemaWithUpstreamConfig(
+                filled),
+            filled)
+    }
+
     func testGrammarCompatible_basesMustMatchRequired() {
         let grammar = entry(
             "rime-wanxiang-grammar", kind: "rime-grammar",

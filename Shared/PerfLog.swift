@@ -136,7 +136,7 @@ enum PerfLog {
     // versions on deploy/reload; the default keeps
     // the field present before first deploy.
     static var engineLine =
-        "engine=librime-fork version=unknown"
+        "engine=librime-upstream version=unknown"
         + " dict=unknown"
 
     static func formatOwners(

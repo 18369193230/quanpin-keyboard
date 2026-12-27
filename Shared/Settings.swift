@@ -39,7 +39,7 @@ enum Settings {
     }
 
     private static let migratedKeys = [
-        "cloud_candidates", "local_rerank",
+        "cloud_candidates", "local_rerank_v2",
         "falling_leaves", "falling_leaves_style",
         "cat_paw", "cat_paw_style", "cat_paw_mode",
         "kb_height", "haptic_intensity",
@@ -102,7 +102,7 @@ enum Settings {
     /// and no longer live in the suite at all.
     private static let cachedKeys = [
         "input_mode", "shuangpin_scheme", "fuzzy_pinyin",
-        "cloud_candidates", "local_rerank",
+        "cloud_candidates", "local_rerank_v2",
         "falling_leaves", "falling_leaves_style",
         "cat_paw", "cat_paw_style", "cat_paw_mode",
         "kb_height", "haptic_intensity",
@@ -197,9 +197,15 @@ enum Settings {
         set { write(newValue, "cloud_candidates") }
     }
 
+    /// Default off since the upstream-original
+    /// switch (2026-12-27): candidate order is
+    /// upstream librime order, no second scoring.
+    /// New key so a stored fork-era "on" does not
+    /// silently keep reranking; re-enabling in
+    /// settings writes the new key.
     static var localRerank: Bool {
-        get { cached("local_rerank") as? Bool ?? true }
-        set { write(newValue, "local_rerank") }
+        get { cached("local_rerank_v2") as? Bool ?? false }
+        set { write(newValue, "local_rerank_v2") }
     }
 
     static var fallingLeaves: Bool {

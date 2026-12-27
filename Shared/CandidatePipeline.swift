@@ -133,32 +133,26 @@ enum CandidatePipeline {
     /// definition for the cloud-dict gate, both
     /// modes (the merge is shared; only the query
     /// key differs). Local word evidence is an
-    /// exact, sentence, correction or learned row;
-    /// English (incl. the raw-buffer fallback,
-    /// which is present exactly when the engine
-    /// has no reading) and calculator rows are not
-    /// word evidence, or a genuine local gap would
-    /// read as covered.
+    /// exact, sentence or learned row; English
+    /// (incl. the raw-buffer fallback, which is
+    /// present exactly when the engine has no
+    /// reading) and calculator rows are not word
+    /// evidence, or a genuine local gap would read
+    /// as covered.
     ///
     /// Tiered by cloud strength: a same-span local
-    /// exact/sentence/learned word blocks any cloud
-    /// word at that span (unchanged). A floor-band
-    /// cloud word (lowEvidence, no server evidence)
-    /// is additionally blocked by any local word
-    /// evidence at all -- correction full coverage,
-    /// a partial-coverage word, a full-coverage
+    /// word blocks any cloud word at that span. A
+    /// floor-band cloud word (lowEvidence, no
+    /// server evidence) is additionally blocked by
+    /// any local word evidence at all -- a
+    /// partial-coverage word, a full-coverage
     /// single -- so it only enters a genuine local
-    /// word gap (partial singles only). The old
-    /// gate recognised only exact/sentence full
-    /// coverage and same-span exact/learned, so
-    /// floor junk （花木蓝 class) entered legally
-    /// beside a local correction （花木兰） or a
-    /// partial word, then finalize's source-blind
-    /// full tier lifted it over the partial word.
-    /// A strong cloud word may still compete with
-    /// a correction, which is a typo guess, not a
-    /// reading of the typed code. Pure form for
-    /// tests; the VC owns pricing and insertion.
+    /// word gap (partial singles only); otherwise
+    /// floor junk （花木蓝 class) enters beside a
+    /// local word （花木兰）, then finalize's
+    /// source-blind full tier lifts it over the
+    /// partial word. Pure form for tests; the VC
+    /// owns pricing and insertion.
     static func cloudBlockedByLocalEvidence(
         cloud: Candidate, local: [Candidate],
         bufferCount: Int
@@ -166,15 +160,14 @@ enum CandidatePipeline {
         for cand in local {
             switch cand.source {
             case .rimeExact, .rimeSentence,
-                 .rimeCorrection, .learnedPhrase:
+                 .learnedPhrase:
                 break
             case .cloudDict, .english, .calculator:
                 continue
             }
             let sameSpan =
                 cand.consumed == cloud.consumed
-            if sameSpan,
-               cand.source != .rimeCorrection {
+            if sameSpan {
                 return true
             }
             guard cloud.lowEvidence else { continue }
@@ -187,43 +180,14 @@ enum CandidatePipeline {
         return false
     }
 
-    /// Rerank head selection (2026-12-27): the
-    /// engine head can be correction-heavy (12/16
-    /// on device), burying exact words past the
-    /// rerank window so context never gets to
-    /// decide exact vs correction.  Reserve half
-    /// the head for non-correction candidates
-    /// (exact/sentence/learned/English/cloud),
-    /// pulling them up from beyond the window;
-    /// relative order inside each class is kept
-    /// and the blend still decides final order --
-    /// this is admission to context scoring, not
-    /// exact priority.
+    /// Rerank head: the upstream-order prefix.
+    /// (The fork era reserved half the head for
+    /// non-correction rows; upstream order has no
+    /// correction lane to reserve against.)
     static func rerankHead(
         _ list: [Candidate], limit: Int = 16
     ) -> [Candidate] {
-        guard list.count > limit else { return list }
-        var head = Array(list.prefix(limit))
-        let reserve = limit / 2
-        var exactInHead = head.filter {
-            !$0.source.isCorrection
-        }.count
-        guard exactInHead < reserve else { return head }
-        for cand in list.dropFirst(limit)
-        where !cand.source.isCorrection {
-            if exactInHead >= reserve { break }
-            if head.contains(where: {
-                $0.text == cand.text
-                    && $0.consumed == cand.consumed
-            }) { continue }
-            // Replace the lowest-ranked correction.
-            guard let at = head.lastIndex(where: {
-                $0.source.isCorrection
-            }) else { break }
-            head[at] = cand
-            exactInHead += 1
-        }
-        return head
+        Array(list.prefix(limit))
     }
 
     /// Paired-symbol completion gate (2026-12-27
@@ -256,8 +220,7 @@ enum CandidatePipeline {
 
     /// The one rerank blend, one scale for every
     /// lane (root cure R5, 2026-12-25): engine
-    /// score (log-frequency points, channel/edit
-    /// penalties already priced in) + model logp at
+    /// score (log-frequency points) + model logp at
     /// one weight (200/nat, fitted; the exact-lane
     /// 234 extra and the context/beam-prior branches
     /// were lane-identity patches and are deleted)
@@ -280,24 +243,6 @@ enum CandidatePipeline {
         return Double(engineScore)
             + (model ?? 0) * 200
             - 0.5 * boost - 0.5 * groupMeanBoost
-    }
-
-    /// Beam corrected-edge intent: illegal-segment
-    /// buffers take the downstream typo lane's
-    /// typing guard (mid-word rows were computed
-    /// then discarded); segProbe unaffected. Pure
-    /// form; guard closure unevaluated off-branch.
-    static func correctionIntent(
-        n: Int, segsEmpty: Bool, coverage: Int,
-        fullExactCoverage: Bool,
-        typingInProgress: () -> Bool,
-        segProbe: Bool
-    ) -> Bool {
-        guard n >= 5 else { return false }
-        if segProbe { return true }
-        return segsEmpty && coverage * 2 >= n
-            && !fullExactCoverage
-            && !typingInProgress()
     }
 
     /// Net learning after a cap cut (cap eats

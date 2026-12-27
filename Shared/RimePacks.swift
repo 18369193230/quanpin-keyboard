@@ -8,8 +8,8 @@ import Foundation
 /// covers the tar), flat file names only:
 ///
 /// - "rime-base": one schema's table + reverse +
-///   schema/algebra/default yaml (+ abbrev_prior.tsv
-///   for quanpin). Two entries, quanpin and ziranma;
+///   schema/algebra/default yaml. Two entries,
+///   quanpin and ziranma;
 ///   the tables are separate because the dictionary
 ///   name is baked into table.bin.
 /// - "rime-pack": an extra table compiled against the
@@ -23,7 +23,7 @@ import Foundation
 ///
 /// Install layout under the shared dicts/:
 ///   rime/         user data dir (yaml, .gram,
-///                 abbrev_prior.tsv, *.userdb.txt,
+///                 *.userdb.txt,
 ///                 wanxiang_*.userdb/ leveldb)
 ///   rime/build/   deployed dir (*.table.bin,
 ///                 *.reverse.bin, *.prism.bin)
@@ -575,8 +575,7 @@ final class RimePackManager {
     /// schema to match the enabled switches. The
     /// schema text change is what moves the schema
     /// checksum and makes the next deploy rebuild
-    /// the prism; correction constants are not in
-    /// the prism and never trigger a rebuild.
+    /// the prism.
     static func schemaWithFuzzy(
         _ yaml: String, enabled: Set<String>
     ) -> String {
@@ -650,6 +649,85 @@ final class RimePackManager {
         return result
     }
 
+    /// Upstream-original schema config (2026-12-27
+    /// user decision: librime unmodified, wanxiang
+    /// recipe values). Installed packs still carry
+    /// fork-era schema text; rewriting on every
+    /// regeneration means no dictionary re-download
+    /// and new installs land on the same config:
+    /// upstream correction on, fork correction/
+    /// abbrev-prior keys dropped, grammar penalties
+    /// and initial_quality at recipe values.
+    /// Line-based and idempotent, like the fuzzy
+    /// rewrite; unknown lines pass through verbatim.
+    static func schemaWithUpstreamConfig(
+        _ yaml: String
+    ) -> String {
+        let dropPrefixes = [
+            "enable_correction_edges:",
+            "correction_gate_",
+            "correction_abbrev_delta:",
+            "abbrev_prior_",
+        ]
+        let setValues: [String: String] = [
+            "enable_correction": "true",
+            "initial_quality": "3",
+            "collocation_penalty": "-10",
+            "non_collocation_penalty": "-20",
+            "weak_collocation_penalty": "-35",
+            "rear_penalty": "-12",
+        ]
+        var inTranslator = false
+        var inGrammar = false
+        var out: [String] = []
+        for raw in yaml.split(
+            separator: "\n",
+            omittingEmptySubsequences: false) {
+            let line = String(raw)
+            let trimmed = line.trimmingCharacters(
+                in: .whitespaces)
+            if !line.hasPrefix(" "), !trimmed.isEmpty,
+               !trimmed.hasPrefix("#") {
+                inTranslator = trimmed == "translator:"
+                inGrammar = trimmed == "grammar:"
+            }
+            if dropPrefixes.contains(where: {
+                trimmed.hasPrefix($0)
+            }) { continue }
+            var replaced = line
+            for (key, value) in setValues
+            where trimmed.hasPrefix(key + ":") {
+                let indent = String(
+                    line.prefix { $0 == " " })
+                replaced = indent + key + ": " + value
+            }
+            out.append(replaced)
+            // Missing keys land right under their
+            // block header, once.
+            if inTranslator, trimmed == "translator:" {
+                for key in ["enable_correction",
+                            "initial_quality"]
+                where !yaml.contains("\n  " + key + ":") {
+                    out.append(
+                        "  " + key + ": "
+                            + setValues[key]!)
+                    }
+            }
+            if inGrammar, trimmed == "grammar:" {
+                for key in ["collocation_penalty",
+                            "non_collocation_penalty",
+                            "weak_collocation_penalty",
+                            "rear_penalty"]
+                where !yaml.contains("\n  " + key + ":") {
+                    out.append(
+                        "  " + key + ": "
+                            + setValues[key]!)
+                    }
+            }
+        }
+        return out.joined(separator: "\n")
+    }
+
     /// Regenerate both installed schemas from the
     /// current fuzzy switches. Returns false when
     /// no schema is installed yet.
@@ -658,6 +736,12 @@ final class RimePackManager {
         rimeDir: URL? = nil
     ) -> Bool {
         let dir = rimeDir ?? rimeDirectory()
+        // Fork-era abbrev prior table: upstream
+        // engine never reads it; drop the pack file
+        // so it cannot be mistaken for live config.
+        try? FileManager.default.removeItem(
+            at: dir.appendingPathComponent(
+                "abbrev_prior.tsv"))
         var wrote = false
         for name in ["wanxiang_quanpin.schema.yaml",
                      "wanxiang_ziranma.schema.yaml"] {
@@ -666,8 +750,10 @@ final class RimePackManager {
                 contentsOf: url, encoding: .utf8)
             else { continue }
             let updated = Self.schemaWithExtraPack(
-                Self.schemaWithFuzzy(
-                    yaml, enabled: Settings.fuzzyPinyin))
+                Self.schemaWithUpstreamConfig(
+                    Self.schemaWithFuzzy(
+                        yaml,
+                        enabled: Settings.fuzzyPinyin)))
             if updated != yaml {
                 try? updated.write(
                     to: url, atomically: true,

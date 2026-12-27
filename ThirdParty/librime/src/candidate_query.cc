@@ -1,20 +1,26 @@
 // Structured candidate query C API for the keyboard
-// bridge (ENGINE-DESIGN §3, fork patch "candidate-query").
+// bridge (patch "candidate-query", the one non-upstream
+// file besides platform trims; see PATCHES.md).
+// librime itself is upstream 1.17.0 unmodified
+// (2026-12-27 user decision: open-source original,
+// fork correction edges/pricing removed). This shell
+// only reads candidates out; it prices nothing.
 //
 // Swift owns the out array; this file fills up to
 // capacity rows and mallocs text/intended_code,
 // released by rime_free_candidates. Source codes:
-// 0 exact, 1 sentence, 2 correction. Edit codes:
-// 0 none, 1 neighbor, 2 omission, 3 extra,
-// 4 transpose, 5 confusion (bridge contract order,
-// not the fork EditKind enum order).
+// 0 word, 1 multi-component sentence. Menu order is
+// upstream order, exported as-is.
 //
 // Implementation rides the librime session API:
 // one cached session per schema, set_input, then the
 // composition menu's genuine candidates are read
 // structurally (Phrase/Sentence DictEntry: weight is
 // the nat logScore -- word prior + grammar + learning
-// + code-channel credibility, correction priced in).
+// + upstream spelling credibility). intended_code is
+// the entry's syllable sequence spelled through the
+// table syllabary (upstream Table::GetSyllableById),
+// or the userdb key for user-dict entries.
 // The user data dir arrives via RIME_USER_DIR, set by
 // the bridge from the App Group container before the
 // first call (the C contract carries no path).
@@ -38,8 +44,8 @@
 #include <rime/menu.h>
 #include <rime/registry.h>
 #include <rime/service.h>
-#include <rime/algo/syllabifier.h>
 #include <rime/dict/reverse_lookup_dictionary.h>
+#include <rime/dict/table.h>
 #include <rime/dict/user_dictionary.h>
 #include <rime/gear/translator_commons.h>
 
@@ -51,11 +57,9 @@ struct RimeCandidateC {
   const char* intended_code;
   int32_t consumed;
   int32_t source;
-  int32_t edit_kind;
   int32_t low_evidence;
   int32_t learn_pinned;
   double log_score;
-  double edit_cost;
   double coverage;
   double learn_in_score;
 };
@@ -69,6 +73,7 @@ std::string g_deploy_stamp;
 std::string g_dict_version = "unknown";
 std::map<std::string, SessionId> g_sessions;
 std::map<std::string, an<ReverseDb>> g_reverse;
+std::map<std::string, an<Table>> g_tables;
 
 const char* DictName(const std::string& schema) {
   return schema == "wanxiang_ziranma" ? "wanxiang_sp"
@@ -166,6 +171,7 @@ bool EnsureInit() {
       rime_get_api()->destroy_session(kv.second);
     g_sessions.clear();
     g_reverse.clear();
+    g_tables.clear();
     g_deploy_stamp.clear();
   }
   std::error_code ec;
@@ -337,15 +343,36 @@ std::string ResolveWordCode(
   return Join(picked, " ");
 }
 
-int BridgeEditKind(int sig) {
-  switch (sig >> 16) {
-    case kEditNeighbor: return 1;
-    case kEditOmission: return 2;
-    case kEditExtra: return 3;
-    case kEditTranspose: return 4;
-    case kEditConfusion: return 5;
-    default: return 0;
+Table* TableFor(const std::string& schema) {
+  const std::string dict = DictName(schema);
+  auto it = g_tables.find(dict);
+  if (it != g_tables.end()) return it->second.get();
+  auto table = New<Table>(
+      fs::path(g_user_dir) / "build" /
+      (dict + ".table.bin"));
+  if (!table->Load()) return nullptr;
+  g_tables[dict] = table;
+  return table.get();
+}
+
+// Intended syllable sequence for one entry: userdb
+// key when the entry came from the user dictionary,
+// else its syllable ids spelled via the syllabary.
+std::string EntryCode(const std::string& schema,
+                      const DictEntry& entry) {
+  std::string code = entry.custom_code;
+  while (!code.empty() && code.back() == ' ')
+    code.pop_back();
+  if (!code.empty()) return code;
+  Table* table = TableFor(schema);
+  if (!table) return "";
+  std::vector<std::string> parts;
+  for (int id : entry.code) {
+    std::string syllable = table->GetSyllableById(id);
+    if (syllable.empty()) return "";
+    parts.push_back(syllable);
   }
+  return Join(parts, " ");
 }
 
 char* Dup(const std::string& s) {
@@ -378,30 +405,24 @@ SessionId Feed(const std::string& schema,
 // Sentence score on the phrase scale. Poet weight
 // is a sum over components of (word prior +
 // grammar Query), and Query carries a constant
-// penalty per component (collocation -12 /
-// non-collocation -3 in the shipped schema,
-// -13.81 constant when grammar is inert), while a
+// penalty per component (wanxiang recipe:
+// collocation -10 / non-collocation -20), while a
 // phrase candidate exports its single word prior
-// with no grammar term. Exported raw, a two-word
-// exact sentence sits ~7-29 nats below a one-edit
-// correction word (txir: exact tie-chuan sentence
-// -23.5 grammar-active / -46.2 inert vs tong
-// chuan -16.8), so the Swift rerank blend buried
-// the sentence PrepareCandidate had placed first.
-// Refund the constant per component and average:
-// average word prior + average collocation
-// evidence, comparable to a phrase logScore in
-// the same consumed group. Poet-internal weight
-// is unchanged, so sentence-vs-sentence choice
-// (grammar collocation) is untouched; correction
-// edits inside a sentence still pay through
-// component weights and the poet surcharge,
-// diluted by component count like every other
-// per-component term.
+// with no grammar term. Exported raw, a sentence
+// sits tens of nats below a same-span word on the
+// Swift merge scale, so score-priced lanes (cloud
+// gate, English split, phrase pin) would misjudge
+// it. Refund the collocation constant per
+// component and average: average word prior +
+// average collocation evidence, comparable to a
+// phrase logScore in the same consumed group.
+// Poet-internal weight and menu order are
+// unchanged; this only rescales the exported
+// number, never the upstream ranking.
 double SentenceExportScore(double poet_weight,
                            size_t components) {
   if (components <= 1) return poet_weight;
-  const double kGrammarConstant = 12.0;
+  const double kGrammarConstant = 10.0;
   return (poet_weight +
           kGrammarConstant * components) /
          components;
@@ -467,33 +488,18 @@ int32_t rime_query_candidates(const char* schema_c,
             dynamic_cast<Phrase*>(genuine.get())) {
       const DictEntry& entry = phrase->entry();
       row.log_score = entry.weight;
-      int edits = entry.corr_edits;
-      int sig = entry.corr_sig;
-      double cost = entry.corr_first_cost;
       int commits = entry.commit_count;
       if (auto* sentence =
               dynamic_cast<Sentence*>(genuine.get())) {
-        edits = 0;
-        cost = 0;
         for (const DictEntry& part :
-             sentence->components()) {
-          edits += part.corr_edits;
-          if (part.corr_edits && !sig)
-            sig = part.corr_sig;
-          cost += part.corr_first_cost;
+             sentence->components())
           commits = std::max(commits, part.commit_count);
-        }
         if (sentence->components().size() > 1) {
           row.source = 1;
           row.log_score = SentenceExportScore(
               entry.weight,
               sentence->components().size());
         }
-      }
-      if (edits > 0) {
-        row.source = 2;
-        row.edit_kind = BridgeEditKind(sig);
-        row.edit_cost = cost;
       }
       // Learning contribution estimate: user-dict
       // entries carry commit_count; the dee dynamics
@@ -507,14 +513,14 @@ int32_t rime_query_candidates(const char* schema_c,
       // poet weight is always below -14, which
       // marked every exact sentence low-evidence.
       row.low_evidence = row.log_score < -14.0 ? 1 : 0;
-      std::string intended = entry.intended_code;
+      std::string intended = EntryCode(schema, entry);
       if (auto* sentence =
               dynamic_cast<Sentence*>(genuine.get())) {
         intended.clear();
         for (const DictEntry& part :
              sentence->components()) {
           if (!intended.empty()) intended += ' ';
-          intended += part.intended_code;
+          intended += EntryCode(schema, part);
         }
       }
       if (intended.empty())
@@ -585,7 +591,7 @@ void rime_learn(const char* schema_c,
                 continue;
               if (auto* phrase = dynamic_cast<Phrase*>(
                       genuine.get()))
-                resolved = phrase->entry().intended_code;
+                resolved = EntryCode(schema, phrase->entry());
               break;
             }
           }
@@ -631,6 +637,7 @@ void rime_trim_memory() {
   std::lock_guard<std::mutex> lock(g_mutex);
   DropSessions();
   g_reverse.clear();
+  g_tables.clear();
 }
 
 void rime_sync_userdb() {
@@ -675,6 +682,7 @@ int32_t rime_deploy() {
   // after, since deploy writes build/*.yaml.
   DropSessions();
   g_reverse.clear();
+  g_tables.clear();
   RimeApi* api = rime_get_api();
   api->start_maintenance(true);
   api->join_maintenance_thread();
@@ -814,8 +822,7 @@ int32_t rime_sentence_aligns(const char* schema_c,
 
 const char* rime_engine_version() {
   static const std::string version =
-      std::string(rime_get_api()->get_version()) +
-      "-fork";
+      rime_get_api()->get_version();
   return version.c_str();
 }
 
@@ -896,7 +903,8 @@ int32_t rime_resolve_reading(const char* word_c,
                 continue;
               if (auto* phrase = dynamic_cast<Phrase*>(
                       genuine.get()))
-                code = phrase->entry().intended_code;
+                code = EntryCode("wanxiang_quanpin",
+                                   phrase->entry());
               break;
             }
           }

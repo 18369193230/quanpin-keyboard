@@ -1,13 +1,15 @@
-# Upstream lock: librime fork
+# Upstream lock: librime (upstream original)
 
-方案见 `docs/ENGINE-DESIGN.md` §1。本文记录导入来源、裁剪范围与
-依赖清单；我们的改动逐条见 `PATCHES.md`。
+本文记录导入来源、裁剪范围与依赖清单；与上游的全部剩余
+差异（平台裁剪+候选查询薄壳）逐条见 `PATCHES.md`。
+2026-12-27 用户拍板用开源原样：fork 纠错/定价已删，
+14 个文件恢复上游原样，对比数字见 PATCHES.md。
 
 ## 锁定版本
 
 | 组件 | 版本 | 来源 | 许可证（已核原文） |
 |---|---|---|---|
-| librime | 1.17.0（2026-06-05） | rime/librime tag `1.17.0`，2026-12-26 离线原型定版工件 `~/.cache/rime-jp2/librime-1.17.0` 原样导入（已含 PATCHES.md 全部补丁） | BSD-3-Clause（`LICENSE`） |
+| librime | 1.17.0（2026-06-05） | rime/librime tag `1.17.0`，2026-12-26 原型工件导入；2026-12-27 对 `~/.cache/rime-upcmp/librime-1.17.0` 上游原码逐文件核对恢复原样 | BSD-3-Clause（`LICENSE`） |
 | librime-octagram | 与 1.17.0 同期原型工件内 `plugins/octagram`（上游 tag 未在原型工件中记录，导入时无据可查，不臆造；需要时以文件内容对上游比对） | rime/librime-octagram | BSD-3-Clause（`plugins/octagram/LICENSE`） |
 | darts-clone | 随 librime `include/darts.h` | 上游 vendored | BSD（`include/COPYING.darts-clone`） |
 | utf8-cpp | 随 librime `include/utf8*` | 上游 vendored | Boost Software License 1.0（头文件内） |

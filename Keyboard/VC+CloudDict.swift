@@ -325,8 +325,8 @@ extension KeyboardViewController {
     /// only where the local engine genuinely lacks a
     /// word. What counts as local evidence is defined
     /// once in CandidatePipeline
-    /// .cloudBlockedByLocalEvidence (exact, sentence,
-    /// correction and learned rows; full and partial
+    /// .cloudBlockedByLocalEvidence (exact, sentence
+    /// and learned rows; full and partial
     /// coverage both count against floor-band rows,
     /// which enter only a genuine local word gap).
     /// Where local already has the word, the cloud

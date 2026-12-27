@@ -55,16 +55,6 @@ struct DictEntry {
   int commit_count = 0;
   int remaining_code_length = 0;
   int matching_code_size = 0;
-  // Correction edits priced into weight (fork): count, first edit's
-  // signature and full cost, for whole-string budget enforcement and
-  // systematic-repeat discount when entries are composed (poet).
-  int abbrev_syllables = 0;
-  // Intended tonal syllables, space-joined (fork
-  // candidate-query export; learning write-back key).
-  string intended_code;
-  int corr_edits = 0;
-  int corr_sig = 0;
-  double corr_first_cost = 0.0;
 
   DictEntry() = default;
   ShortDictEntry ToShort() const { return {text, code, weight}; }

@@ -8,66 +8,54 @@ final class PipelineTests: XCTestCase {
         Candidate(text: t, consumed: c, score: 4000)
     }
 
-    func testRerankHead_correctionHeavy_exactReserved() {
-        // 14 corrections then exact words buried
-        // past the window: half the head is exact,
-        // corrections keep relative order, blend
-        // still decides final order.
-        var list: [Candidate] = (0..<14).map {
-            Candidate(text: "纠\($0)", consumed: 4,
-                      logScore: -8, source: .rimeCorrection)
-        }
-        list += (0..<10).map {
+    func testRerankHead_upstreamOrderPrefix() {
+        // Upstream-original engine (2026-12-27):
+        // head is the plain upstream-order prefix,
+        // no lane reservation.
+        let list: [Candidate] = (0..<24).map {
             Candidate(text: "正\($0)", consumed: 4,
                       logScore: -9, source: .rimeExact)
         }
         let head = CandidatePipeline.rerankHead(list)
-        XCTAssertEqual(head.count, 16)
-        XCTAssertEqual(head.filter {
-            !$0.source.isCorrection
-        }.count, 8)
-        XCTAssertTrue(head.contains { $0.text == "正5" })
+        XCTAssertEqual(head.map(\.text),
+                       (0..<16).map { "正\($0)" })
         // Short lists pass through untouched.
         XCTAssertEqual(CandidatePipeline.rerankHead(
             Array(list.prefix(5))).count, 5)
     }
 
-    func testTxir_exactSentence_notBuriedByCorrections() {
-        // 2026-12-27 device: txir (tie chuan) expand
-        // head was correction garbage, exact reading
-        // nowhere. Offline reproduction from the
-        // wanxiang dict weights (ln freq - ln 1e8)
-        // and shipped schema gates: no exact tie-
-        // chuan word exists; one-edit words score
-        // ti xuan -16.5 / tong chuan -16.8 / tiao
-        // chuan -17.1 / tie chuang -18.5. The exact
-        // sentence (tie+chuan) poet weight is -46.2
-        // with grammar inert, exported normalised
-        // (-46.2 + 12*2)/2 = -11.1 by the fork
-        // (candidate_query SentenceExportScore).
-        // Guard: on that exported scale the rerank
-        // blend keeps the exact sentence head even
-        // when the model prefers a correction word
-        // by 3 nats; raw poet weight would bury it
-        // ~29 nats under the corrections.
+    func testTxir_exactSentence_notBuriedByWords() {
+        // txir (tie chuan): no exact tie-chuan word
+        // exists; near words score ti xuan -16.5 /
+        // tong chuan -16.8 / tiao chuan -17.1 /
+        // tie chuang -18.5 (wanxiang dict weights).
+        // The exact sentence (tie+chuan) poet
+        // weight is -46.2 with grammar inert,
+        // exported normalised (-46.2 + 10*2)/2 =
+        // -13.1 (candidate_query SentenceExportScore,
+        // wanxiang collocation constant). Guard: on
+        // that exported scale the rerank blend keeps
+        // the exact sentence head even when the
+        // model prefers another word by 3 nats; raw
+        // poet weight would bury it ~29 nats under.
         let sentence = Candidate(
-            text: "铁船", consumed: 4, logScore: -11.08,
+            text: "铁船", consumed: 4, logScore: -13.10,
             source: .rimeSentence)
-        let corrections = [
+        let others = [
             Candidate(text: "体癣", consumed: 4,
                       logScore: -16.53,
-                      source: .rimeCorrection),
+                      source: .rimeExact),
             Candidate(text: "同传", consumed: 4,
                       logScore: -16.81,
-                      source: .rimeCorrection),
+                      source: .rimeExact),
             Candidate(text: "条船", consumed: 4,
                       logScore: -17.10,
-                      source: .rimeCorrection),
+                      source: .rimeExact),
             Candidate(text: "铁窗", consumed: 4,
                       logScore: -18.53,
-                      source: .rimeCorrection),
+                      source: .rimeExact),
         ]
-        let list = [sentence] + corrections
+        let list = [sentence] + others
         XCTAssertEqual(
             CandidatePipeline.finalize(
                 list, bufferCount: 4).first?.text,
@@ -79,11 +67,11 @@ final class PipelineTests: XCTestCase {
                 groupMedian: -10, boost: 0,
                 groupMeanBoost: 0)
         }
-        for correction in corrections {
+        for other in others {
             XCTAssertGreaterThan(
                 blend(sentence, -10),
-                blend(correction, -7),
-                "\(correction.text) buried exact sentence")
+                blend(other, -7),
+                "\(other.text) buried exact sentence")
         }
     }
 
@@ -246,27 +234,27 @@ final class PipelineTests: XCTestCase {
             bufferCount: bufferCount)
     }
 
-    func testCloudGate_floor_besideCorrectionFull_blocked() {
-        // Quanpin shape: buffer 8, local correction
-        // 花木兰 full, cloud floor 花木蓝 same span.
+    func testCloudGate_floor_besideLocalFull_blocked() {
+        // Quanpin shape: buffer 8, local 花木兰
+        // full, cloud floor 花木蓝 same span.
         let floor = gateCand("花木蓝", 8, .cloudDict,
                              floor: true)
         XCTAssertTrue(blocked(
             floor,
-            [gateCand("花木兰", 8, .rimeCorrection)],
+            [gateCand("花木兰", 8, .rimeExact)],
             8))
         // Shuangpin shape: buffer 6, same relation;
         // the merge (and gate) is shared by modes.
         XCTAssertTrue(blocked(
             gateCand("花慕岚", 6, .cloudDict,
                      floor: true),
-            [gateCand("花木兰", 6, .rimeCorrection)],
+            [gateCand("花木兰", 6, .rimeExact)],
             6))
-        // Correction full also blocks a floor word
-        // at a shorter span (segment-query prefix).
+        // Local full also blocks a floor word at a
+        // shorter span (segment-query prefix).
         XCTAssertTrue(blocked(
             gateCand("花木", 5, .cloudDict, floor: true),
-            [gateCand("花木兰", 8, .rimeCorrection)],
+            [gateCand("花木兰", 8, .rimeExact)],
             8))
     }
 
@@ -279,11 +267,11 @@ final class PipelineTests: XCTestCase {
         XCTAssertTrue(blocked(
             floorFull,
             [gateCand("花木兰", 8, .rimeExact)], 10))
-        // Partial correction word, floor partial at
-        // a different span: still local evidence.
+        // Partial local word, floor partial at a
+        // different span: still local evidence.
         XCTAssertTrue(blocked(
             gateCand("花木", 5, .cloudDict, floor: true),
-            [gateCand("花木兰", 8, .rimeCorrection)],
+            [gateCand("花木兰", 8, .rimeExact)],
             10))
         // Partial sentence/learned words count too.
         XCTAssertTrue(blocked(
@@ -324,7 +312,7 @@ final class PipelineTests: XCTestCase {
             [gateCand("花", 3, .rimeExact)], 3))
         XCTAssertTrue(blocked(
             gateCand("花木", 2, .cloudDict, floor: true),
-            [gateCand("花", 3, .rimeCorrection)], 3))
+            [gateCand("花", 3, .rimeSentence)], 3))
     }
 
     func testCloudGate_strongCloud_unchangedTiers() {
@@ -337,16 +325,10 @@ final class PipelineTests: XCTestCase {
                 strong,
                 [gateCand("花木兰", 8, source)], 8))
         }
-        // ...a correction is a typo guess, so a
-        // strong cloud word for the typed code may
-        // still compete with it, and a partial word
-        // at another span does not block it either:
-        // tightening the floor gate must not make
-        // yellow cloud disappear.
-        XCTAssertFalse(blocked(
-            strong,
-            [gateCand("花木兰", 8, .rimeCorrection)],
-            8))
+        // ...and a partial word at another span
+        // does not block it either: tightening the
+        // floor gate must not make yellow cloud
+        // disappear.
         XCTAssertFalse(blocked(
             gateCand("花木蓝啊", 10, .cloudDict),
             [gateCand("花木兰", 8, .rimeExact)], 10))
@@ -529,55 +511,6 @@ final class PipelineTests: XCTestCase {
 }
 
 extension PipelineTests {
-    // 1.0.82 identity mechanisms.
-    func testCorrectionIntent_typingGuard_illegalOnly() {
-        // Illegal segment + mid-word typing: no
-        // corrected edges (rows would be discarded
-        // by the downstream typo lane unused).
-        XCTAssertFalse(CandidatePipeline
-            .correctionIntent(
-                n: 9, segsEmpty: true, coverage: 8,
-                fullExactCoverage: false,
-                typingInProgress: { true },
-                segProbe: false))
-        XCTAssertTrue(CandidatePipeline
-            .correctionIntent(
-                n: 9, segsEmpty: true, coverage: 8,
-                fullExactCoverage: false,
-                typingInProgress: { false },
-                segProbe: false))
-        // Segmentable probe unaffected by typing,
-        // and the guard is not even evaluated.
-        XCTAssertTrue(CandidatePipeline
-            .correctionIntent(
-                n: 8, segsEmpty: false, coverage: 8,
-                fullExactCoverage: false,
-                typingInProgress: {
-                    XCTFail("guard evaluated")
-                    return true
-                },
-                segProbe: true))
-        // Short / exact-covered / low-coverage: off.
-        XCTAssertFalse(CandidatePipeline
-            .correctionIntent(
-                n: 4, segsEmpty: true, coverage: 4,
-                fullExactCoverage: false,
-                typingInProgress: { false },
-                segProbe: false))
-        XCTAssertFalse(CandidatePipeline
-            .correctionIntent(
-                n: 9, segsEmpty: true, coverage: 8,
-                fullExactCoverage: true,
-                typingInProgress: { false },
-                segProbe: false))
-        XCTAssertFalse(CandidatePipeline
-            .correctionIntent(
-                n: 9, segsEmpty: true, coverage: 4,
-                fullExactCoverage: false,
-                typingInProgress: { false },
-                segProbe: false))
-    }
-
     func testLearnNetAfterCap_capEatsLearningFirst() {
         XCTAssertEqual(CandidatePipeline
             .learnNetAfterCap(

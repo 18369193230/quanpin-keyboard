@@ -7,9 +7,7 @@
 // 2011-10-06 GONG Chen <chen.sst@gmail.com>
 //
 #include <algorithm>
-#include <cstdlib>
 #include <functional>
-#include <rime/algo/syllabifier.h>
 #include <rime/candidate.h>
 #include <rime/config.h>
 #include <rime/dict/vocabulary.h>
@@ -28,10 +26,7 @@ struct Line {
   const DictEntry* entry;
   size_t end_pos;
   double weight;
-  size_t text_hash = 0;  // for dedup
-  // Correction edits used by this line so far (whole-string budget).
-  int corr_edits = 0;
-  int corr_sig = 0;
+  size_t text_hash;  // for dedup
 
   static const Line kEmpty;
 
@@ -74,40 +69,7 @@ struct Line {
   }
 };
 
-const Line Line::kEmpty{nullptr, nullptr, 0, 0.0};
-
-// Whole-string correction budget for composed sentences: at most
-// kMaxCorrectionEdits edits in total, a second independent edit only
-// in long input; a systematic repeat is discounted to the systematic
-// cost.  Returns false when the entry may not extend the line.
-bool ExtendCorrection(const Line& line, const DictEntry& entry,
-                      size_t total_length, double* weight_delta,
-                      int* new_edits, int* new_sig) {
-  // Sentence-composition surcharge per correction edit: poet
-  // maximises over every position in a long string, so a 1-edit
-  // alternative parse gets many chances to overfit the grammar
-  // model; the per-word edit price calibrated on single words is
-  // too cheap in composition.  Fitting knob for the prototype.
-  static const double kPoetSurcharge = [] {
-    const char* env = std::getenv("RIME_CORR_POET_SURCHARGE");
-    return env ? std::atof(env) : 4.0;
-  }();
-  *weight_delta = -kPoetSurcharge * entry.corr_edits;
-  *new_edits = line.corr_edits + entry.corr_edits;
-  *new_sig = line.corr_edits ? line.corr_sig : entry.corr_sig;
-  if (*new_edits > kMaxCorrectionEdits)
-    return false;
-  if (line.corr_edits >= 1 && entry.corr_edits >= 1) {
-    if (entry.corr_sig == line.corr_sig) {
-      if (entry.corr_first_cost > CorrectionSystematicCost())
-        *weight_delta =
-            entry.corr_first_cost - CorrectionSystematicCost();
-    } else if (total_length < 12) {
-      return false;
-    }
-  }
-  return true;
-}
+const Line Line::kEmpty{nullptr, nullptr, 0, 0.0, 0};
 
 inline static Grammar* create_grammar(Config* config) {
   if (auto* grammar = Grammar::Require("grammar")) {
@@ -250,18 +212,12 @@ an<Sentence> Poet::MakeSentenceWithStrategy(const WordGraph& graph,
         // extend candidates with dict entries on a valid edge.
         const DictEntryList& entries = ev.second;
         for (const auto& entry : entries) {
-          double corr_delta;
-          int new_edits, new_sig;
-          if (!ExtendCorrection(candidate, *entry, total_length,
-                                &corr_delta, &new_edits, &new_sig))
-            continue;
           const string& context =
               candidate.empty() ? preceding_text : candidate.context();
-          double weight = candidate.weight + corr_delta +
+          double weight = candidate.weight +
                           Grammar::Evaluate(context, entry->text, entry->weight,
                                             is_rear, grammar_.get());
-          Line new_line{&candidate, entry.get(), end_pos, weight, 0,
-                        new_edits, new_sig};
+          Line new_line{&candidate, entry.get(), end_pos, weight};
           Line& best = Strategy::BestLineToUpdate(target_state, new_line);
           if (best.empty() || compare_(best, new_line)) {
             DLOG(INFO) << "updated line ending at " << end_pos
@@ -325,22 +281,16 @@ deque<an<Sentence>> Poet::MakeSentences(const WordGraph& graph,
 
       for (const auto& source_line : source_state) {
         for (const auto& entry : entries) {
-          double corr_delta;
-          int new_edits, new_sig;
-          if (!ExtendCorrection(source_line, *entry, total_length,
-                                &corr_delta, &new_edits, &new_sig))
-            continue;
           const string& context =
               source_line.empty() ? preceding_text : source_line.context();
-          double weight = source_line.weight + corr_delta +
+          double weight = source_line.weight +
                           Grammar::Evaluate(context, entry->text, entry->weight,
                                             is_rear, grammar_.get());
           size_t new_hash = source_line.text_hash;
           for (char c : entry->text) {
             new_hash = new_hash * 31 + c;
           }
-          Line new_line{&source_line, entry.get(), end_pos, weight, new_hash,
-                        new_edits, new_sig};
+          Line new_line{&source_line, entry.get(), end_pos, weight, new_hash};
 
           // dedup by text hash
           auto dup = std::find_if(

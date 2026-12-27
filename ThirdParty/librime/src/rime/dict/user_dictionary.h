@@ -103,7 +103,6 @@ class UserDictionary : public Class<UserDictionary, const Ticket&> {
   hash_map<string, SyllableId> syllabary_;
   hash_map<SyllableId, string> rev_syllabary_;
   TickCount tick_ = 0;
-  bool empty_ = true;
   time_t transaction_time_ = 0;
 };
 

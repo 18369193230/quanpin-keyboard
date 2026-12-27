@@ -188,13 +188,12 @@ extension KeyboardViewController {
             // cure R5): candidates group only by
             // consumed length (model logp sums are
             // not comparable across lengths); exact,
-            // beam, correction, fuzzy and cloud rows
-            // compete in one blend. The edit penalty
-            // already rides the engine score, so a
-            // correction wins only when context
-            // evidence pays its channel price. No
-            // flip gate, no promotion margin: blend
-            // order is the order.
+            // beam and cloud rows compete in one
+            // blend. No flip gate, no promotion
+            // margin: blend order is the order.
+            // Rerank is default-off since the
+            // upstream-original switch (2026-12-27);
+            // this path runs only if re-enabled.
             for consumed in Set(scoredSlots.map {
                 head[$0].consumed
             }) {
@@ -245,7 +244,6 @@ extension KeyboardViewController {
                 head.first(where: { $0.text == text })
                     .map {
                         $0.consumed == snapshot.count
-                            && !$0.source.isCorrection
                     } ?? false
             }
             // Move as one block in reranked order.
@@ -394,13 +392,6 @@ extension KeyboardViewController {
                 switch candidate.source {
                 case .rimeExact: source = "exact"
                 case .rimeSentence: source = "beam"
-                case .rimeCorrection:
-                    source = "corr:"
-                        + (candidate.editKind.map {
-                            String(describing: $0)
-                        } ?? "none")
-                        + String(format: "/%.1f",
-                                 candidate.editCost)
                 case .cloudDict: source = "cloudDict"
                 case .english: source = "english"
                 case .calculator: source = "calc"
@@ -584,8 +575,8 @@ extension KeyboardViewController {
 
     /// Reading admission for a cloud LLM sentence:
     /// every character must read as the buffer
-    /// syllable at its position (fork reverse
-    /// lookup, schema-aware), otherwise the sentence
+    /// syllable at its position (reverse lookup,
+    /// schema-aware), otherwise the sentence
     /// is not inserted at full coverage over the
     /// local candidates. Checked at every insertion
     /// site, cached or fresh.

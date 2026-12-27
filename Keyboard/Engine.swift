@@ -114,7 +114,7 @@ extension CloudDictionary {
 final class Engine {
     static let shared = Engine()
     /// Learning/catalog/association substrate: the
-    /// candidate engine is the librime fork behind
+    /// candidate engine is upstream librime behind
     /// RimeBridge; what lives here is the retained
     /// asset set (ENGINE-DESIGN §3/§5) -- manifest
     /// catalog + pack import, learning tables
