@@ -73,6 +73,26 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             build
 
+      # Final-binary module check: nm on the static archive
+      # proved nothing in 1.0.93 -- the archive carried
+      # rime_require_module_octagram while the linked
+      # app/appex dead-stripped grammar_module.o, so
+      # LoadModules silently skipped octagram and the
+      # installed .gram never scored. The anchor in
+      # rime_declare_module_dependencies must survive
+      # into both shipped binaries, and the bridge's
+      # rime_grammar_registered probe must be linked.
+      - name: Verify octagram in final binaries
+        run: |
+          APP=build/Build/Products/Release-iphoneos/Shuangpin.app
+          for bin in "$APP/Shuangpin" \
+                     "$APP/PlugIns/ShuangpinKeyboard.appex/ShuangpinKeyboard"; do
+            ls -la "$bin"
+            nm "$bin" | grep -q rime_require_module_octagram
+            nm "$bin" | grep -q rime_grammar_registered
+            nm "$bin" | grep -q rime_query_candidates
+          done
+
       # CODE_SIGNING_ALLOWED=NO strips entitlements from the
       # binaries, so BariStore cannot see that the app needs an
       # App Group. Ad-hoc sign with the generated entitlements

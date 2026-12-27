@@ -26,12 +26,24 @@ extern void rime_require_module_core();
 extern void rime_require_module_dict();
 extern void rime_require_module_gears();
 extern void rime_require_module_levers();
+extern void rime_require_module_octagram();
 // link to default modules explicitly when building static library.
 void rime_declare_module_dependencies() {
   rime_require_module_core();
   rime_require_module_dict();
   rime_require_module_gears();
   rime_require_module_levers();
+  // Octagram (grammar) is a merged plugin, not a
+  // default module: without this anchor nothing
+  // references grammar_module.o, the static linker
+  // dead-strips its registration, LoadModules finds
+  // no "octagram" and silently skips it, and poet
+  // falls back to constant penalties with the .gram
+  // installed but never scored (1.0.93 log gram=n/a,
+  // grammar model inert). CI nm-checks the final
+  // app/appex binaries for this symbol, not just
+  // the static archive.
+  rime_require_module_octagram();
 }
 #endif
 

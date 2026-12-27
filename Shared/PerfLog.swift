@@ -207,6 +207,25 @@ enum PerfLog {
         get { lock.lock(); defer { lock.unlock() }; return _gramLine }
         set { lock.lock(); _gramLine = newValue; lock.unlock() }
     }
+    /// Grammar state for the copied log, published
+    /// by RimeBridge after every deploy/compilePrism
+    /// (1.0.93: gramLine was never assigned, so the
+    /// log printed "gram: n/a" while the installed
+    /// .gram sat inert). Three independent facts,
+    /// because each breaks alone: the octagram
+    /// module loaded (registered), the .gram file
+    /// present in rime/ with its size, and the
+    /// recorded grammar pack version. Not installed
+    /// reads file=missing / version=none, never n/a.
+    static func formatGram(
+        registered: Bool, file: String?,
+        bytes: Int64?, version: String?
+    ) -> String {
+        "gram: registered=\(registered ? 1 : 0)"
+            + " file=\(file ?? "missing")"
+            + " bytes=\(bytes.map { String($0) } ?? "missing")"
+            + " version=\(version ?? "none")"
+    }
     private static var _rerankErrorCount: Int = 0
     static var rerankErrorCount: Int {
         get { lock.lock(); defer { lock.unlock() }; return _rerankErrorCount }
@@ -823,7 +842,11 @@ enum PerfLog {
                 cloudLine.isEmpty
                     ? "cloudDict: n/a" : cloudLine,
                 assocLine.isEmpty ? "assoc: n/a" : assocLine,
-                gramLine.isEmpty ? "gram: n/a" : gramLine,
+                // Empty only before first bridge
+                // deploy; say so instead of n/a, which
+                // hid the inert-grammar state.
+                gramLine.isEmpty
+                    ? "gram: not-deployed" : gramLine,
                 String(format: "rerankErr: n=%d last=%@",
                        rerankErrorCount,
                        rerankLastError.isEmpty

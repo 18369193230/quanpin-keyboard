@@ -36,6 +36,7 @@
 #include <rime/commit_history.h>
 #include <rime/context.h>
 #include <rime/menu.h>
+#include <rime/registry.h>
 #include <rime/service.h>
 #include <rime/algo/syllabifier.h>
 #include <rime/dict/reverse_lookup_dictionary.h>
@@ -783,6 +784,25 @@ const char* rime_dict_version() {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_initialized) ReadDictVersion(g_user_dir);
   return g_dict_version.c_str();
+}
+
+// Grammar (octagram) actually loaded, not merely
+// present in the archive: the component registers
+// only when LoadModules loads the grammar module,
+// which silently no-ops if grammar_module.o was
+// dead-stripped (see rime_declare_module_
+// dependencies). The bridge publishes this in the
+// PerfLog gram line after every deploy so a copied
+// log distinguishes module-missing from .gram-
+// missing instead of printing gram: n/a forever.
+// No EnsureInit here: before first deploy the
+// honest answer is 0, and the bridge only asks
+// after deploy.
+int32_t rime_grammar_registered() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return Registry::instance().Find("grammar") != nullptr
+             ? 1
+             : 0;
 }
 
 // Extra internal export for the learning migration

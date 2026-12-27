@@ -7,14 +7,15 @@ import XCTest
 final class RimePackTests: XCTestCase {
     private func entry(
         _ id: String, kind: String,
-        version: String = "2026.12.26.1"
+        version: String = "2026.12.26.1",
+        requiresBaseVersion: String? = nil
     ) -> RimePackEntry {
         RimePackEntry(
             id: id, name: id, version: version,
             url: "https://example.invalid/\(id).tar",
             sha256: "", bytes: 0, entries: 0,
             description: nil, kind: kind,
-            requiresBaseVersion: nil)
+            requiresBaseVersion: requiresBaseVersion)
     }
 
     func testDecodeCatalog_rimeKindsOnly() {
@@ -211,6 +212,148 @@ final class RimePackTests: XCTestCase {
             RimePackManager.schemaWithExtraPack(
                 "translator: {}"),
             "translator: {}")
+    }
+
+    func testSchemaRegeneration_keepsGrammarAndMountedPacks() {
+        // Base schema as shipped: grammar block in
+        // the base pack, packs anchor at wanxiang_
+        // rare only, fuzzy lines commented. Schema
+        // regeneration (fuzzy toggle / base reinstall)
+        // must keep the grammar block verbatim --
+        // dropping it would silently unload the .gram
+        // -- and re-mount classification/soft packs.
+        let base = """
+        schema:
+          schema_id: wanxiang_quanpin
+        speller:
+          algebra:
+            __patch:
+              # - wanxiang_algebra:/模糊音_nl
+              - wanxiang_algebra:/base/全拼
+        translator:
+          dictionary: wanxiang_qp
+          packs:
+            - wanxiang_rare
+          enable_user_dict: true
+        grammar:
+          language: wanxiang-lts-zh-hans
+          collocation_max_length: 5
+          collocation_min_length: 2
+          collocation_penalty: -12
+          non_collocation_penalty: -12
+          weak_collocation_penalty: -24
+          rear_penalty: -18
+        """
+        let updated = RimePackManager.schemaWithExtraPack(
+            RimePackManager.schemaWithFuzzy(
+                base, enabled: ["l_n"]))
+        XCTAssertTrue(updated.contains(
+            "grammar:\n"
+                + "  language: wanxiang-lts-zh-hans\n"
+                + "  collocation_max_length: 5"))
+        XCTAssertTrue(updated.contains(
+            "    - wanxiang_rare\n"
+                + "    - wanxiang_soft\n"
+                + "    - wanxiang_extra\n"))
+        XCTAssertTrue(updated.contains(
+            "\n      - wanxiang_algebra:/模糊音_nl"))
+        // Idempotent: regenerating again (every
+        // deploy does) changes nothing, so no
+        // spurious prism rebuild and the grammar
+        // block survives repeated passes.
+        XCTAssertEqual(
+            RimePackManager.schemaWithExtraPack(
+                RimePackManager.schemaWithFuzzy(
+                    updated, enabled: ["l_n"])),
+            updated)
+    }
+
+    func testGrammarCompatible_basesMustMatchRequired() {
+        let grammar = entry(
+            "rime-wanxiang-grammar", kind: "rime-grammar",
+            requiresBaseVersion: "2026.12.26.1")
+        let catalog = [
+            entry("rime-wanxiang-quanpin",
+                  kind: "rime-base"),
+            entry("rime-wanxiang-ziranma",
+                  kind: "rime-base"),
+            grammar,
+        ]
+        func compatible(
+            _ installed: [String: String]
+        ) -> Bool {
+            RimePackManager.grammarCompatible(
+                grammar, catalog: catalog,
+                installedVersion: { installed[$0] })
+        }
+        // Both bases at the required version: install.
+        XCTAssertTrue(compatible([
+            "rime-wanxiang-quanpin": "2026.12.26.1",
+            "rime-wanxiang-ziranma": "2026.12.26.1",
+        ]))
+        // One base failed / not yet updated: refuse
+        // before downloading the .gram.
+        XCTAssertFalse(compatible([
+            "rime-wanxiang-quanpin": "2026.12.26.1",
+        ]))
+        XCTAssertFalse(compatible([
+            "rime-wanxiang-quanpin": "2026.12.26.1",
+            "rime-wanxiang-ziranma": "2026.12.20.1",
+        ]))
+        // No catalog: cannot prove the base, fail
+        // closed for a bound grammar.
+        XCTAssertFalse(RimePackManager.grammarCompatible(
+            grammar, catalog: [],
+            installedVersion: { _ in "2026.12.26.1" }))
+        // Unbound grammar (older manifest) and
+        // non-grammar entries always pass.
+        XCTAssertTrue(RimePackManager.grammarCompatible(
+            entry("rime-wanxiang-grammar",
+                  kind: "rime-grammar"),
+            catalog: [], installedVersion: { _ in nil }))
+        XCTAssertTrue(RimePackManager.grammarCompatible(
+            entry("rime-wanxiang-quanpin",
+                  kind: "rime-base"),
+            catalog: [], installedVersion: { _ in nil }))
+    }
+
+    func testFormatGram_statesAreExplicit() {
+        // Healthy: module loaded, model installed.
+        XCTAssertEqual(
+            PerfLog.formatGram(
+                registered: true,
+                file: "wanxiang-lts-zh-hans.gram",
+                bytes: 401_000_000,
+                version: "2026.12.26.1"),
+            "gram: registered=1"
+                + " file=wanxiang-lts-zh-hans.gram"
+                + " bytes=401000000"
+                + " version=2026.12.26.1")
+        // The 1.0.93 state, now visible instead of
+        // n/a: model installed, module not loaded.
+        XCTAssertEqual(
+            PerfLog.formatGram(
+                registered: false,
+                file: "wanxiang-lts-zh-hans.gram",
+                bytes: 401_000_000,
+                version: "2026.12.26.1"),
+            "gram: registered=0"
+                + " file=wanxiang-lts-zh-hans.gram"
+                + " bytes=401000000"
+                + " version=2026.12.26.1")
+        // Not installed reads missing/none, never n/a.
+        XCTAssertEqual(
+            PerfLog.formatGram(
+                registered: true, file: nil,
+                bytes: nil, version: nil),
+            "gram: registered=1 file=missing"
+                + " bytes=missing version=none")
+        XCTAssertEqual(
+            PerfLog.formatGram(
+                registered: false, file: nil,
+                bytes: nil, version: nil),
+            "gram: registered=0 file=missing"
+                + " bytes=missing version=none")
     }
 
     func testLearningMigration_snapshotAndIdempotent()

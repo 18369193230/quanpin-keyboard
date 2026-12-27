@@ -682,8 +682,27 @@ final class Engine {
                 requiresBaseVersion:
                     dictionary.requiresBaseVersion)
             _ = RimeBridge.shared  // compilePrism hook
+            // Catalog for the grammar/base binding
+            // check inside install: the cached
+            // manifest names the base packs; grammar
+            // installs last, after both bases.
+            let catalog = cachedCatalog()
+                .filter(\.isRime)
+                .map {
+                    RimePackEntry(
+                        id: $0.id, name: $0.name,
+                        version: $0.version, url: $0.url,
+                        sha256: $0.sha256,
+                        bytes: $0.bytes,
+                        entries: $0.entries,
+                        description: $0.description,
+                        kind: $0.kind,
+                        requiresBaseVersion:
+                            $0.requiresBaseVersion)
+                }
             RimePackManager.shared.install(
-                entry, progress: progress,
+                entry, catalog: catalog,
+                progress: progress,
                 completion: completion)
             return
         }

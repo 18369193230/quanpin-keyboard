@@ -281,28 +281,98 @@ final class RimePackManager {
 
     /// Grammar binds to a base version: installing it
     /// against another base would silently mistune
-    /// every sentence score.
-    func grammarCompatible(
+    /// every sentence score. The catalog supplies
+    /// the base pack ids (manifest-driven, no
+    /// hard-coded list); every base must already be
+    /// installed at the required version -- bases
+    /// install before grammar in pending order, so
+    /// a mismatch here means a base install failed
+    /// or the manifest moved on, and downloading
+    /// ~384MB of .gram would only entrench it.
+    /// No requires_base_version (older manifest) or
+    /// a non-grammar entry is always compatible.
+    static func grammarCompatible(
         _ entry: RimePackEntry,
-        catalog: [RimePackEntry]
+        catalog: [RimePackEntry],
+        installedVersion: (String) -> String?
     ) -> Bool {
         guard entry.isRimeGrammar,
               let required = entry.requiresBaseVersion
         else { return true }
-        return catalog.contains {
-            $0.isRimeBase && $0.version == required
-                && installedVersion(id: $0.id) == required
+        let bases = catalog.filter(\.isRimeBase)
+        return !bases.isEmpty && bases.allSatisfy {
+            installedVersion($0.id) == required
         }
+    }
+
+    func grammarCompatible(
+        _ entry: RimePackEntry,
+        catalog: [RimePackEntry]
+    ) -> Bool {
+        Self.grammarCompatible(
+            entry, catalog: catalog,
+            installedVersion: { installedVersion(id: $0) })
+    }
+
+    /// Installed .gram in the rime/ root (grammar
+    /// bundles land there, never build/), for the
+    /// PerfLog gram line. Largest wins if a stale
+    /// second model lingers; nil = not installed.
+    func grammarFile() -> (name: String, bytes: Int64)? {
+        let fm = FileManager.default
+        let names = (try? fm.contentsOfDirectory(
+            atPath: rimeDirectory().path)) ?? []
+        return names
+            .filter { $0.hasSuffix(".gram") }
+            .compactMap { name -> (String, Int64)? in
+                let path = rimeDirectory()
+                    .appendingPathComponent(name).path
+                let size = (try? fm.attributesOfItem(
+                    atPath: path))?[.size] as? NSNumber
+                return size.map { (name, $0.int64Value) }
+            }
+            .max { $0.1 < $1.1 }
+            .map { (name: $0.0, bytes: $0.1) }
+    }
+
+    /// Recorded grammar pack version, whichever id
+    /// the manifest gave it (dict_versions keys are
+    /// manifest ids; the grammar one carries
+    /// "grammar"). Nil when never installed.
+    func grammarInstalledVersion() -> String? {
+        let versions = Settings.defaults
+            .dictionary(forKey: "dict_versions")
+            as? [String: String] ?? [:]
+        return versions.keys
+            .filter { $0.contains("grammar") }
+            .sorted()
+            .first
+            .flatMap { installedVersion(id: $0) }
     }
 
     func install(
         _ entry: RimePackEntry,
+        catalog: [RimePackEntry] = [],
         progress: DictionaryDownloader.Progress? = nil,
         completion: @escaping (Result<Void, Error>) -> Void
     ) {
         guard entry.isRime,
               let url = URL(string: entry.url) else {
             completion(.failure(RimePackError.badEntry))
+            return
+        }
+        // Grammar/base binding checked before any
+        // download (grammarCompatible was defined
+        // but never called): a mismatched .gram is
+        // ~384MB fetched only to mistune scoring.
+        // Engine passes the cached catalog; an empty
+        // catalog cannot prove the base, so a bound
+        // grammar fails closed here and succeeds on
+        // the next catalog-backed update check.
+        guard grammarCompatible(entry, catalog: catalog)
+        else {
+            completion(
+                .failure(RimePackError.grammarBaseMismatch))
             return
         }
         DictionaryDownloader.shared.download(

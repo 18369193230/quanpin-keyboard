@@ -221,6 +221,9 @@ private func rimeEngineVersion()
 private func rimeDictVersion()
     -> UnsafePointer<CChar>?
 
+@_silgen_name("rime_grammar_registered")
+private func rimeGrammarRegistered() -> Int32
+
 /// Swift side of the fork: schema selection, fuzzy
 /// mask, candidate conversion, lifecycle. Runs on
 /// the existing candidateQueue for queries; the lock
@@ -271,7 +274,7 @@ final class RimeBridge {
         publishDirectory(dir)
         _ = rimeDeploy()
         deployed = true
-        PerfLog.engineLine = engineLine
+        publishStatusLinesLocked()
         let fm = FileManager.default
         return ["wanxiang_qp.prism.bin",
                 "wanxiang_sp.prism.bin"].contains {
@@ -321,6 +324,22 @@ final class RimeBridge {
             + " schema=\(Self.schema(quanpin: Settings.inputMode == "quanpin"))"
     }
 
+    /// Engine + grammar identity for the PerfLog
+    /// head, refreshed after every deploy: module
+    /// loaded (fork registry), .gram file/size and
+    /// recorded pack version (pack manager). Deploy
+    /// time only, never per key; the rime/ listing
+    /// is a few dozen names. Caller holds lock.
+    private func publishStatusLinesLocked() {
+        PerfLog.engineLine = engineLine
+        let manager = RimePackManager.shared
+        let gram = manager.grammarFile()
+        PerfLog.gramLine = PerfLog.formatGram(
+            registered: rimeGrammarRegistered() != 0,
+            file: gram?.name, bytes: gram?.bytes,
+            version: manager.grammarInstalledVersion())
+    }
+
     private func deployLocked() {
         guard !deployed else { return }
         deployed = true
@@ -330,7 +349,7 @@ final class RimeBridge {
         // reach the prism before first query.
         RimePackManager.shared.regenerateFuzzySchemas()
         _ = rimeDeploy()
-        PerfLog.engineLine = engineLine
+        publishStatusLinesLocked()
         runLearningMigrationLocked()
     }
 
@@ -397,9 +416,14 @@ final class RimeBridge {
         defer { lock.unlock() }
         deployLocked()
         RimePackManager.shared.regenerateFuzzySchemas()
-        guard rimeDeploy() != 0 else { return false }
+        let changed = rimeDeploy() != 0
+        // Publish even when the stamp is unchanged:
+        // a grammar pack installed by the app since
+        // last appear must show in the gram line on
+        // this appear, not the next deploy.
+        publishStatusLinesLocked()
+        guard changed else { return false }
         generationValue += 1
-        PerfLog.engineLine = engineLine
         return true
     }
 
