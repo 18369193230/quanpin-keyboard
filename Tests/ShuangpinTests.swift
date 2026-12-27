@@ -83,12 +83,12 @@ final class ShuangpinTests: XCTestCase {
             ["这是啥", "这", "着", "这是"])
     }
 
-    func testCoverageDiscipline_correctionWholeWord_notBehindPartials() {
-        // 需求 3.2.6 / 设计 3: correction reaching
+    func testCoverageDiscipline_wholeWord_notBehindPartials() {
+        // 需求 3.2.6 / 设计 3: a whole word reaching
         // the head must not be pushed behind singles.
         let list = [
             cand("单", 2),
-            cand("但子", 4, .corrected),
+            cand("但子", 4),
             cand("但", 2),
         ]
         XCTAssertEqual(
@@ -118,8 +118,8 @@ final class ShuangpinTests: XCTestCase {
         // the input order, and nothing is dropped.
         var rng = SystemRandomNumberGenerator()
         let sources: [Candidate.Source] = [
-            .exact, .beamClean, .fuzzy, .corrected,
-            .cloudDict,
+            .exact, .beamClean, .cloudDict,
+            .english, .learnedPhrase,
         ]
         for trial in 0..<200 {
             let n = [2, 4, 6, 8][trial % 4]
