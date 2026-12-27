@@ -515,36 +515,45 @@ final class RimePackManager {
             .joined(separator: "\n")
     }
 
-    /// Classification pack table name (manifest id
-    /// rime-wanxiang-extra). Its bundle ships schemas
-    /// referencing it, but reinstalling a base pack
-    /// overwrites the schemas with base copies that
-    /// do not: the pack would stay downloaded yet
-    /// silently unload. Re-adding the reference on
-    /// every schema regeneration keeps it mounted;
-    /// before the pack is downloaded librime skips
-    /// the missing table (packs are optional).
-    static let extraPackName = "wanxiang_extra"
+    /// Optional pack tables mounted by schema
+    /// reference (classification pack, manifest id
+    /// rime-wanxiang-extra; soft pack, manifest id
+    /// rime-wanxiang-soft). Their bundles ship
+    /// schemas referencing them, but reinstalling a
+    /// base pack overwrites the schemas with base
+    /// copies that do not: the packs would stay
+    /// downloaded yet silently unload. Re-adding the
+    /// references on every schema regeneration keeps
+    /// them mounted; before a pack is downloaded
+    /// librime skips the missing table (packs are
+    /// optional).
+    static let mountedPackNames = [
+        "wanxiang_extra", "wanxiang_soft"]
 
     static func schemaWithExtraPack(
         _ yaml: String
     ) -> String {
-        let marker = "- \(extraPackName)"
-        var lines = yaml.split(
-            separator: "\n",
-            omittingEmptySubsequences: false
-        ).map(String.init)
-        guard !lines.contains(where: {
-            $0.trimmingCharacters(in: .whitespaces)
-                == marker
-        }), let anchor = lines.firstIndex(where: {
-            $0.trimmingCharacters(in: .whitespaces)
-                == "- wanxiang_rare"
-        }) else { return yaml }
-        let indent = String(
-            lines[anchor].prefix { $0 == " " })
-        lines.insert(indent + marker, at: anchor + 1)
-        return lines.joined(separator: "\n")
+        var result = yaml
+        for name in mountedPackNames {
+            let marker = "- \(name)"
+            var lines = result.split(
+                separator: "\n",
+                omittingEmptySubsequences: false
+            ).map(String.init)
+            guard !lines.contains(where: {
+                $0.trimmingCharacters(in: .whitespaces)
+                    == marker
+            }), let anchor = lines.firstIndex(where: {
+                $0.trimmingCharacters(in: .whitespaces)
+                    == "- wanxiang_rare"
+            }) else { continue }
+            let indent = String(
+                lines[anchor].prefix { $0 == " " })
+            lines.insert(
+                indent + marker, at: anchor + 1)
+            result = lines.joined(separator: "\n")
+        }
+        return result
     }
 
     /// Regenerate both installed schemas from the

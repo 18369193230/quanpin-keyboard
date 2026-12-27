@@ -200,6 +200,7 @@ final class RimePackTests: XCTestCase {
             RimePackManager.schemaWithExtraPack(base)
         XCTAssertTrue(updated.contains(
             "    - wanxiang_rare\n"
+                + "    - wanxiang_soft\n"
                 + "    - wanxiang_extra\n"))
         // Idempotent, and a schema without the packs
         // anchor is left alone.
