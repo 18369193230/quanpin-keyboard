@@ -277,14 +277,16 @@ final class RimePackTests: XCTestCase {
         // Installed packs carry fork-era schema text;
         // regeneration must land on upstream librime
         // + wanxiang recipe values with no re-download:
-        // correction on, fork keys dropped, grammar
+        // correction off (wanxiang recipe; on floods
+        // the head with near-syllable words), fork
+        // keys dropped, grammar
         // -10/-20/-35/-12, initial_quality 3.
         let fork = """
         schema:
           schema_id: wanxiang_quanpin
         translator:
           dictionary: wanxiang_qp
-          enable_correction: false
+          enable_correction: true
           enable_correction_edges: true
           correction_gate_floor: 2.61
           correction_abbrev_delta: 1.5
@@ -303,7 +305,7 @@ final class RimePackTests: XCTestCase {
         let updated =
             RimePackManager.schemaWithUpstreamConfig(fork)
         XCTAssertTrue(updated.contains(
-            "  enable_correction: true"))
+            "  enable_correction: false"))
         XCTAssertTrue(updated.contains(
             "  initial_quality: 3"))
         XCTAssertTrue(updated.contains(
@@ -339,7 +341,7 @@ final class RimePackTests: XCTestCase {
         let filled =
             RimePackManager.schemaWithUpstreamConfig(bare)
         XCTAssertTrue(filled.contains(
-            "translator:\n  enable_correction: true\n"
+            "translator:\n  enable_correction: false\n"
                 + "  initial_quality: 3\n"
                 + "  dictionary: wanxiang_qp"))
         XCTAssertTrue(filled.contains(

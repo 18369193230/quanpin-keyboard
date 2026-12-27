@@ -655,7 +655,12 @@ final class RimePackManager {
     /// fork-era schema text; rewriting on every
     /// regeneration means no dictionary re-download
     /// and new installs land on the same config:
-    /// upstream correction on, fork correction/
+    /// correction off (wanxiang recipe; upstream
+    /// edit-distance correction floods the head
+    /// with near-syllable words -- jqco put
+    /// jiu-ci/jiu-zhi/jiu-zhi behind the exact
+    /// word, reproduced offline 2026-12-28),
+    /// fork correction/
     /// abbrev-prior keys dropped, grammar penalties
     /// and initial_quality at recipe values.
     /// Line-based and idempotent, like the fuzzy
@@ -670,7 +675,7 @@ final class RimePackManager {
             "abbrev_prior_",
         ]
         let setValues: [String: String] = [
-            "enable_correction": "true",
+            "enable_correction": "false",
             "initial_quality": "3",
             "collocation_penalty": "-10",
             "non_collocation_penalty": "-20",
