@@ -146,7 +146,19 @@ static inline char *dngettext(const char *d,
 }
 #endif
 STUBEOF
-  printf '#pragma once\n' > "$gen/libproc.h"
+  cat > "$gen/libproc.h" <<'STUBEOF'
+#pragma once
+#ifdef __cplusplus
+extern "C" {
+#endif
+static inline int proc_name(int pid, void *buf,
+                            unsigned int size) {
+    (void)pid; (void)buf; (void)size; return 0;
+}
+#ifdef __cplusplus
+}
+#endif
+STUBEOF
   else
     rm -f "$gen/libintl.h" "$gen/libproc.h"
   fi
