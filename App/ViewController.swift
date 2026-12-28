@@ -404,16 +404,9 @@ private struct HomeView: View {
                                 fuzzyPinyin.remove(option.id)
                             }
                             Settings.fuzzyPinyin = fuzzyPinyin
-                            // Schema text + prism follow
-                            // the switches (compile off
-                            // the main thread; failure
-                            // keeps the old prism).
-                            DispatchQueue.global(
-                                qos: .userInitiated).async {
-                                _ = RimeBridge.shared
-                                _ = RimePackManager.shared
-                                    .applyFuzzySettings()
-                            }
+                            // The bridge reads the fuzzy
+                            // mask per query; no schema
+                            // regeneration or recompile.
                         })) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(option.name)
@@ -1288,9 +1281,9 @@ private struct HomeView: View {
     //
     // The app installs directly into the App Group shared
     // container through the same Engine import path the
-    // keyboard gear panel used (fetchCatalog, rime bases
-    // first, grammar last). The keyboard notices the
-    // recorded versions on next appear and redeploys.
+    // keyboard gear panel used (fetchCatalog, engine
+    // data first). The keyboard notices the recorded
+    // versions on next appear and reloads.
 
     /// Download fraction for a pack row, nil when it
     /// is not downloading/paused. Progress lives in

@@ -198,7 +198,7 @@ final class KeyboardViewController: UIInputViewController {
         // so a mode switch invalidates candidate lists
         // computed under the other buffer reading.
         (isQuanpin ? 1_000_000 : 0)
-            + RimeBridge.shared.generation
+            + LibimeBridge.shared.generation
     }
     /// Buffer (and dictionary generation) the current candidate
     /// list was computed for. Search is asynchronous, so after a

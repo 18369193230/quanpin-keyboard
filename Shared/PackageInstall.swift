@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 /// One implementation for every downloadable package
-/// (VimeML model, wanxiang gram, dictionary text packs):
+/// (VimeML model, dictionary text packs):
 /// progress reporting, the blocking download bridge,
 /// SHA-256 verification and atomic file swap used to be
 /// copy-pasted per package (ModelInstaller and the

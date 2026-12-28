@@ -359,8 +359,8 @@ extension KeyboardViewController {
         }
         let bestExactFull = local.filter {
             $0.consumed == buffer.count
-                && ($0.source == .rimeExact
-                    || $0.source == .rimeSentence)
+                && ($0.source == .engineExact
+                    || $0.source == .engineSentence)
         }.map(\.logScore).max()
         var seen = Set(list.map(\.text))
         var merged = 0

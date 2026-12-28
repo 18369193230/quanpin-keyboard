@@ -65,8 +65,8 @@ extension KeyboardViewController {
         // engine order stands until it cools down.
         let thermal = ProcessInfo.processInfo.thermalState
         // Thermal serious/critical skips the neural
-        // model; engine order stands (octagram grammar
-        // already rides the engine logScore).
+        // model; engine order stands (the LM already
+        // rides the engine ranking).
         let thermalSkip = thermal == .serious
             || thermal == .critical
         guard localRerankEnabled, hasFullAccess,
@@ -115,10 +115,10 @@ extension KeyboardViewController {
         // key at pricing); no full-buffer re-lookup.
         let pinned = CandidatePipeline
             .pinnedTexts(head)
-        // Octagram grammar rides the engine logScore
-        // (ENGINE-DESIGN §2.3); the old GramModel term
-        // is retired so grammar is not double-counted.
-        // Model scores are the only rerank signal.
+        // The LM rides the engine ranking; the old
+        // GramModel term is retired so grammar is not
+        // double-counted. Model scores are the only
+        // rerank signal.
         let dispatchedAt = CFAbsoluteTimeGetCurrent()
         let applyRerank = { [weak self] (
             scores: [Double?]?, meta: String
@@ -390,8 +390,8 @@ extension KeyboardViewController {
                 source = "phrase"
             } else {
                 switch candidate.source {
-                case .rimeExact: source = "exact"
-                case .rimeSentence: source = "beam"
+                case .engineExact: source = "exact"
+                case .engineSentence: source = "beam"
                 case .cloudDict: source = "cloudDict"
                 case .english: source = "english"
                 case .calculator: source = "calc"
@@ -583,7 +583,7 @@ extension KeyboardViewController {
     func llmSentenceAdmissible(
         _ sentence: String, for snapshot: String
     ) -> Bool {
-        RimeBridge.shared.sentenceAligns(
+        LibimeBridge.shared.sentenceAligns(
             sentence, buffer: snapshot,
             quanpin: isQuanpin)
     }
@@ -663,7 +663,7 @@ extension KeyboardViewController {
                 nanoseconds: debounceMs * 1_000_000)
             guard !Task.isCancelled else { return }
             let pinyin = self?.isQuanpin == true
-                ? RimeBridge.shared.preview(
+                ? LibimeBridge.shared.preview(
                     for: snapshot, quanpin: true)
                 : PinyinDisplay.fullPinyin(for: snapshot)
             guard let sentence = try? await LLMClient.sentence(
@@ -717,7 +717,7 @@ extension KeyboardViewController {
                 .prefix { $0.isASCII && $0.isLetter }.reversed())
             if tail.count >= 3, tail.count < full {
                 if isQuanpin {
-                    return RimeBridge.shared.preview(
+                    return LibimeBridge.shared.preview(
                         for: String(
                             chars.dropLast(tail.count)),
                         quanpin: true)
@@ -744,7 +744,7 @@ extension KeyboardViewController {
             }
         }
         return isQuanpin
-            ? RimeBridge.shared.preview(
+            ? LibimeBridge.shared.preview(
                 for: buffer, quanpin: true)
             : PinyinDisplay.preview(for: buffer)
     }
@@ -818,7 +818,7 @@ extension KeyboardViewController {
             min(candidate.consumed, buffer.count)))
         if isQuanpin {
             if !mixed {
-                RimeBridge.shared.learn(
+                LibimeBridge.shared.learn(
                     intendedCode: candidate.intendedCode
                         .isEmpty
                         ? pickedCode
@@ -843,7 +843,7 @@ extension KeyboardViewController {
                 // (never the mistyped code); Engine's
                 // store keeps code / context / bigram
                 // / phrase learning.
-                RimeBridge.shared.learn(
+                LibimeBridge.shared.learn(
                     intendedCode: candidate.intendedCode
                         .isEmpty
                         ? pickedCode
@@ -888,14 +888,14 @@ extension KeyboardViewController {
             // (bibi -> 屄屄), not just each fragment.
             if composingPickCount > 1 {
                 if isQuanpin {
-                    RimeBridge.shared.learn(
+                    LibimeBridge.shared.learn(
                         intendedCode: composingPickCode,
                         text: composingPickText)
                 } else {
                     Engine.shared.learnPhrase(
                         code: composingPickCode,
                         text: composingPickText)
-                    RimeBridge.shared.learn(
+                    LibimeBridge.shared.learn(
                         intendedCode: composingPickCode,
                         text: composingPickText)
                 }

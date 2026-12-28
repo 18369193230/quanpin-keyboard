@@ -375,13 +375,13 @@ extension KeyboardViewController {
            !buffer.isEmpty {
             scheduleCandidateRefresh()
         }
-        // Upstream librime ranks both modes (schema
+        // Upstream libime ranks both modes (profile
         // per mode), so there is no inactive engine
         // to release on a mode switch. Both reload
         // checks run every appear: Engine's substrate
         // (association/bigram/frequency) and the
         // ranking engine's dictionary generation.
-        if RimeBridge.shared
+        if LibimeBridge.shared
             .reloadIfDictionaryChanged(),
            !buffer.isEmpty {
             scheduleCandidateRefresh()
@@ -558,7 +558,7 @@ extension KeyboardViewController {
                 cacheRegistry.clearAll()
             }
             Engine.shared.clearCaches()
-            RimeBridge.shared.clearCaches()
+            LibimeBridge.shared.clearCaches()
             // Pressure release: no immediate reload (its
             // load peak would land while memory is short).
             VimeMLReranker.shared.release(cooldown: 60)
@@ -614,7 +614,7 @@ extension KeyboardViewController {
                 || availMB <= 96 {
                 Self.lastHideTrimAt = now
                 Engine.shared.trimCaches()
-                RimeBridge.shared.trimCaches()
+                LibimeBridge.shared.trimCaches()
                 VimeMLReranker.shared.trimPrefill()
                 trimExpandPoolsToQuota()
             }
@@ -707,9 +707,9 @@ extension KeyboardViewController {
                 .filter { $0.vc != nil
                     && $0.vc?.viewTreeBuilt != true }
                 .count,
-            dictIndex: RimeBridge.shared.dictVersion,
+            dictIndex: LibimeBridge.shared.dictVersion,
             rerankThreads: PerfLog.rerankThreadCount,
-            engine: RimeBridge.shared.engineTag)
+            engine: LibimeBridge.shared.engineTag)
     }
 
     override func viewWillDisappear(_ animated: Bool) {
@@ -722,7 +722,7 @@ extension KeyboardViewController {
         leavesView.stop()
         catView.stop()
         Engine.shared.flushLearning()
-        RimeBridge.shared.flushLearning()
+        LibimeBridge.shared.flushLearning()
         // Unified reclaim (see trimMemory): llm/sentence/
         // cloud caches + tasks, strip widths, engine warm
         // trim, prefill+zero KV, clipboard unload, arena.

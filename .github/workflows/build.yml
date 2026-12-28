@@ -9,34 +9,33 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # librime fork static xcframework (ThirdParty/librime).
+      # libime static xcframework (ThirdParty/libime).
       # Cached on the vendored tree's content hash: unchanged tree
       # means no rebuild (macOS runner queue is the bottleneck).
       # No restore-keys: a stale engine archive must never be reused.
-      - name: Cache librime xcframework
-        id: librime-cache
+      - name: Cache libime xcframework
+        id: libime-cache
         uses: actions/cache@v4
         with:
           path: |
-            ThirdParty/librime/build/librime.xcframework
-            ThirdParty/librime/build/downloads
-          key: librime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ThirdParty/librime/**') }}
+            ThirdParty/libime/build/libime.xcframework
+            ThirdParty/libime/build/downloads
+          key: libime-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ThirdParty/libime/**') }}
 
-      - name: Build librime xcframework
-        if: steps.librime-cache.outputs.cache-hit != 'true'
-        run: ./ThirdParty/librime/scripts/build-librime.sh ios
+      - name: Build libime xcframework
+        if: steps.libime-cache.outputs.cache-hit != 'true'
+        run: ./ThirdParty/libime/scripts/build-libime.sh ios
 
-      - name: Verify librime xcframework
+      - name: Verify libime xcframework
         run: |
-          XCF=ThirdParty/librime/build/librime.xcframework
+          XCF=ThirdParty/libime/build/libime.xcframework
           test -d "$XCF"
-          for a in "$XCF"/ios-arm64/librime.a \
-                   "$XCF"/ios-arm64-simulator/librime.a; do
+          for a in "$XCF"/ios-arm64/libime.a \
+                   "$XCF"/ios-arm64-simulator/libime.a; do
             ls -la "$a"
             lipo -info "$a"
-            nm "$a" | grep -q rime_get_api
-            nm "$a" | grep -q rime_require_module_octagram
-            nm "$a" | grep -q rime_query_candidates
+            nm "$a" | grep -q libime_query_candidates
+            nm "$a" | grep -q libime_configure
           done
 
 
@@ -73,23 +72,23 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             build
 
-      # Final-binary module check: nm on the static archive
-      # proved nothing in 1.0.93 -- the archive carried
-      # rime_require_module_octagram while the linked
-      # app/appex dead-stripped grammar_module.o, so
-      # LoadModules silently skipped octagram and the
-      # installed .gram never scored. The anchor in
-      # rime_declare_module_dependencies must survive
-      # into both shipped binaries, and the bridge's
-      # rime_grammar_registered probe must be linked.
-      - name: Verify octagram in final binaries
+      # Final-binary engine check: the bridge entry
+      # points must survive into both shipped
+      # binaries (force_load in project.yml), and no
+      # librime symbol may remain from the old
+      # engine.
+      - name: Verify libime in final binaries
         run: |
           APP=build/Build/Products/Release-iphoneos/Shuangpin.app
           for bin in "$APP/Shuangpin" \
                      "$APP/PlugIns/ShuangpinKeyboard.appex/ShuangpinKeyboard"; do
             ls -la "$bin"
-            nm "$bin" | grep -q rime_require_module_octagram
-            nm "$bin" | grep -q rime_grammar_registered
+            nm "$bin" | grep -q libime_query_candidates
+            nm "$bin" | grep -q libime_configure
+            if nm "$bin" | grep -q rime_get_api; then
+              echo "librime symbol leaked into $bin" >&2
+              exit 1
+            fi
           done
 
       # CODE_SIGNING_ALLOWED=NO strips entitlements from the

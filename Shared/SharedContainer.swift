@@ -152,12 +152,13 @@ enum SharedContainer {
     }
 
     private static func dictsPopulated(_ dir: URL?) -> Bool {
-        // Rime packs live in dicts/rime/; legacy .db
-        // files still count for pre-cutover installs
-        // resolving their container.
+        // Engine packs live in dicts/engine/;
+        // legacy .db files still count for
+        // pre-cutover installs resolving their
+        // container.
         if let dir,
            FileManager.default.fileExists(
-               atPath: dir.appendingPathComponent("rime")
+               atPath: dir.appendingPathComponent("engine")
                    .path) {
             return true
         }

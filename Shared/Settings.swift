@@ -199,7 +199,7 @@ enum Settings {
 
     /// Default off since the upstream-original
     /// switch (2026-12-27): candidate order is
-    /// upstream librime order, no second scoring.
+    /// upstream libime order, no second scoring.
     /// New key so a stored fork-era "on" does not
     /// silently keep reranking; re-enabling in
     /// settings writes the new key.

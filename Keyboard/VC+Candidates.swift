@@ -4,9 +4,9 @@ import UIKit
 extension KeyboardViewController {
 
     /// Candidate generation routed by input mode to
-    /// upstream librime: quanpin buffer to the
-    /// quanpin schema, shuangpin code as typed to
-    /// the ziranma schema (no decode-to-pinyin).
+    /// upstream libime: quanpin buffer as pinyin,
+    /// shuangpin code as typed to the natural-code
+    /// profile (no decode-to-pinyin).
     /// English/mixed and
     /// learned phrases merge here, on the raw buffer,
     /// priced on the same nat scale. Mode is a
@@ -44,7 +44,7 @@ extension KeyboardViewController {
         for buffer: String, previousWord: String,
         quanpin: Bool, fullSet: Bool
     ) -> [Candidate] {
-        var result = RimeBridge.shared.candidates(
+        var result = LibimeBridge.shared.candidates(
             for: buffer, previousWord: previousWord,
             quanpin: quanpin, fullSet: fullSet)
         // Pin judgement reads the retained learning
@@ -73,7 +73,7 @@ extension KeyboardViewController {
         // the score lands, no index claim. The raw
         // buffer fallback keeps candidates non-empty
         // when the engine has no reading at all.
-        let english = RimeBridge.admittedEnglish(buffer)
+        let english = LibimeBridge.admittedEnglish(buffer)
         if (english != nil || result.isEmpty),
            !result.contains(where: {
                $0.text == (english ?? buffer)
@@ -176,7 +176,7 @@ extension KeyboardViewController {
         else { return [] }
         if quanpin, ranked.contains(where: {
             $0.consumed == chars.count
-                && $0.source == .rimeExact
+                && $0.source == .engineExact
                 && !$0.text.contains(where: {
                     $0.isASCII && $0.isLetter
                 })
@@ -192,12 +192,12 @@ extension KeyboardViewController {
                 .lookup(String(chars[split...]))
             else { continue }
             let prefix = String(chars[..<split])
-            let best = RimeBridge.shared.candidates(
+            let best = LibimeBridge.shared.candidates(
                 for: prefix, quanpin: quanpin,
                 fullSet: false)
                 .first {
                     $0.consumed == split
-                        && $0.source == .rimeExact
+                        && $0.source == .engineExact
                         && !$0.text.contains(where: {
                             $0.isASCII && $0.isLetter
                         })

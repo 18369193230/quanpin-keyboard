@@ -159,7 +159,7 @@ enum CandidatePipeline {
     ) -> Bool {
         for cand in local {
             switch cand.source {
-            case .rimeExact, .rimeSentence,
+            case .engineExact, .engineSentence,
                  .learnedPhrase:
                 break
             case .cloudDict, .english, .calculator:

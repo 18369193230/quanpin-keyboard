@@ -132,11 +132,11 @@ enum PerfLog {
     static var ownersLine = ""
     // Engine identity (ENGINE-DESIGN §3.1): every
     // log must say which engine and dictionary pack
-    // produced it. RimeBridge publishes the real
-    // versions on deploy/reload; the default keeps
-    // the field present before first deploy.
+    // produced it. LibimeBridge publishes the real
+    // versions on configure/reload; the default
+    // keeps the field present before first configure.
     static var engineLine =
-        "engine=librime-upstream version=unknown"
+        "engine=libime version=unknown"
         + " dict=unknown"
 
     static func formatOwners(
@@ -146,7 +146,7 @@ enum PerfLog {
         treesBuilt: Int = -1, poolButtons: Int = -1,
         stripButtons: Int = -1, skeletonVCs: Int = -1,
         dictIndex: String = "?", rerankThreads: Int = -1,
-        engine: String = "rime"
+        engine: String = "libime"
     ) -> String {
         // trees/pool/strip (2026-12-17 typing log
         // mem 60.5/frag 71.3/vc=4): vc alone cannot
@@ -202,26 +202,24 @@ enum PerfLog {
         get { lock.lock(); defer { lock.unlock() }; return _assocLine }
         set { lock.lock(); _assocLine = newValue; lock.unlock() }
     }
-    private static var _gramLine: String = ""
-    static var gramLine: String {
-        get { lock.lock(); defer { lock.unlock() }; return _gramLine }
-        set { lock.lock(); _gramLine = newValue; lock.unlock() }
+    private static var _lmLine: String = ""
+    static var lmLine: String {
+        get { lock.lock(); defer { lock.unlock() }; return _lmLine }
+        set { lock.lock(); _lmLine = newValue; lock.unlock() }
     }
-    /// Grammar state for the copied log, published
-    /// by RimeBridge after every deploy/compilePrism
-    /// (1.0.93: gramLine was never assigned, so the
-    /// log printed "gram: n/a" while the installed
-    /// .gram sat inert). Three independent facts,
-    /// because each breaks alone: the octagram
-    /// module loaded (registered), the .gram file
-    /// present in rime/ with its size, and the
-    /// recorded grammar pack version. Not installed
-    /// reads file=missing / version=none, never n/a.
-    static func formatGram(
-        registered: Bool, file: String?,
+    /// LM state for the copied log, published by
+    /// LibimeBridge after every configure. Three
+    /// independent facts, because each breaks
+    /// alone: the engine loaded a dictionary, the
+    /// .lm file present in engine/ with its size,
+    /// and the recorded data pack version. Not
+    /// installed reads file=missing /
+    /// version=none, never n/a.
+    static func formatLM(
+        loaded: Bool, file: String?,
         bytes: Int64?, version: String?
     ) -> String {
-        "gram: registered=\(registered ? 1 : 0)"
+        "lm: loaded=\(loaded ? 1 : 0)"
             + " file=\(file ?? "missing")"
             + " bytes=\(bytes.map { String($0) } ?? "missing")"
             + " version=\(version ?? "none")"
@@ -843,10 +841,9 @@ enum PerfLog {
                     ? "cloudDict: n/a" : cloudLine,
                 assocLine.isEmpty ? "assoc: n/a" : assocLine,
                 // Empty only before first bridge
-                // deploy; say so instead of n/a, which
-                // hid the inert-grammar state.
-                gramLine.isEmpty
-                    ? "gram: not-deployed" : gramLine,
+                // configure; say so instead of n/a.
+                lmLine.isEmpty
+                    ? "lm: not-configured" : lmLine,
                 String(format: "rerankErr: n=%d last=%@",
                        rerankErrorCount,
                        rerankLastError.isEmpty

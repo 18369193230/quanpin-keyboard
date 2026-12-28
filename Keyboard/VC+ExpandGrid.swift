@@ -355,7 +355,7 @@ extension KeyboardViewController {
         // One segmentation per rebuild, shared by
         // header, sidebar and single-char tab.
         let quanpinBoundaries = isQuanpin
-            ? RimeBridge.shared
+            ? LibimeBridge.shared
                 .segmentBoundaries(for: buffer)
             : []
         var pairs: [String] = []
@@ -363,7 +363,7 @@ extension KeyboardViewController {
             // Same segmentation as the composing preview
             // (ni'hao, r'sh for jianpin initial units).
             pairs = quanpinBoundaries.isEmpty
-                ? [RimeBridge.shared
+                ? [LibimeBridge.shared
                     .preview(for: buffer, quanpin: true)
                     .replacingOccurrences(
                         of: " ", with: "'")]
@@ -1210,7 +1210,7 @@ extension KeyboardViewController {
             }
             return
         }
-        if !RimeBridge.shared.hasDictionary {
+        if !LibimeBridge.shared.hasDictionary {
             setStrip(count: 1) { button, _ in
                 styleStripButton(button, title: "未导入词库，点此去设置导入",
                                  green: true, semibold: false)

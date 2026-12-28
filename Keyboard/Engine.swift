@@ -20,19 +20,21 @@ struct CloudDictionary: Codable {
     /// "enwords" = en_words.txt English list, stored as-is in the
     /// shared dicts/ and mmap-read by EnglishWordList (bundled
     /// list is the pre-download fallback).
-    /// "rime-base"/"rime-pack"/"rime-grammar" = librime
-    /// packs (ENGINE-DESIGN §4), tar bundles installed
-    /// by RimePackManager into dicts/rime/; older
-    /// builds see them as unknown kind and ignore them.
+    /// "engine-data"/"engine-pack" = libime data
+    /// packs, tar bundles installed by
+    /// EnginePackManager into dicts/engine/; older
+    /// builds see them as unknown kind and ignore
+    /// them (and this build ignores the rime-*
+    /// kinds the previous engine used).
     let kind: String?
     var isAddon: Bool { kind == "addon" }
     var isPoetry: Bool { kind == "poetry" }
     var isEnWords: Bool { kind == "enwords" }
     var isBase: Bool { kind == nil || kind == "base" }
     var isFontPack: Bool { kind == "font-pack" }
-    var isRime: Bool {
-        kind == "rime-base" || kind == "rime-pack"
-            || kind == "rime-grammar" || isFontPack
+    var isEngine: Bool {
+        kind == "engine-data" || kind == "engine-pack"
+            || isFontPack
     }
     /// Manifest-driven packs: a new pack of a known
     /// kind needs only a manifest entry, no app
@@ -40,15 +42,11 @@ struct CloudDictionary: Codable {
     /// is ignored safely instead of falling through
     /// to the base-DB importer.
     var isKnownKind: Bool {
-        isPoetry || isEnWords || isRime
+        isPoetry || isEnWords || isEngine
     }
-    /// rime-grammar only: base version the .gram binds to.
-    var requiresBaseVersion: String? = nil
-
     enum CodingKeys: String, CodingKey {
         case id, name, version, url, sha256, bytes
         case entries, description, kind
-        case requiresBaseVersion = "requires_base_version"
     }
 }
 
@@ -58,10 +56,10 @@ private struct DictionaryCatalog: Codable {
 
 extension CloudDictionary {
     /// Decode a manifest, dropping unknown-kind packs.
-    /// Legacy base/addon kinds decode but are not
-    /// known to this build: the librime packs replace
-    /// them, and a manifest still listing them must
-    /// not offer or import them.
+    /// Legacy base/addon and rime-* kinds decode
+    /// but are not known to this build: the libime
+    /// packs replace them, and a manifest still
+    /// listing them must not offer or import them.
     static func decodeCatalog(
         _ data: Data
     ) -> [CloudDictionary]? {
@@ -71,12 +69,11 @@ extension CloudDictionary {
         return catalog.dictionaries.filter(\.isKnownKind)
     }
 
-    /// Packs needing import, in install order: rime
-    /// bases first (both required, mode switch must
-    /// not wait on a download), rime pack, grammar
-    /// last; poetry/enwords alongside. One pure
-    /// selection for the app page and the keyboard
-    /// gear panel.
+    /// Packs needing import, in install order:
+    /// engine data first, engine packs next,
+    /// poetry/enwords alongside, font last. One
+    /// pure selection for the app page and the
+    /// keyboard gear panel.
     static func pendingPacks(
         catalog: [CloudDictionary],
         hasBase: Bool,
@@ -85,9 +82,9 @@ extension CloudDictionary {
         let known = catalog.filter(\.isKnownKind)
         func rank(_ d: CloudDictionary) -> Int {
             switch d.kind {
-            case "rime-base": return 0
-            case "rime-pack": return 1
-            case "rime-grammar": return 3
+            case "engine-data": return 0
+            case "engine-pack": return 1
+            case "font-pack": return 3
             default: return 2
             }
         }
@@ -98,24 +95,22 @@ extension CloudDictionary {
             }
     }
 
-    /// The one CloudDictionary -> RimePackEntry
-    /// conversion (install entry + grammar-check
-    /// catalog share it; field lists must not drift).
-    var rimeEntry: RimePackEntry {
-        RimePackEntry(
+    /// The one CloudDictionary -> EnginePackEntry
+    /// conversion (field lists must not drift).
+    var engineEntry: EnginePackEntry {
+        EnginePackEntry(
             id: id, name: name, version: version,
             url: url, sha256: sha256, bytes: bytes,
             entries: entries, description: description,
-            kind: kind,
-            requiresBaseVersion: requiresBaseVersion)
+            kind: kind)
     }
 }
 
 final class Engine {
     static let shared = Engine()
     /// Learning/catalog/association substrate: the
-    /// candidate engine is upstream librime behind
-    /// RimeBridge; what lives here is the retained
+    /// candidate engine is upstream libime behind
+    /// LibimeBridge; what lives here is the retained
     /// asset set (ENGINE-DESIGN §3/§5) -- manifest
     /// catalog + pack import, learning tables
     /// (codeCounts/userPhrases/userCounts/bigrams/
@@ -242,19 +237,16 @@ final class Engine {
     private let snapshotLock = NSLock()
     private var snapshotHasDictionary = false
     private var snapshotGeneration = 0
-    /// Rime dictionary presence, published for
-    /// lock-free readers (strip path): both schema
-    /// yamls + both table bins in dicts/rime/.
-    static func rimeDictionaryPresent() -> Bool {
-        let rime = SharedContainer.dictsDirectory()
-            .appendingPathComponent("rime")
+    /// Engine dictionary presence, published for
+    /// lock-free readers (strip path): the main
+    /// data set in dicts/engine/.
+    static func engineDictionaryPresent() -> Bool {
+        let engine = SharedContainer.dictsDirectory()
+            .appendingPathComponent("engine")
         let fm = FileManager.default
-        for name in ["wanxiang_quanpin.schema.yaml",
-                     "wanxiang_ziranma.schema.yaml",
-                     "build/wanxiang_qp.table.bin",
-                     "build/wanxiang_sp.table.bin"] {
+        for name in ["sc.dict", "supp.dict", "sc.lm"] {
             if !fm.fileExists(
-                atPath: rime.appendingPathComponent(name)
+                atPath: engine.appendingPathComponent(name)
                     .path) {
                 return false
             }
@@ -265,7 +257,7 @@ final class Engine {
     private func publishDictionarySnapshot() {
         snapshotLock.lock()
         snapshotHasDictionary =
-            Self.rimeDictionaryPresent()
+            Self.engineDictionaryPresent()
         snapshotGeneration = dictionaryGenerationValue
         snapshotLock.unlock()
     }
@@ -286,7 +278,7 @@ final class Engine {
     /// The host app installs packs into the shared
     /// container while this process runs; on keyboard
     /// appear, compare recorded versions and report
-    /// a change so the controller redeploys the rime
+    /// a change so the controller reloads the
     /// engine and recomputes. Cheap suite read when
     /// nothing changed; never per-key.
     @discardableResult
@@ -438,7 +430,7 @@ final class Engine {
             dirtyTables.insert(.bigrams)
         }
         // No dictionary substrate build any more:
-        // learning tables are decoded above, the rime
+        // learning tables are decoded above, the
         // engine mmaps its tables on first query.
         markSubstrateReady()
         publishDictionarySnapshot()
@@ -458,11 +450,12 @@ final class Engine {
         Settings.defaults.set(versions, forKey: "dict_versions")
     }
 
-    /// Installed version per pack kind: rime packs
-    /// check their files, text packs their payload.
+    /// Installed version per pack kind: engine
+    /// packs check their files, text packs their
+    /// payload.
     func importedVersion(_ dictionary: CloudDictionary) -> String? {
-        if dictionary.isRime {
-            return RimePackManager.shared
+        if dictionary.isEngine {
+            return EnginePackManager.shared
                 .installedVersion(id: dictionary.id)
         }
         if dictionary.isPoetry || dictionary.isEnWords {
@@ -480,7 +473,7 @@ final class Engine {
 
     /// Pin judgement (ENGINE-DESIGN §5): picks under
     /// this exact code in the retained learning
-    /// tables, not the rime userdb. >= 3 hard-pins.
+    /// tables, not the engine user dict. >= 3 hard-pins.
     func pinCount(code: String, text: String) -> Int {
         accessLock.lock()
         defer { accessLock.unlock() }
@@ -678,23 +671,15 @@ final class Engine {
             }
             return
         }
-        if dictionary.isRime {
-            // Tar bundle install + local prism compile
-            // (hook set by the bridge; nil defers to
-            // the next deploy). Same progress channel
-            // and dict_versions record as legacy packs.
-            _ = RimeBridge.shared  // compilePrism hook
-            // Catalog only for the grammar/base
-            // binding check inside install: the
-            // cached manifest names the base packs;
-            // grammar installs last, after both bases.
-            let entry = dictionary.rimeEntry
-            let catalog = entry.isRimeGrammar
-                ? cachedCatalog().filter(\.isRime)
-                    .map(\.rimeEntry)
-                : []
-            RimePackManager.shared.install(
-                entry, catalog: catalog,
+        if dictionary.isEngine {
+            // Tar bundle install + bridge validation
+            // reload (hook set by the bridge; nil
+            // defers to the next configure). Same
+            // progress channel and dict_versions
+            // record as legacy packs.
+            _ = LibimeBridge.shared  // validate hook
+            EnginePackManager.shared.install(
+                dictionary.engineEntry,
                 progress: progress,
                 completion: completion)
             return
@@ -710,8 +695,9 @@ final class Engine {
             return
         }
         // Legacy base/addon kinds are not known to
-        // this build (isKnownKind gate above); rime,
-        // poetry and enwords are the whole catalog.
+        // this build (isKnownKind gate above);
+        // engine, poetry and enwords are the whole
+        // catalog.
         DispatchQueue.main.async {
             completion(.failure(EngineError.badCatalog))
         }
@@ -1025,14 +1011,11 @@ final class Engine {
     }
 
     /// Association admission gate for cloud/LLM
-    /// words: a real dictionary word (reverse lookup
-    /// resolves a reading) passes at the floor.
-    /// The old frequency-lane score died with the
-    /// SQLite dictionary; existence is the evidence
-    /// the rime table can give.
+    /// words: a real dictionary word (the LM knows
+    /// it) passes at the floor. Existence is the
+    /// evidence the engine can give.
     func dictionaryWordScore(_ word: String) -> Int {
-        RimeBridge.shared.resolveReading(
-            word: word, toneless: nil) != nil
+        LibimeBridge.shared.wordExists(word)
             ? EngineConstants.associationFloor : 0
     }
 
@@ -1245,7 +1228,7 @@ final class Engine {
 
     /// Learned-bigram association only: dictionary
     /// collocation died with the SQLite dictionary
-    /// (the rime table is code->word, no word-prefix
+    /// (the engine table is code->word, no word-prefix
     /// index); poetry next-lines and cloud words
     /// merge in associations(after:context:) and the
     /// VC respectively.
@@ -1543,7 +1526,7 @@ final class Engine {
     }
 
     /// Sentence-internal word learning used to segment
-    /// by SQLite dictionary match; the rime table is
+    /// by SQLite dictionary match; the engine table is
     /// code->word with no word index, and per-char
     /// reverse lookup matches any known-char string, so
     /// it cannot segment. The pick itself is already

@@ -14,7 +14,7 @@ final class PipelineTests: XCTestCase {
         // no lane reservation.
         let list: [Candidate] = (0..<24).map {
             Candidate(text: "正\($0)", consumed: 4,
-                      logScore: -9, source: .rimeExact)
+                      logScore: -9, source: .engineExact)
         }
         let head = CandidatePipeline.rerankHead(list)
         XCTAssertEqual(head.map(\.text),
@@ -40,20 +40,20 @@ final class PipelineTests: XCTestCase {
         // poet weight would bury it ~29 nats under.
         let sentence = Candidate(
             text: "铁船", consumed: 4, logScore: -13.10,
-            source: .rimeSentence)
+            source: .engineSentence)
         let others = [
             Candidate(text: "体癣", consumed: 4,
                       logScore: -16.53,
-                      source: .rimeExact),
+                      source: .engineExact),
             Candidate(text: "同传", consumed: 4,
                       logScore: -16.81,
-                      source: .rimeExact),
+                      source: .engineExact),
             Candidate(text: "条船", consumed: 4,
                       logScore: -17.10,
-                      source: .rimeExact),
+                      source: .engineExact),
             Candidate(text: "铁窗", consumed: 4,
                       logScore: -18.53,
-                      source: .rimeExact),
+                      source: .engineExact),
         ]
         let list = [sentence] + others
         XCTAssertEqual(
@@ -241,20 +241,20 @@ final class PipelineTests: XCTestCase {
                              floor: true)
         XCTAssertTrue(blocked(
             floor,
-            [gateCand("花木兰", 8, .rimeExact)],
+            [gateCand("花木兰", 8, .engineExact)],
             8))
         // Shuangpin shape: buffer 6, same relation;
         // the merge (and gate) is shared by modes.
         XCTAssertTrue(blocked(
             gateCand("花慕岚", 6, .cloudDict,
                      floor: true),
-            [gateCand("花木兰", 6, .rimeExact)],
+            [gateCand("花木兰", 6, .engineExact)],
             6))
         // Local full also blocks a floor word at a
         // shorter span (segment-query prefix).
         XCTAssertTrue(blocked(
             gateCand("花木", 5, .cloudDict, floor: true),
-            [gateCand("花木兰", 8, .rimeExact)],
+            [gateCand("花木兰", 8, .engineExact)],
             8))
     }
 
@@ -266,17 +266,17 @@ final class PipelineTests: XCTestCase {
                                  .cloudDict, floor: true)
         XCTAssertTrue(blocked(
             floorFull,
-            [gateCand("花木兰", 8, .rimeExact)], 10))
+            [gateCand("花木兰", 8, .engineExact)], 10))
         // Partial local word, floor partial at a
         // different span: still local evidence.
         XCTAssertTrue(blocked(
             gateCand("花木", 5, .cloudDict, floor: true),
-            [gateCand("花木兰", 8, .rimeExact)],
+            [gateCand("花木兰", 8, .engineExact)],
             10))
         // Partial sentence/learned words count too.
         XCTAssertTrue(blocked(
             floorFull,
-            [gateCand("花木兰", 8, .rimeSentence)], 10))
+            [gateCand("花木兰", 8, .engineSentence)], 10))
         XCTAssertTrue(blocked(
             floorFull,
             [gateCand("花木兰", 8, .learnedPhrase)],
@@ -294,8 +294,8 @@ final class PipelineTests: XCTestCase {
                              floor: true)
         XCTAssertFalse(blocked(
             floor,
-            [gateCand("花", 3, .rimeExact),
-             gateCand("华", 3, .rimeExact),
+            [gateCand("花", 3, .engineExact),
+             gateCand("华", 3, .engineExact),
              gateCand("huamulan", 8, .english,
                       floor: true),
              gateCand("8", 8, .calculator)],
@@ -309,18 +309,18 @@ final class PipelineTests: XCTestCase {
         // coverage single is a local reading.
         XCTAssertTrue(blocked(
             gateCand("花木", 2, .cloudDict, floor: true),
-            [gateCand("花", 3, .rimeExact)], 3))
+            [gateCand("花", 3, .engineExact)], 3))
         XCTAssertTrue(blocked(
             gateCand("花木", 2, .cloudDict, floor: true),
-            [gateCand("花", 3, .rimeSentence)], 3))
+            [gateCand("花", 3, .engineSentence)], 3))
     }
 
     func testCloudGate_strongCloud_unchangedTiers() {
         // Non-floor cloud: same-span exact/sentence/
         // learned still blocks (unchanged)...
         let strong = gateCand("花木蓝", 8, .cloudDict)
-        for source in [Candidate.Source.rimeExact,
-                       .rimeSentence, .learnedPhrase] {
+        for source in [Candidate.Source.engineExact,
+                       .engineSentence, .learnedPhrase] {
             XCTAssertTrue(blocked(
                 strong,
                 [gateCand("花木兰", 8, source)], 8))
@@ -331,7 +331,7 @@ final class PipelineTests: XCTestCase {
         // disappear.
         XCTAssertFalse(blocked(
             gateCand("花木蓝啊", 10, .cloudDict),
-            [gateCand("花木兰", 8, .rimeExact)], 10))
+            [gateCand("花木兰", 8, .engineExact)], 10))
     }
 
     func testPipeline_alreadyOrdered_unchanged() {
