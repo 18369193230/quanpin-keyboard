@@ -22,7 +22,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD="$ROOT/build"
 WORK="$BUILD/work"
 DL="$BUILD/downloads"
-DEPLOYMENT_TARGET="16.0"
+# 16.3: fcitx-utils uses std::format; libc++
+# floating-point formatter needs to_chars
+# (iOS 16.3+). App deployment target matches.
+DEPLOYMENT_TARGET="16.3"
 JOBS="$( (command -v nproc >/dev/null && nproc) || sysctl -n hw.ncpu || echo 4 )"
 
 mkdir -p "$WORK" "$DL"
@@ -95,6 +98,58 @@ EOF
 #define FCITX_VERSION "5.1.20"
 EOF
   cp "$gen/config.h" "$gen/fcitx-utils/config.h"
+  # iOS has no gettext/libproc. Identity stubs:
+  # translations stay in the source language
+  # (the app ships no fcitx locale catalogs);
+  # kenlm usage.cc includes libproc.h but calls
+  # nothing from it.
+  if [ "$MODE" = "ios" ]; then
+  cat > "$gen/libintl.h" <<'STUBEOF'
+#pragma once
+#ifdef __cplusplus
+extern "C" {
+#endif
+static inline char *gettext(const char *s) {
+    return (char *)s;
+}
+static inline char *dgettext(const char *d,
+                              const char *s) {
+    (void)d; return (char *)s;
+}
+static inline char *bindtextdomain(const char *d,
+                                   const char *dir) {
+    (void)d; return (char *)dir;
+}
+static inline char *bind_textdomain_codeset(
+    const char *d, const char *c) {
+    (void)d; return (char *)c;
+}
+static inline char *textdomain(const char *d) {
+    return (char *)d;
+}
+static inline char *dcgettext(const char *d,
+                              const char *s, int c) {
+    (void)d; (void)c; return (char *)s;
+}
+static inline char *ngettext(const char *s,
+                             const char *p,
+                             unsigned long n) {
+    return (char *)(n == 1 ? s : p);
+}
+static inline char *dngettext(const char *d,
+                              const char *s,
+                              const char *p,
+                              unsigned long n) {
+    (void)d; return (char *)(n == 1 ? s : p);
+}
+#ifdef __cplusplus
+}
+#endif
+STUBEOF
+  printf '#pragma once\n' > "$gen/libproc.h"
+  else
+    rm -f "$gen/libintl.h" "$gen/libproc.h"
+  fi
   cat > "$gen/fcitx-utils/fcitxutils_export.h" <<'EOF'
 #pragma once
 #define FCITXUTILS_EXPORT
@@ -135,6 +190,7 @@ build_slice() {
     -include sys/wait.h -std=c++20 -O2 -DNDEBUG
     -DKENLM_MAX_ORDER=3 -DHAVE_CLOCKGETTIME
     -DBOOST_ALL_NO_LIB -w
+    -D_LIBCPP_ENABLE_CXX17_REMOVED_UNARY_BINARY_FUNCTION
     "${arch_flags[@]}" $min_flag
   )
   # ZSTD_DISABLE_ASM: the amd64 .S is not in the
