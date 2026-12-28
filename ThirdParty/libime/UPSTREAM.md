@@ -5,7 +5,28 @@
 `LegacyEngineBackup/librime-1.0.98/`，与新代码零纠葛
 （不编译、不引用、无兼容开关）。
 
-## 构成（官方原样，未改上游代码）
+## 构成（官方原样，内存补丁除外）
+
+内存补丁（2026-12-28，1.0.101，真机 1.0.100
+mem 134.4/allocated 171.1/avail 42.6 定位）：
+只改数据驻留方式，不改候选/纠错/排序方法。
+① kenlm 默认 POPULATE_OR_READ 在 Darwin（无
+MAP_POPULATE）回退 malloc+read 整份 sc.lm
+（34MB 堆驻留）→ languagemodel.cpp 设
+load_method=LAZY，文件 mmap 懒分页。
+② 系统/扩展词典 DATrie 原为 zstd 解压后整份
+进堆（supp 168 万条量级数十 MB）→ 新增
+DATrie::loadMappedFile/transcodeMappedCache：
+首次加载流式转码为原生布局缓存文件
+（user dir/mmap-cache/，源 size+mtime 校验、
+pid 唯一 tmp 原子 rename），此后数组 mmap
+PROT_READ 只读驻留，naivevector 非拥有 wrap、
+变更时 materialize 拷贝出堆；用户词典仍堆上
+可写。压力 trim 时 madvise 丢映射页。
+缓存失败逐词典回退上游堆加载，字典不丢。
+离线 harness（40 万条 trie）：堆/mmap 候选
+等价、foreach 等数、缓存命中/过期拒绝、
+COW 变更/删除/拷贝/clear 复用全过。
 
 - `src/libime/` — libime 1.1.18 core+pinyin
   （含 kenlm 子模块 lm/util/double-conversion），

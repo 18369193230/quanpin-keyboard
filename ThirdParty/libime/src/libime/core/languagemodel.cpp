@@ -50,6 +50,13 @@ public:
 StaticLanguageModelFile::StaticLanguageModelFile(const char *file) {
     lm::ngram::Config config;
     config.sentence_marker_missing = lm::SILENT;
+    // Keyboard-extension memory patch (UPSTREAM.md):
+    // kenlm's default POPULATE_OR_READ falls back to
+    // malloc+read of the whole LM where MAP_POPULATE
+    // does not exist (Darwin), pinning ~34MB of heap.
+    // LAZY mmaps the file: clean pages, OS-reclaimable,
+    // faulted in only where queries actually touch.
+    config.load_method = util::LAZY;
     d_ptr = std::make_unique<StaticLanguageModelFilePrivate>(file, config);
 }
 

@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
+#include <sys/stat.h>
 #include <iomanip>
 #include <ios>
 #include <istream>
@@ -755,6 +756,56 @@ void PinyinDictionary::load(size_t idx, const char *filename,
 void PinyinDictionary::load(size_t idx, std::istream &in,
                             PinyinDictFormat format) {
     setTrie(idx, load(in, format));
+}
+
+void PinyinDictionary::loadMapped(size_t idx,
+                                  const char *filename,
+                                  const char *cachePath) {
+    struct stat st {};
+    if (::stat(filename, &st) != 0) {
+        throw std::invalid_argument("stat dictionary");
+    }
+    const auto srcSize = static_cast<uint64_t>(st.st_size);
+#ifdef __APPLE__
+    const int64_t mtSec = st.st_mtimespec.tv_sec;
+    const int64_t mtNsec = st.st_mtimespec.tv_nsec;
+#else
+    const int64_t mtSec = st.st_mtim.tv_sec;
+    const int64_t mtNsec = st.st_mtim.tv_nsec;
+#endif
+    TrieType trie;
+    if (trie.loadMappedFile(cachePath, srcSize, mtSec,
+                            mtNsec)) {
+        setTrie(idx, std::move(trie));
+        return;
+    }
+    std::ifstream in(filename,
+                     std::ios::in | std::ios::binary);
+    throw_if_io_fail(in);
+    uint32_t magic = 0;
+    uint32_t version = 0;
+    throw_if_io_fail(unmarshall(in, magic));
+    if (magic != pinyinBinaryFormatMagic) {
+        throw std::invalid_argument("Invalid pinyin magic.");
+    }
+    throw_if_io_fail(unmarshall(in, version));
+    switch (version) {
+    case 0x1:
+        trie.transcodeMappedCache(in, cachePath, srcSize,
+                                  mtSec, mtNsec);
+        break;
+    case pinyinBinaryFormatVersion:
+        readZSTDCompressed(
+            in, [&](std::istream &compressIn) {
+                trie.transcodeMappedCache(
+                    compressIn, cachePath, srcSize, mtSec,
+                    mtNsec);
+            });
+        break;
+    default:
+        throw std::invalid_argument("Invalid pinyin version.");
+    }
+    setTrie(idx, std::move(trie));
 }
 
 PinyinDictionary::TrieType PinyinDictionary::load(std::istream &in,

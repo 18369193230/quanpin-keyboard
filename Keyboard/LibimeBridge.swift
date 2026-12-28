@@ -176,6 +176,9 @@ private func libimeFlushLearning()
 @_silgen_name("libime_trim_memory")
 private func libimeTrimMemory()
 
+@_silgen_name("libime_mapped_bytes")
+private func libimeMappedBytes() -> Int64
+
 @_silgen_name("libime_preedit")
 private func libimePreedit(
     _ quanpin: Int32,
@@ -569,9 +572,9 @@ final class LibimeBridge {
         // Hide trim must not destroy the engine:
         // recreating it reloads dictionaries/LM and
         // the first keystroke after appear pays it.
-        // The resident set is mmap pages the OS
-        // reclaims itself; full pressure goes
-        // through clearCaches.
+        // Dictionaries/LM are mmap'd clean pages the
+        // OS reclaims itself; full pressure goes
+        // through clearCaches (drops mapped pages).
     }
 
     func flushLearning() {
@@ -581,8 +584,12 @@ final class LibimeBridge {
     }
 
     func cacheStats() -> String {
-        " engineGen=\(generation)"
+        let mappedMB = Double(libimeMappedBytes())
+            / 1_048_576
+        return " engineGen=\(generation)"
             + " engineDict=\(dictVersion)"
+            + String(format: " engineMapped=%.1fMB",
+                     mappedMB)
     }
 
     /// Whole-buffer English admission, both modes:

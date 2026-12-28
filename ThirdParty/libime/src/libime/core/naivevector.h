@@ -37,9 +37,29 @@ struct naivevector {
     using reverse_iterator = std::reverse_iterator<iterator>;
     using const_reverse_iterator = std::reverse_iterator<const_iterator>;
 
-    naivevector() noexcept : m_start(nullptr), m_end(nullptr), m_cap(nullptr) {}
+    naivevector() noexcept
+        : m_start(nullptr), m_end(nullptr), m_cap(nullptr), m_owned(true) {}
 
-    ~naivevector() noexcept { std::free(m_start); }
+    ~naivevector() noexcept {
+        if (m_owned) {
+            std::free(m_start);
+        }
+    }
+
+    // Non-owning view over externally mapped storage
+    // (mmap'd read-only dictionary arrays). Any growth
+    // copy-on-writes into owned heap storage first, so
+    // mutation of a mapped vector stays safe.
+    void wrap(pointer data, size_type n) noexcept {
+        if (m_owned) {
+            std::free(m_start);
+        }
+        m_start = data;
+        m_end = data + n;
+        m_cap = m_end;
+        m_owned = false;
+    }
+    bool owned() const noexcept { return m_owned; }
     naivevector(const naivevector &other) : naivevector() {
         reserve(other.size());
         for (auto value : other) {
@@ -58,6 +78,7 @@ struct naivevector {
         swap(m_start, __other.m_start);
         swap(m_end, __other.m_end);
         swap(m_cap, __other.m_cap);
+        swap(m_owned, __other.m_owned);
     }
 
     // Iterators.
@@ -103,6 +124,12 @@ struct naivevector {
     void clear() { resize(0); }
 
     void resize(size_type new_size) {
+        if (!m_owned && new_size > size()) {
+            // Growing back into mapped storage would
+            // write read-only pages; copy out first.
+            _realloc_array((new_size > capacity() ? new_size : capacity()) *
+                           sizeof(value_type));
+        }
         if (new_size > size()) {
             auto old_size = size();
             auto cap = capacity();
@@ -199,8 +226,28 @@ struct naivevector {
 private:
     void _realloc_array(size_type bytes) {
         if (bytes == 0) {
-            std::free(m_start);
+            if (m_owned) {
+                std::free(m_start);
+            }
             m_start = m_end = m_cap = nullptr;
+            m_owned = true;
+        } else if (!m_owned) {
+            // Copy-on-write out of mapped storage.
+            auto old_bytes = size_type(reinterpret_cast<char *>(m_end) -
+                                       reinterpret_cast<char *>(m_start));
+            auto *new_start =
+                reinterpret_cast<pointer>(std::malloc(bytes));
+            if (!new_start) {
+                throw std::bad_alloc();
+            }
+            std::memcpy(new_start, m_start,
+                        old_bytes < bytes ? old_bytes : bytes);
+            m_start = new_start;
+            m_cap = reinterpret_cast<pointer>(
+                reinterpret_cast<char *>(new_start) + bytes);
+            m_end = reinterpret_cast<pointer>(
+                reinterpret_cast<char *>(new_start) + old_bytes);
+            m_owned = true;
         } else {
             auto old_bytes = size_type(reinterpret_cast<char *>(m_end) -
                                        reinterpret_cast<char *>(m_start));
@@ -221,6 +268,7 @@ private:
     value_type *m_start;
     value_type *m_end;
     value_type *m_cap;
+    bool m_owned;
 };
 
 template <typename T>

@@ -61,6 +61,10 @@ void libime_forget(const char *text);
 int32_t libime_import_learning(const char *path);
 void libime_flush_learning(void);
 void libime_trim_memory(void);
+// Bytes of dictionary data mmap'd read-only (clean
+// pages, not heap); 0 when heap-loaded. PerfLog
+// attribution for the resident set.
+int64_t libime_mapped_bytes(void);
 
 int32_t libime_preedit(int32_t quanpin,
                        const char *input, char *out,

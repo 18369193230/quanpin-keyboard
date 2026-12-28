@@ -61,6 +61,11 @@ public:
     // Load dicitonary for a specific dict.
     void load(size_t idx, std::istream &in, PinyinDictFormat format);
     void load(size_t idx, const char *filename, PinyinDictFormat format);
+    // Binary load through a memory-mapped native cache
+    // (see DATrie::loadMappedFile); read-only system /
+    // pack dictionaries only, never the user dict.
+    void loadMapped(size_t idx, const char *filename,
+                    const char *cachePath);
 
     // Match the word by encoded pinyin.
     void matchWords(const char *data, size_t size,

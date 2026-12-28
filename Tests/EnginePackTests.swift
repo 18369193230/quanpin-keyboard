@@ -220,3 +220,18 @@ final class EnginePackTests: XCTestCase {
                 code: ""))
     }
 }
+
+/// Memory root fix (1.0.101): dictionaries/LM must
+/// be mmap'd clean pages, not heap. The mapped-byte
+/// attribution line is the device-visible proof; a
+/// missing field means the log cannot attribute the
+/// resident set again.
+final class EngineMappedMemoryTests: XCTestCase {
+    func testCacheStats_reportsMappedBytes() {
+        let stats = LibimeBridge.shared.cacheStats()
+        XCTAssertTrue(
+            stats.contains("engineMapped="),
+            "cacheStats must attribute mapped bytes: \(stats)")
+        XCTAssertTrue(stats.hasSuffix("MB"))
+    }
+}

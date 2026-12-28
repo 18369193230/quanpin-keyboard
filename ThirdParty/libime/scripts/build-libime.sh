@@ -246,14 +246,27 @@ build_slice() {
   echo "== [$slice] compile ${#sources[@]} sources"
   # Parallel compile via xargs; object names carry
   # the full path flattened to avoid collisions.
+  # Rebuild when the source or any vendored header is
+  # newer than the object: existence-only caching
+  # silently linked stale engine code locally (CI's
+  # content-hash cache masked it there).
+  local newest_hdr
+  newest_hdr=$(find "$ROOT/src" "$ROOT/bridge" "$ROOT/zstd" \
+    \( -name '*.h' -o -name '*.hh' -o -name '*.hpp' \) \
+    -print0 2>/dev/null | xargs -0 ls -t 2>/dev/null \
+    | head -1 || true)
   printf '%s\n' "${sources[@]}" | \
   CXX_CMD="$cxx" CC_CMD="$cc" OBJDIR="$objdir" \
+  NEWEST_HDR="$newest_hdr" \
   CXXFLAGS_STR="${cxxflags[*]} ${inc[*]}" \
   CFLAGS_STR="${cflags[*]} -I$ROOT/zstd" \
   xargs -P "$JOBS" -I{} sh -c '
     src="$1"
     obj="$OBJDIR/$(echo "$src" | tr / _).o"
-    [ -f "$obj" ] && exit 0
+    if [ -f "$obj" ] && [ "$obj" -nt "$src" ] && \
+       { [ -z "$NEWEST_HDR" ] || [ "$obj" -nt "$NEWEST_HDR" ]; }; then
+      exit 0
+    fi
     case "$src" in
       *.c)   $CC_CMD $CFLAGS_STR -c "$src" -o "$obj" ;;
       *)     $CXX_CMD $CXXFLAGS_STR -c "$src" -o "$obj" ;;

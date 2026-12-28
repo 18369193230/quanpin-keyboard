@@ -76,6 +76,28 @@ public:
     FCITX_DECLARE_VIRTUAL_DTOR_COPY_AND_MOVE(DATrie)
 
     void load(std::istream &in);
+    // Memory-mapped read-only load (keyboard-extension
+    // memory patch, see ThirdParty/libime/UPSTREAM.md):
+    // the serialized trie is transcoded once into a
+    // native-endian cache file whose arrays are then
+    // mmap'd PROT_READ instead of heap-resident, so the
+    // OS reclaims clean pages under pressure and they
+    // never count as allocated heap. The stamp
+    // (source size + mtime) validates the cache.
+    // loadMappedFile returns false when the cache is
+    // missing/stale; transcodeMappedCache consumes the
+    // serialized stream, writes the cache atomically
+    // and maps it. Mutation copy-on-writes out of the
+    // mapping (naivevector::wrap), so a mapped trie
+    // stays safe to update, it just stops being mapped
+    // array by array.
+    bool loadMappedFile(const char *cachePath, uint64_t srcSize,
+                        int64_t srcMtimeSec, int64_t srcMtimeNsec);
+    void transcodeMappedCache(std::istream &in, const char *cachePath,
+                              uint64_t srcSize, int64_t srcMtimeSec,
+                              int64_t srcMtimeNsec);
+    size_t mappedBytes() const;
+    void dropMappedPages() const;
     void save(const char *filename);
     void save(std::ostream &stream);
 

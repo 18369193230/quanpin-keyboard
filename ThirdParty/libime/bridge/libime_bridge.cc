@@ -143,6 +143,37 @@ void SaveLearningLocked() {
     }
 }
 
+// Read-only dictionaries load through a native
+// mmap cache under the user dir (transcoded once
+// per pack version, then clean file-backed pages
+// the OS reclaims; heap-loading every trie plus the
+// LM pinned ~90MB in the extension, 1.0.100 log
+// mem 134.4). Any cache failure falls back to the
+// upstream heap load for that dictionary: memory
+// optimisation must never cost the dictionary.
+void LoadDictLocked(PinyinIME *ime, size_t idx,
+                    const std::string &path,
+                    const std::string &cache_dir) {
+    std::error_code ec;
+    fs::create_directories(cache_dir, ec);
+    uint64_t hash = 1469598103934665603ULL;
+    for (char c : path) {
+        hash ^= static_cast<unsigned char>(c);
+        hash *= 1099511628211ULL;
+    }
+    const std::string cache =
+        (fs::path(cache_dir) /
+         (std::to_string(hash) + ".raw"))
+            .string();
+    try {
+        ime->dict()->loadMapped(idx, path.c_str(),
+                                cache.c_str());
+    } catch (...) {
+        ime->dict()->load(idx, path.c_str(),
+                          PinyinDictFormat::Binary);
+    }
+}
+
 bool LoadLocked(const std::string &data_dir,
                 const std::string &user_dir) {
     const std::string lm = Join(data_dir, "sc.lm");
@@ -158,9 +189,11 @@ bool LoadLocked(const std::string &data_dir,
                 lm.c_str()));
         ime->setNBest(2);
         ime->setScoreFilter(1.0F);
-        ime->dict()->load(
-            PinyinDictionary::SystemDict, sc.c_str(),
-            PinyinDictFormat::Binary);
+        const std::string cache_dir =
+            Join(user_dir, "mmap-cache");
+        LoadDictLocked(ime.get(),
+                       PinyinDictionary::SystemDict, sc,
+                       cache_dir);
         // Extra dictionaries in a fixed order:
         // extb, supp, then pack dicts sorted by
         // path (DataFiles order). UserDict (1) is
@@ -174,8 +207,8 @@ bool LoadLocked(const std::string &data_dir,
                 continue;
             }
             ime->dict()->addEmptyDict();
-            ime->dict()->load(idx++, path.c_str(),
-                              PinyinDictFormat::Binary);
+            LoadDictLocked(ime.get(), idx++, path,
+                           cache_dir);
         }
         // Persisted user dictionary + history.
         const std::string user_dict =
@@ -569,12 +602,34 @@ void libime_flush_learning(void) {
 }
 
 void libime_trim_memory(void) {
-    // Resident set is mmap'd dictionary/LM pages
-    // the OS reclaims itself; dropping the engine
-    // would make the next keystroke reload it.
-    // Flush learning so a jetsam kill after this
-    // loses nothing.
+    // Pressure path: flush learning so a jetsam kill
+    // after this loses nothing, then hand the mapped
+    // dictionary pages back (clean file-backed pages
+    // refault on next use; the engine and its heap
+    // state stay, so no reload cost beyond page-ins).
     libime_flush_learning();
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_ime) return;
+    for (size_t i = 0; i < g_ime->dict()->dictSize();
+         ++i) {
+        if (const auto *trie = g_ime->dict()->trie(i)) {
+            trie->dropMappedPages();
+        }
+    }
+}
+
+int64_t libime_mapped_bytes(void) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_ime) return 0;
+    int64_t total = 0;
+    for (size_t i = 0; i < g_ime->dict()->dictSize();
+         ++i) {
+        if (const auto *trie = g_ime->dict()->trie(i)) {
+            total += static_cast<int64_t>(
+                trie->mappedBytes());
+        }
+    }
+    return total;
 }
 
 int32_t libime_preedit(int32_t quanpin,

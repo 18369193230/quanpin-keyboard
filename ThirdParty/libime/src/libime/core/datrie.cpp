@@ -11,7 +11,11 @@
 // <ynaga@tkl.iis.u-tokyo.ac.jp>
 
 #include "datrie.h"
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/types.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -256,14 +260,72 @@ public:
     static_assert(sizeof(block) == 20);
     static_assert(sizeof(ninfo) == 2);
 
+    // Mapped cache backing (loadMappedFile): arrays
+    // wrap into this mapping; nullptr when heap-owned.
+    std::shared_ptr<void> m_mapping;
+    size_t m_mappedBytes = 0;
+
     DATriePrivate() { init(); }
-    FCITX_INLINE_DEFINE_DEFAULT_DTOR_AND_COPY(DATriePrivate)
+    // Copy deep-copies the arrays (naivevector copy)
+    // and never shares the mapping: the copy is
+    // heap-owned and mutable.
+    DATriePrivate(const DATriePrivate &other)
+        : m_array(other.m_array), m_tail(other.m_tail),
+          m_tail0(other.m_tail0), m_block(other.m_block),
+          m_ninfo(other.m_ninfo), m_bheadF(other.m_bheadF),
+          m_bheadC(other.m_bheadC), m_bheadO(other.m_bheadO),
+          m_reject(other.m_reject) {}
+    DATriePrivate &operator=(const DATriePrivate &other) {
+        if (this != &other) {
+            detachMapped();
+            m_array = other.m_array;
+            m_tail = other.m_tail;
+            m_tail0 = other.m_tail0;
+            m_block = other.m_block;
+            m_ninfo = other.m_ninfo;
+            m_bheadF = other.m_bheadF;
+            m_bheadC = other.m_bheadC;
+            m_bheadO = other.m_bheadO;
+            m_reject = other.m_reject;
+        }
+        return *this;
+    }
+    ~DATriePrivate() = default;
+
+    // Mutation entry points materialise heap copies
+    // first: update/erase write nodes in place, which
+    // mapped read-only pages cannot take. Read-only
+    // dictionaries never pay this.
+    void materializeMapped() {
+        if (!m_mapping) {
+            return;
+        }
+        m_array = vector_impl<node>(m_array);
+        m_tail = vector_impl<char>(m_tail);
+        m_block = vector_impl<block>(m_block);
+        m_ninfo = vector_impl<ninfo>(m_ninfo);
+        m_mapping.reset();
+        m_mappedBytes = 0;
+    }
+
+    void detachMapped() {
+        if (!m_mapping) {
+            return;
+        }
+        m_array.wrap(nullptr, 0);
+        m_tail.wrap(nullptr, 0);
+        m_block.wrap(nullptr, 0);
+        m_ninfo.wrap(nullptr, 0);
+        m_mapping.reset();
+        m_mappedBytes = 0;
+    }
 
     size_t size() const { return m_ninfo.size(); }
 
     size_t capacity() const { return m_array.size(); }
 
     void clear(bool shrink) {
+        detachMapped();
         init();
         if (shrink) {
             m_array.shrink_to_fit();
@@ -286,6 +348,7 @@ public:
     }
 
     void open(std::istream &fin) {
+        detachMapped();
         uint32_t len = 0;
         uint32_t size_ = 0;
         throw_if_io_fail(unmarshall(fin, len));
@@ -321,6 +384,249 @@ public:
                                   sizeof(block) * blockSize));
         for (auto &block : m_block) {
             block.decode();
+        }
+    }
+
+
+    // ---- mapped cache (see datrie.h) ----
+    // Layout: 64-byte header, tail, pad8, array,
+    // ninfo, pad4, block. Native endian; the magic
+    // carries an endian marker so a foreign-endian
+    // cache is rejected and retranscoded.
+    struct MappedHeader {
+        char magic[8]; // "QPMAP1" + endian marker
+        uint64_t srcSize;
+        int64_t srcMtimeSec;
+        int64_t srcMtimeNsec;
+        uint64_t totalSize;
+        uint32_t tailLen;
+        uint32_t nodeCount;
+        int32_t bheadF;
+        int32_t bheadC;
+        int32_t bheadO;
+        uint32_t reserved;
+    };
+    static_assert(sizeof(MappedHeader) == 64);
+
+    static void fillMagic(char magic[8]) {
+        std::memcpy(magic, "QPMAP1", 6);
+        const uint32_t probe = 0x01020304;
+        magic[6] = static_cast<char>(probe & 0xff);
+        magic[7] = 0;
+    }
+    static uint64_t alignUp(uint64_t v, uint64_t a) {
+        return (v + a - 1) & ~(a - 1);
+    }
+    static uint64_t mappedTotal(uint32_t tailLen,
+                                uint32_t nodeCount) {
+        uint64_t off = sizeof(MappedHeader);
+        off += tailLen;
+        off = alignUp(off, 8);
+        off += sizeof(node) * nodeCount;
+        off += sizeof(ninfo) * nodeCount;
+        off = alignUp(off, 4);
+        off += sizeof(block) * (nodeCount >> 8);
+        return off;
+    }
+
+    bool loadMappedFile(const char *cachePath,
+                        uint64_t srcSize,
+                        int64_t srcMtimeSec,
+                        int64_t srcMtimeNsec) {
+        int fd = ::open(cachePath, O_RDONLY);
+        if (fd < 0) {
+            return false;
+        }
+        struct stat st {};
+        if (::fstat(fd, &st) != 0 ||
+            st.st_size < static_cast<off_t>(sizeof(MappedHeader))) {
+            ::close(fd);
+            return false;
+        }
+        const size_t total = static_cast<size_t>(st.st_size);
+        void *base = ::mmap(nullptr, total, PROT_READ,
+                            MAP_SHARED, fd, 0);
+        ::close(fd);
+        if (base == MAP_FAILED) {
+            return false;
+        }
+        auto unmap = [total](void *p) { ::munmap(p, total); };
+        std::shared_ptr<void> mapping(base, unmap);
+        MappedHeader header;
+        std::memcpy(&header, base, sizeof(header));
+        char magic[8];
+        fillMagic(magic);
+        const uint32_t size_ = header.nodeCount;
+        if (std::memcmp(header.magic, magic, 8) != 0 ||
+            header.srcSize != srcSize ||
+            header.srcMtimeSec != srcMtimeSec ||
+            header.srcMtimeNsec != srcMtimeNsec ||
+            size_ == 0 || (size_ & 0xff) != 0 ||
+            header.totalSize != total ||
+            mappedTotal(header.tailLen, size_) != total) {
+            return false;
+        }
+        detachMapped();
+        auto *bytes = static_cast<char *>(base);
+        uint64_t off = sizeof(MappedHeader);
+        m_tail.wrap(bytes + off, header.tailLen);
+        off = alignUp(off + header.tailLen, 8);
+        m_array.wrap(reinterpret_cast<node *>(bytes + off),
+                     size_);
+        off += sizeof(node) * size_;
+        m_ninfo.wrap(reinterpret_cast<ninfo *>(bytes + off),
+                     size_);
+        off = alignUp(off + sizeof(ninfo) * size_, 4);
+        m_block.wrap(reinterpret_cast<block *>(bytes + off),
+                     size_ >> 8);
+        m_tail0.resize(0);
+        m_bheadF = header.bheadF;
+        m_bheadC = header.bheadC;
+        m_bheadO = header.bheadO;
+        // m_reject is derived state init() would set;
+        // rebuild it the same way (see init()).
+        initReject();
+        m_mapping = std::move(mapping);
+        m_mappedBytes = total;
+        return true;
+    }
+
+    void initReject() {
+        for (auto i = 0; i <= 256; ++i) {
+            m_reject[i] = i + 1;
+        }
+    }
+
+    void transcodeMappedCache(std::istream &fin,
+                              const char *cachePath,
+                              uint64_t srcSize,
+                              int64_t srcMtimeSec,
+                              int64_t srcMtimeNsec) {
+        uint32_t len = 0;
+        uint32_t size_ = 0;
+        throw_if_io_fail(unmarshall(fin, len));
+        throw_if_io_fail(unmarshall(fin, size_));
+        if (size_ == 0 || (size_ & 0xff) != 0) {
+            throw std::invalid_argument("bad trie size");
+        }
+        // Unique tmp per process: app and keyboard can
+        // transcode the same pack concurrently; rename
+        // must only ever publish a complete cache.
+        const std::string tmpPath =
+            std::string(cachePath) + ".tmp" +
+            std::to_string(
+                static_cast<long long>(::getpid()));
+        std::ofstream out(tmpPath,
+                          std::ios::out | std::ios::binary |
+                              std::ios::trunc);
+        throw_if_io_fail(out);
+        auto fail = [&]() {
+            out.close();
+            ::unlink(tmpPath.c_str());
+            throw std::runtime_error("mapped cache write");
+        };
+        MappedHeader header{};
+        fillMagic(header.magic);
+        header.srcSize = srcSize;
+        header.srcMtimeSec = srcMtimeSec;
+        header.srcMtimeNsec = srcMtimeNsec;
+        header.totalSize = mappedTotal(len, size_);
+        header.tailLen = len;
+        header.nodeCount = size_;
+        out.write(reinterpret_cast<const char *>(&header),
+                  sizeof(header));
+        // Stream-copy in chunks; decode array/block
+        // from serialized big-endian to native.
+        std::vector<char> chunk(1 << 16);
+        auto copyRaw = [&](uint64_t bytes) {
+            while (bytes > 0) {
+                const auto n = static_cast<std::streamsize>(
+                    std::min<uint64_t>(bytes, chunk.size()));
+                fin.read(chunk.data(), n);
+                if (!fin) {
+                    fail();
+                }
+                out.write(chunk.data(), n);
+                bytes -= static_cast<uint64_t>(n);
+            }
+        };
+        auto padTo = [&](uint64_t align) {
+            const uint64_t pos =
+                static_cast<uint64_t>(out.tellp());
+            const uint64_t target = alignUp(pos, align);
+            static const char zeros[8] = {};
+            if (target > pos) {
+                out.write(zeros,
+                          static_cast<std::streamsize>(
+                              target - pos));
+            }
+        };
+        copyRaw(len); // tail
+        padTo(8);
+        {
+            std::vector<node> nodes(8192);
+            uint32_t left = size_;
+            while (left > 0) {
+                const uint32_t n =
+                    std::min<uint32_t>(left, 8192);
+                fin.read(reinterpret_cast<char *>(nodes.data()),
+                         sizeof(node) * n);
+                if (!fin) {
+                    fail();
+                }
+                for (uint32_t i = 0; i < n; ++i) {
+                    nodes[i].decode();
+                }
+                out.write(
+                    reinterpret_cast<const char *>(nodes.data()),
+                    sizeof(node) * n);
+                left -= n;
+            }
+        }
+        int32_t bheadF = 0, bheadC = 0, bheadO = 0;
+        throw_if_io_fail(unmarshall(fin, bheadF));
+        throw_if_io_fail(unmarshall(fin, bheadC));
+        throw_if_io_fail(unmarshall(fin, bheadO));
+        copyRaw(sizeof(ninfo) * size_);
+        padTo(4);
+        {
+            std::vector<block> blocks(4096);
+            uint32_t left = size_ >> 8;
+            while (left > 0) {
+                const uint32_t n =
+                    std::min<uint32_t>(left, 4096);
+                fin.read(
+                    reinterpret_cast<char *>(blocks.data()),
+                    sizeof(block) * n);
+                if (!fin) {
+                    fail();
+                }
+                for (uint32_t i = 0; i < n; ++i) {
+                    blocks[i].decode();
+                }
+                out.write(reinterpret_cast<const char *>(
+                              blocks.data()),
+                          sizeof(block) * n);
+                left -= n;
+            }
+        }
+        if (!out) {
+            fail();
+        }
+        header.bheadF = bheadF;
+        header.bheadC = bheadC;
+        header.bheadO = bheadO;
+        out.seekp(0);
+        out.write(reinterpret_cast<const char *>(&header),
+                  sizeof(header));
+        out.close();
+        if (!out || ::rename(tmpPath.c_str(), cachePath) != 0) {
+            ::unlink(tmpPath.c_str());
+            throw std::runtime_error("mapped cache rename");
+        }
+        if (!loadMappedFile(cachePath, srcSize, srcMtimeSec,
+                            srcMtimeNsec)) {
+            throw std::runtime_error("mapped cache reload");
         }
     }
 
@@ -1084,6 +1390,43 @@ void DATrie<T>::load(std::istream &in) {
 }
 
 template <typename T>
+bool DATrie<T>::loadMappedFile(const char *cachePath,
+                               uint64_t srcSize,
+                               int64_t srcMtimeSec,
+                               int64_t srcMtimeNsec) {
+    return d->loadMappedFile(cachePath, srcSize,
+                             srcMtimeSec, srcMtimeNsec);
+}
+
+template <typename T>
+void DATrie<T>::transcodeMappedCache(std::istream &in,
+                                     const char *cachePath,
+                                     uint64_t srcSize,
+                                     int64_t srcMtimeSec,
+                                     int64_t srcMtimeNsec) {
+    d->transcodeMappedCache(in, cachePath, srcSize,
+                            srcMtimeSec, srcMtimeNsec);
+}
+
+template <typename T>
+size_t DATrie<T>::mappedBytes() const {
+    return d->m_mappedBytes;
+}
+
+template <typename T>
+void DATrie<T>::dropMappedPages() const {
+    if (d->m_mapping && d->m_mappedBytes > 0) {
+#ifdef MADV_DONTNEED
+        ::madvise(d->m_mapping.get(), d->m_mappedBytes,
+                  MADV_DONTNEED);
+#elif defined(MADV_FREE)
+        ::madvise(d->m_mapping.get(), d->m_mappedBytes,
+                  MADV_FREE);
+#endif
+    }
+}
+
+template <typename T>
 void DATrie<T>::save(const char *filename) {
     std::ofstream fout(filename, std::ios::out | std::ios::binary);
     throw_if_io_fail(fout);
@@ -1097,12 +1440,14 @@ void DATrie<T>::save(std::ostream &stream) {
 
 template <typename T>
 void DATrie<T>::set(const char *key, size_t len, value_type val) {
+    d->materializeMapped();
     d->update(key, len, [val](value_type) { return val; });
 }
 
 template <typename T>
 void DATrie<T>::update(const char *key, size_t len,
                        DATrie<T>::updater_type updater) {
+    d->materializeMapped();
     d->update(key, len, updater);
 }
 
@@ -1161,11 +1506,13 @@ void DATrie<T>::dump(
 
 template <typename T>
 bool DATrie<T>::erase(const char *key, size_t len, position_type from) {
+    d->materializeMapped();
     return d->erase(key, len, npos_t(from)) == 0;
 }
 
 template <typename T>
 bool DATrie<T>::erase(position_type from) {
+    d->materializeMapped();
     return d->erase("", 0, npos_t(from)) == 0;
 }
 
