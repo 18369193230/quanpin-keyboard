@@ -72,21 +72,26 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             build
 
-      # Final-binary engine check: the bridge entry
-      # points must survive into both shipped
-      # binaries (force_load in project.yml), and no
-      # librime symbol may remain from the old
-      # engine.
+      # Final-binary engine check: libime must be
+      # linked into both shipped binaries
+      # (force_load in project.yml) and no librime
+      # may remain from the old engine. Release
+      # binaries are symbol-stripped, so nm sees
+      # nothing; check RTTI/string fingerprints
+      # instead (fcitx RTTI + bridge-only file
+      # names present, rime RTTI absent). The
+      # xcframework step above already nm-verified
+      # the bridge entry points in the archive.
       - name: Verify libime in final binaries
         run: |
           APP=build/Build/Products/Release-iphoneos/Shuangpin.app
           for bin in "$APP/Shuangpin" \
                      "$APP/PlugIns/ShuangpinKeyboard.appex/ShuangpinKeyboard"; do
             ls -la "$bin"
-            nm "$bin" | grep -q libime_query_candidates
-            nm "$bin" | grep -q libime_configure
-            if nm "$bin" | grep -q rime_get_api; then
-              echo "librime symbol leaked into $bin" >&2
+            strings "$bin" | grep -q '^N5fcitx'
+            strings "$bin" | grep -qx 'history.bin'
+            if strings "$bin" | grep -q '^N4rime'; then
+              echo "librime leaked into $bin" >&2
               exit 1
             fi
           done
