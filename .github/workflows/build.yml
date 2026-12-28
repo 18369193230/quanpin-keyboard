@@ -5,7 +5,12 @@ on:
 
 jobs:
   test-and-build:
-    runs-on: macos-26
+    # Intel pool: arm64 mac capacity cancels queued
+    # jobs after ~15min (5 runs 2026-12-28/29, zero
+    # steps ran). Xcode 26 here cross-builds arm64;
+    # simulator tests run x86_64 (fat sim slice in
+    # build-libime.sh).
+    runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v4
 
@@ -31,7 +36,7 @@ jobs:
           XCF=ThirdParty/libime/build/libime.xcframework
           test -d "$XCF"
           for a in "$XCF"/ios-arm64/libime.a \
-                   "$XCF"/ios-arm64-simulator/libime.a; do
+                   "$XCF"/ios-arm64_x86_64-simulator/libime.a; do
             ls -la "$a"
             lipo -info "$a"
             nm "$a" | grep -q libime_query_candidates

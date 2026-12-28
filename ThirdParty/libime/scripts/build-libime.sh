@@ -172,9 +172,9 @@ STUBEOF
 EOF
 }
 
-# build_slice <slice-name> <sdk-or-empty>
+# build_slice <slice-name> <sdk-or-empty> [arch]
 build_slice() {
-  local slice="$1" sdk="$2"
+  local slice="$1" sdk="$2" arch="${3:-arm64}"
   local base="$WORK/$slice" objdir="$WORK/$slice/obj"
   mkdir -p "$objdir"
   local cxx="c++" cc="cc" ar="ar"
@@ -183,7 +183,7 @@ build_slice() {
     cxx="xcrun --sdk $sdk clang++"
     cc="xcrun --sdk $sdk clang"
     ar="$(xcrun --sdk "$sdk" --find ar)"
-    arch_flags=(-arch arm64)
+    arch_flags=(-arch "$arch")
     if [ "$sdk" = "iphoneos" ]; then
       min_flag="-miphoneos-version-min=$DEPLOYMENT_TARGET"
     else
@@ -285,8 +285,16 @@ gen_headers
 
 case "$MODE" in
   ios)
-    build_slice iphoneos iphoneos
-    build_slice iphonesimulator iphonesimulator
+    build_slice iphoneos iphoneos arm64
+    build_slice iphonesimulator-arm64 iphonesimulator arm64
+    build_slice iphonesimulator-x86_64 iphonesimulator x86_64
+    mkdir -p "$WORK/iphonesimulator/headers"
+    cp "$ROOT/bridge/libime_bridge.h" \
+      "$WORK/iphonesimulator/headers/"
+    lipo -create \
+      "$WORK/iphonesimulator-arm64/libime.a" \
+      "$WORK/iphonesimulator-x86_64/libime.a" \
+      -output "$WORK/iphonesimulator/libime.a"
     rm -rf "$BUILD/libime.xcframework"
     xcodebuild -create-xcframework \
       -library "$WORK/iphoneos/libime.a" \
