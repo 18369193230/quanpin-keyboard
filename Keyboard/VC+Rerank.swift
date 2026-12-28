@@ -855,6 +855,7 @@ extension KeyboardViewController {
         // Learning just changed ranking inputs; the flush guard
         // must not treat the pre-learning list as current.
         candidatesBuffer = nil
+        LibimeBridge.shared.recordPersonal(candidate.text)
         lastCommittedWord = candidate.text
         composingPickCode += pickedCode
         composingPickText += candidate.text

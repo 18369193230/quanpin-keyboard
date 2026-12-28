@@ -56,6 +56,8 @@ private struct HomeView: View {
     @State private var fuzzyPinyin = Settings.fuzzyPinyin
     @State private var cloudCandidates = Settings.cloudCandidates
     @State private var localRerank = Settings.localRerank
+    @State private var personalLearning = Settings.personalLearning
+    @State private var personalWords: [(String, Int, Bool)] = []
     @State private var fallingLeaves = Settings.fallingLeaves
     @State private var leavesStyle = Settings.fallingLeavesStyle
     @State private var catPaw = Settings.catPaw
@@ -974,6 +976,43 @@ private struct HomeView: View {
     /// 三色共用一个色盘 sheet，切换目标只换绑定。
     private var personalizationPage: some View {
         Form {
+            Section {
+                Toggle("个人学习", isOn: $personalLearning)
+                    .onChange(of: personalLearning) { value in
+                        Settings.personalLearning = value
+                    }
+                if !personalWords.isEmpty {
+                    ForEach(Array(personalWords.prefix(50)
+                        .enumerated()), id: \.offset) { _, word in
+                        HStack {
+                            Text(word.0)
+                            Spacer()
+                            Text(word.2 ? "已进词库" : "\(word.1)/3")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .onDelete { offsets in
+                        for i in offsets {
+                            PersonalLearning.remove(
+                                personalWords[i].0)
+                        }
+                        personalWords =
+                            PersonalLearning.entries()
+                    }
+                    Button("清空个人学习", role: .destructive) {
+                        PersonalLearning.clear()
+                        personalWords = []
+                    }
+                }
+            } header: {
+                Text("个人学习")
+            } footer: {
+                Text("你打的和复制的内容只在本机抽词，出现3次进个人词库，越用越顺手。密码、验证码不学，不上传。")
+            }
+            .onAppear {
+                personalLearning = Settings.personalLearning
+                personalWords = PersonalLearning.entries()
+            }
             Section {
                 Toggle("落叶效果", isOn: $fallingLeaves)
                     .onChange(of: fallingLeaves) { value in

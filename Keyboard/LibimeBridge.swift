@@ -519,6 +519,39 @@ final class LibimeBridge {
         }
     }
 
+    /// Promote personal-learning words into the
+    /// user dictionary under their system reading.
+    /// Returns the words actually promoted (false
+    /// ones stay pending for the next appear).
+    @discardableResult
+    func promotePersonal(_ words: [String]) -> [String] {
+        guard !words.isEmpty, hasDictionary else {
+            return []
+        }
+        var done: [String] = []
+        for word in words {
+            guard let syllables =
+                    PersonalLearning.syllables(for: word)
+            else { continue }
+            learn(intendedCode:
+                    syllables.joined(separator: " "),
+                  text: word)
+            done.append(word)
+        }
+        if !done.isEmpty { flushLearning() }
+        return done
+    }
+
+    /// Record one personal-learning event and
+    /// promote whatever crossed the threshold.
+    func recordPersonal(_ text: String) {
+        let ready = PersonalLearning.record(text)
+        if !ready.isEmpty {
+            PersonalLearning.markPromoted(
+                promotePersonal(ready))
+        }
+    }
+
     func resetFrequency(_ word: String) {
         lock.lock()
         defer { lock.unlock() }

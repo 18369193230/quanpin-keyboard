@@ -108,6 +108,7 @@ enum Settings {
         "kb_height", "haptic_intensity",
         "color_primary", "color_candidate", "color_key",
         "kb_bg_enabled", "kb_bg_dim",
+        "personal_learning",
     ]
 
     /// Reload the cache from the suite. Cheap (six keys);
@@ -206,6 +207,14 @@ enum Settings {
     static var localRerank: Bool {
         get { cached("local_rerank_v2") as? Bool ?? false }
         set { write(newValue, "local_rerank_v2") }
+    }
+
+    /// Personal learning (input + clipboard words,
+    /// local only). Default on; keyboard reads the
+    /// same cached key before recording.
+    static var personalLearning: Bool {
+        get { cached("personal_learning") as? Bool ?? true }
+        set { write(newValue, "personal_learning") }
     }
 
     static var fallingLeaves: Bool {

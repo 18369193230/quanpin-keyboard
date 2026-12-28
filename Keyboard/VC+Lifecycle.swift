@@ -444,6 +444,11 @@ extension KeyboardViewController {
         // compaction/clear of the shared file.
         ClipboardStore.shared.checkExternalRevision()
         ClipboardStore.shared.captureIfChanged(hasFullAccess: hasFullAccess)
+        // Promote personal words that crossed the
+        // threshold while no dictionary was installed.
+        PersonalLearning.markPromoted(
+            LibimeBridge.shared.promotePersonal(
+                PersonalLearning.pendingPromotions()))
         checkPendingPaste()
         clipboardTimer?.invalidate()
         // 0.5s instead of 3.0s: a copy made while the keyboard

@@ -296,6 +296,11 @@ final class ClipboardStore {
 
     func add(_ text: String) {
         guard !LLMConfig.isExportedConfig(text) else { return }
+        // Clipboard capture is a personal-learning
+        // event (concealed/transient already filtered
+        // in captureIfChanged; sensitive lines are
+        // dropped inside extraction).
+        LibimeBridge.shared.recordPersonal(text)
         // The pasteboard count belongs to this moment, not to when the
         // queued change eventually runs.
         let changeCount = UIPasteboard.general.changeCount

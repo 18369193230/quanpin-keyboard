@@ -129,6 +129,7 @@ extension KeyboardViewController {
         showLocalAssociations()
         scheduleAssociations()
         guard deferLearning else {
+            LibimeBridge.shared.recordPersonal(committed)
             Engine.shared.learnBigram(previous: previous, next: committed)
             return (inserted, nil)
         }
