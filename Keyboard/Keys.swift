@@ -34,6 +34,59 @@ func makeGlassView() -> UIVisualEffectView? {
 enum KeyStyle {
     static var keyColor: UIColor?
     static var backgroundActive = false
+    /// Theme id from Settings.keyboardTheme, applied
+    /// on appear (applyAppearanceSetting). "default"
+    /// is Liquid Glass; "typewriter" is the retro
+    /// typewriter skin (round cream caps, metal ring,
+    /// serif glyphs, red delete, lever under each
+    /// key). Touch geometry never changes with theme.
+    static var theme = "default"
+    static var typewriter: Bool { theme == "typewriter" }
+    /// Typewriter cap: cream in light, dark metal in
+    /// dark (requirement: 深色模式配深色金属版）.
+    static var capColor: UIColor {
+        UIColor { $0.userInterfaceStyle == .dark
+            ? UIColor(red: 0.17, green: 0.15, blue: 0.13,
+                      alpha: 1)
+            : UIColor(red: 0.96, green: 0.92, blue: 0.82,
+                      alpha: 1) }
+    }
+    static var capPressedColor: UIColor {
+        UIColor { $0.userInterfaceStyle == .dark
+            ? UIColor(red: 0.26, green: 0.22, blue: 0.18,
+                      alpha: 1)
+            : UIColor(red: 0.88, green: 0.81, blue: 0.68,
+                      alpha: 1) }
+    }
+    static var metalColor: UIColor {
+        UIColor { $0.userInterfaceStyle == .dark
+            ? UIColor(white: 0.72, alpha: 1)
+            : UIColor(white: 0.42, alpha: 1) }
+    }
+    static var glyphColor: UIColor {
+        UIColor { $0.userInterfaceStyle == .dark
+            ? UIColor(red: 0.93, green: 0.88, blue: 0.76,
+                      alpha: 1)
+            : UIColor(red: 0.23, green: 0.16, blue: 0.10,
+                      alpha: 1) }
+    }
+    static var deleteCapColor: UIColor {
+        UIColor(red: 0.72, green: 0.16, blue: 0.13,
+                alpha: 1)
+    }
+    static var deletePressedColor: UIColor {
+        UIColor(red: 0.58, green: 0.11, blue: 0.09,
+                alpha: 1)
+    }
+    /// Serif face for typewriter glyphs, same size.
+    static func serifFont(size: CGFloat,
+                          bold: Bool) -> UIFont {
+        let base = UIFont.systemFont(
+            ofSize: size, weight: bold ? .semibold : .regular)
+        guard let descriptor = base.fontDescriptor
+            .withDesign(.serif) else { return base }
+        return UIFont(descriptor: descriptor, size: size)
+    }
     static var glassAlpha: CGFloat {
         backgroundActive ? 0.15 : 1.0
     }
@@ -42,6 +95,58 @@ enum KeyStyle {
     }
     static var shadowOpacity: Float {
         backgroundActive ? 0.0 : 0.12
+    }
+}
+
+/// Typewriter key lever （键杆）: a metal rod under
+/// the cap, anchored at the key's bottom edge,
+/// swinging while pressed. One layer per key, so
+/// keys swing independently and a new press simply
+/// retargets the animation (interruptible, no
+/// queue). Drawn inside the key frame; the touch
+/// rect stays the whole cell.
+final class KeyLeverLayer: CAShapeLayer {
+    override init() {
+        super.init()
+        lineWidth = 3
+        lineCap = .round
+        fillColor = UIColor.clear.cgColor
+        isHidden = true
+    }
+
+    override init(layer: Any) { super.init(layer: layer) }
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    func layout(in bounds: CGRect) {
+        frame = bounds
+        anchorPoint = CGPoint(x: 0.5, y: 1)
+        position = CGPoint(x: bounds.midX, y: bounds.maxY)
+        let path = UIBezierPath()
+        path.move(to: CGPoint(x: bounds.midX,
+                              y: bounds.maxY - 2))
+        path.addLine(to: CGPoint(
+            x: bounds.midX,
+            y: bounds.maxY - min(16, bounds.height * 0.34)))
+        self.path = path.cgPath
+        strokeColor = KeyStyle.metalColor.cgColor
+        isHidden = !KeyStyle.typewriter
+    }
+
+    func setPressed(_ pressed: Bool) {
+        guard KeyStyle.typewriter else { return }
+        let swing = CABasicAnimation(keyPath: "transform.rotation.z")
+        swing.fromValue = presentation()?
+            .value(forKeyPath: "transform.rotation.z")
+            ?? (pressed ? 0 : 0.16)
+        swing.toValue = pressed ? 0.16 : 0
+        swing.duration = pressed ? 0.08 : 0.12
+        swing.timingFunction = CAMediaTimingFunction(
+            name: .easeOut)
+        add(swing, forKey: "leverSwing")
+        transform = CATransform3DMakeRotation(
+            pressed ? 0.16 : 0, 0, 0, 1)
     }
 }
 
@@ -98,6 +203,9 @@ final class KeyButton: UIControl {
     }
     private var restingBackground: UIColor {
         if chromeHidden { return .clear }
+        if KeyStyle.typewriter && !solidBackground {
+            return KeyStyle.capColor
+        }
         if solidBackground { return keyBackground }
         if glassView == nil {
             return KeyStyle.backgroundActive
@@ -109,9 +217,12 @@ final class KeyButton: UIControl {
     var highlightedBackground: UIColor = UIColor.systemGray2
 
     private let glassView = makeGlassView()
+    private let lever = KeyLeverLayer()
     private let mainLabel = UILabel()
     private let altLabel = UILabel()
     private let hintLabel = UILabel()
+    private var faceFontSize: CGFloat = 22
+    private var faceBold = false
     private var startPoint: CGPoint = .zero
     private var alternateFired = false
     private var touchDownFired = false
@@ -153,6 +264,9 @@ final class KeyButton: UIControl {
         layer.shadowRadius = 0.5
         backgroundColor = keyBackground
         if let glassView { addSubview(glassView) }
+        layer.addSublayer(lever)
+        faceFontSize = fontSize
+        faceBold = bold
 
         mainLabel.text = title
         mainLabel.font = bold ? .systemFont(ofSize: fontSize, weight: .medium)
@@ -197,43 +311,76 @@ final class KeyButton: UIControl {
         hintLabel.isHidden = hidden
         setNeedsLayout()
     }
-    func setTitleColor(_ color: UIColor) { mainLabel.textColor = color }
+    func setTitleColor(_ color: UIColor) {
+        // Creation sites pass the default glyph colour;
+        // under the typewriter theme (and no custom
+        // colour) the themed glyph wins.
+        mainLabel.textColor = KeyStyle.typewriter
+            && KeyStyle.keyColor == nil
+            ? KeyStyle.glyphColor : color
+    }
 
     /// Apply KeyStyle (glyph colour + glass thinning).
     /// Called at init and by the controller when
     /// appearance settings change; cheap layer writes
     /// only, no allocation.
     func applyStyle() {
-        mainLabel.textColor = KeyStyle.keyColor ?? .label
-        altLabel.textColor = KeyStyle.keyColor?
-            .withAlphaComponent(0.65) ?? .secondaryLabel
-        hintLabel.textColor = KeyStyle.keyColor?
-            .withAlphaComponent(0.65) ?? .secondaryLabel
-        glassView?.alpha = chromeHidden
+        let themed = KeyStyle.typewriter
+        let glyph = KeyStyle.keyColor
+            ?? (themed ? KeyStyle.glyphColor : .label)
+        mainLabel.textColor = glyph
+        altLabel.textColor = glyph.withAlphaComponent(0.65)
+        hintLabel.textColor = glyph.withAlphaComponent(0.65)
+        mainLabel.font = themed
+            ? KeyStyle.serifFont(size: faceFontSize,
+                                 bold: faceBold)
+            : (faceBold
+                ? .systemFont(ofSize: faceFontSize,
+                              weight: .medium)
+                : .systemFont(ofSize: faceFontSize))
+        glassView?.alpha = chromeHidden || themed
             ? 0 : KeyStyle.glassAlpha
+        layer.borderWidth = themed && !chromeHidden
+            ? 1.5 : 0.5
         layer.borderColor = chromeHidden
             ? UIColor.clear.cgColor
-            : UIColor(white: 1,
-                      alpha: KeyStyle.borderAlpha).cgColor
-        if glassView != nil {
-            layer.shadowOpacity = chromeHidden
-                ? 0 : KeyStyle.shadowOpacity
-        }
+            : themed
+                ? KeyStyle.metalColor.cgColor
+                : UIColor(white: 1,
+                          alpha: KeyStyle.borderAlpha).cgColor
+        layer.shadowOpacity = chromeHidden ? 0
+            : themed ? 0.35 : KeyStyle.shadowOpacity
+        lever.isHidden = !themed || chromeHidden
         if !isHighlightedKey {
             backgroundColor = restingBackground
         }
+        setNeedsLayout()
     }
 
     private var shadowPathSize: CGSize = .zero
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // Typewriter: round cap on character keys,
+        // capsule on wide function keys -- both are
+        // min(w,h)/2. Visual only; touch rect is the
+        // whole cell either way.
+        let radius = KeyStyle.typewriter
+            ? min(bounds.width, bounds.height) / 2 : 11
+        if layer.cornerRadius != radius {
+            layer.cornerRadius = radius
+            shadowPathSize = .zero
+        }
         if shadowPathSize != bounds.size {
             shadowPathSize = bounds.size
             layer.shadowPath = UIBezierPath(
                 roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
         }
         glassView?.frame = bounds
+        glassView?.layer.cornerRadius = radius
+        lever.layout(in: bounds)
+        lever.isHidden = !KeyStyle.typewriter
+            || chromeHidden
         altLabel.frame = CGRect(x: 0, y: 2, width: bounds.width, height: 14)
         hintLabel.frame = CGRect(x: 1, y: bounds.height - 15, width: bounds.width - 2, height: 13)
         if altLabel.text != nil, hintLabel.text != nil,
@@ -255,7 +402,11 @@ final class KeyButton: UIControl {
     private func setHighlighted(_ highlighted: Bool) {
         isHighlightedKey = highlighted
         backgroundColor = highlighted && !chromeHidden
-            ? highlightedBackground : restingBackground
+            ? (KeyStyle.typewriter
+                ? KeyStyle.capPressedColor
+                : highlightedBackground)
+            : restingBackground
+        lever.setPressed(highlighted)
         // Physical key travel: sink slightly and lose the drop shadow.
         // Shadow stays constant: toggling shadow opacity/offset per
         // press forced the glass key to recomposite offscreen.
@@ -672,6 +823,7 @@ final class DeleteKey: UIControl {
     private weak var activeTouch: UITouch?
     private let step: CGFloat = 28
     private let glassView = makeGlassView()
+    private let lever = KeyLeverLayer()
 
     init() {
         super.init(frame: .zero)
@@ -687,6 +839,7 @@ final class DeleteKey: UIControl {
         backgroundColor = keyBackground
         isMultipleTouchEnabled = true
         if let glassView { addSubview(glassView) }
+        layer.addSublayer(lever)
         label.text = "⌫"
         label.font = .systemFont(ofSize: 22)
         label.textAlignment = .center
@@ -702,19 +855,31 @@ final class DeleteKey: UIControl {
     /// delete glyph follows the keycap colour and the
     /// glass thins over a background image.
     func applyStyle() {
-        label.textColor = KeyStyle.keyColor ?? .label
-        glassView?.alpha = KeyStyle.glassAlpha
-        layer.borderColor = UIColor(
-            white: 1, alpha: KeyStyle.borderAlpha).cgColor
-        if glassView != nil {
-            layer.shadowOpacity = KeyStyle.shadowOpacity
-        }
+        // Typewriter: red cap, cream glyph.
+        label.textColor = KeyStyle.typewriter
+            ? UIColor(red: 0.97, green: 0.93,
+                      blue: 0.85, alpha: 1)
+            : KeyStyle.keyColor ?? .label
+        glassView?.alpha = KeyStyle.typewriter
+            ? 0 : KeyStyle.glassAlpha
+        layer.borderWidth = KeyStyle.typewriter ? 1.5 : 0.5
+        layer.borderColor = KeyStyle.typewriter
+            ? KeyStyle.metalColor.cgColor
+            : UIColor(white: 1,
+                      alpha: KeyStyle.borderAlpha).cgColor
+        layer.shadowOpacity = KeyStyle.typewriter
+            ? 0.35 : KeyStyle.shadowOpacity
+        lever.isHidden = !KeyStyle.typewriter
         if !isHighlightedKey {
             backgroundColor = restingBackground
         }
+        setNeedsLayout()
     }
 
     private var restingBackground: UIColor {
+        if KeyStyle.typewriter {
+            return KeyStyle.deleteCapColor
+        }
         if glassView == nil {
             return KeyStyle.backgroundActive
                 ? keyBackground.withAlphaComponent(0.25)
@@ -732,13 +897,28 @@ final class DeleteKey: UIControl {
             layer.shadowPath = UIBezierPath(
                 roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
         }
+        let radius = KeyStyle.typewriter
+            ? min(bounds.width, bounds.height) / 2 : 11
+        if layer.cornerRadius != radius {
+            layer.cornerRadius = radius
+            shadowPathSize = .zero
+            setNeedsLayout()
+            return
+        }
         glassView?.frame = bounds
+        glassView?.layer.cornerRadius = radius
+        lever.layout(in: bounds)
         label.frame = bounds
     }
 
     private func setHighlighted(_ highlighted: Bool) {
         isHighlightedKey = highlighted
-        backgroundColor = highlighted ? UIColor.systemGray2 : restingBackground
+        backgroundColor = highlighted
+            ? (KeyStyle.typewriter
+                ? KeyStyle.deletePressedColor
+                : UIColor.systemGray2)
+            : restingBackground
+        lever.setPressed(highlighted)
         transform = highlighted
             ? CGAffineTransform(scaleX: 0.93, y: 0.90) : .identity
     }

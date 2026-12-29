@@ -101,19 +101,28 @@ final class NineGridReturnBlock: UIView {
         // glass the fill stays clear and the glass is
         // the cap; without glass the function fill
         // shows (thinned over a background image).
-        shape.fillColor = glassView != nil
+        shape.fillColor = KeyStyle.typewriter
+            ? KeyStyle.capColor
+                .resolvedColor(with: traitCollection)
+                .cgColor
+            : glassView != nil
             ? UIColor.clear.cgColor
             : (KeyStyle.backgroundActive
                 ? fillColor.withAlphaComponent(0.25)
                 : fillColor)
                 .resolvedColor(with: traitCollection)
                 .cgColor
-        shape.strokeColor = UIColor(
-            white: 1, alpha: KeyStyle.borderAlpha).cgColor
-        shape.shadowOpacity = KeyStyle.shadowOpacity
+        shape.lineWidth = KeyStyle.typewriter ? 1.5 : 0.5
+        shape.strokeColor = KeyStyle.typewriter
+            ? KeyStyle.metalColor.cgColor
+            : UIColor(white: 1,
+                      alpha: KeyStyle.borderAlpha).cgColor
+        shape.shadowOpacity = KeyStyle.typewriter
+            ? 0.35 : KeyStyle.shadowOpacity
         if let glassView {
             glassView.frame = bounds
-            glassView.alpha = KeyStyle.glassAlpha
+            glassView.alpha = KeyStyle.typewriter
+                ? 0 : KeyStyle.glassAlpha
             glassMask.frame = bounds
             glassMask.path = path.cgPath
         }
@@ -583,8 +592,10 @@ extension KeyboardViewController {
     /// switch. Return deliberately stays touch-up (send +
     /// long-press newline cannot be undone).
     private func functionKey(_ title: String, fontSize: CGFloat = 17,
+                             hint: String? = nil,
                              action: @escaping () -> Void) -> KeyButton {
-        let key = KeyButton(title: title, fontSize: fontSize)
+        let key = KeyButton(title: title, hint: hint,
+                            fontSize: fontSize)
         key.keyBackground = functionKeyColor
         key.setTitleColor(KeyStyle.keyColor ?? .label)
         key.onTap = { [weak self] in
@@ -1505,10 +1516,11 @@ extension KeyboardViewController {
     /// Same total height as the full keyboard.
     private func buildNineGrid() -> UIView {
         func sideKey(_ title: String, fontSize: CGFloat = 17,
+                     hint: String? = nil,
                      action: @escaping () -> Void)
             -> KeyButton {
             functionKey(title, fontSize: fontSize,
-                        action: action)
+                        hint: hint, action: action)
         }
         let punctuations = ["，", "。", "？", "！", "、",
                             "；", "：", "…", "—", "·",
@@ -1559,14 +1571,27 @@ extension KeyboardViewController {
         leftStack.widthAnchor.constraint(
             equalToConstant: 68).isActive = true
 
-        // #?! is the symbols key.
-        let symbols = sideKey("#?!", fontSize: 16) {
+        // #?! is the symbols key; small 1 hint and
+        // swipe-up inserts 1 (the digit with no
+        // nine-grid key of its own), like the digit
+        // keys. Touch-up, not touch-down: firing on
+        // touch-down opened the symbols panel before
+        // a swipe could ever register.
+        let symbols = sideKey("#?!", fontSize: 16,
+                              hint: "1") {
             [weak self] in
             guard let self else { return }
             self.commitBuffer()
             self.showPanel(.symbols)
         }
-        symbols.firesOnTouchDown = true
+        symbols.onAlternate = { [weak self] in
+            guard let self else { return }
+            self.feedback()
+            self.commitBuffer()
+            self.textDocumentProxy.insertText(
+                self.autoSpaced("1"))
+            self.refreshTopBar()
+        }
         let zero = sideKey("0", fontSize: 20) {
             [weak self] in
             guard let self else { return }

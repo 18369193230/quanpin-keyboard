@@ -109,7 +109,7 @@ enum Settings {
         "kb_height", "haptic_intensity",
         "color_primary", "color_candidate", "color_key",
         "kb_bg_enabled", "kb_bg_dim",
-        "personal_learning",
+        "personal_learning", "kb_theme",
     ]
 
     /// Reload the cache from the suite. Cheap (six keys);
@@ -335,6 +335,19 @@ enum Settings {
     static var keyboardBackgroundEnabled: Bool {
         get { cached("kb_bg_enabled") as? Bool ?? false }
         set { write(newValue, "kb_bg_enabled") }
+    }
+
+    /// Keyboard theme id: "default" (Liquid Glass)
+    /// or "typewriter" （复古打字机）. Unknown values
+    /// fall back to default so a future theme id
+    /// never leaves an old build unstyled.
+    static func normalizedTheme(_ raw: String?) -> String {
+        raw == "typewriter" ? "typewriter" : "default"
+    }
+
+    static var keyboardTheme: String {
+        get { normalizedTheme(cached("kb_theme") as? String) }
+        set { write(normalizedTheme(newValue), "kb_theme") }
     }
 
     /// Dim overlay strength over the background image

@@ -99,6 +99,7 @@ private struct HomeView: View {
     @State private var colorKey = Settings.colorKeyHex
     @State private var colorTarget: ColorTarget = .primary
     @State private var colorPickerShown = false
+    @State private var keyboardTheme = Settings.keyboardTheme
 
     private enum ColorTarget: String, Identifiable {
         case primary, candidate, key
@@ -181,6 +182,15 @@ private struct HomeView: View {
                                  subtitle: "落叶、小猫、输入测试")
                         }
                         NavigationLink {
+                            themePage
+                        } label: {
+                            card(icon: "swatchpalette",
+                                 title: "主题",
+                                 subtitle: keyboardTheme
+                                     == "typewriter"
+                                     ? "复古打字机" : "默认")
+                        }
+                        NavigationLink {
                             aboutPage
                         } label: {
                             card(icon: "info.circle",
@@ -204,6 +214,7 @@ private struct HomeView: View {
                 fuzzyPinyin = Settings.fuzzyPinyin
                 quanpinLayout = Settings.quanpinLayout
                 localRerank = Settings.localRerank
+                keyboardTheme = Settings.keyboardTheme
                 if config.associationPrompt.isEmpty {
                     config.associationPrompt =
                         LLMClient.defaultAssociationPrompt
@@ -1066,6 +1077,154 @@ private struct HomeView: View {
         }
         .navigationTitle("个人学习")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// 主题页（与个性化同级）：卡片预览图点选切换，
+    /// 写 Settings.keyboardTheme，键盘下次弹出时
+    /// applyAppearanceSetting 生效。预览是 SwiftUI
+    /// 现画的迷你键盘，不存图片资源。
+    private var themePage: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                themeCard(id: "default", title: "默认",
+                          subtitle: "液态玻璃键帽")
+                themeCard(id: "typewriter",
+                          title: "复古打字机",
+                          subtitle: "圆键帽 · 金属圈 · 键杆联动 · 红色删除键")
+                Text("切换后重新弹出键盘生效。背景图开启时背景图仍覆盖主题底色。")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(20)
+        }
+        .background(pageBackground.ignoresSafeArea())
+        .navigationTitle("主题")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            Settings.refresh()
+            keyboardTheme = Settings.keyboardTheme
+        }
+    }
+
+    private func themeCard(id: String, title: String,
+                           subtitle: String) -> some View {
+        let selected = keyboardTheme == id
+        return Button {
+            keyboardTheme = id
+            Settings.keyboardTheme = id
+        } label: {
+            VStack(alignment: .leading, spacing: 12) {
+                themePreview(typewriter: id == "typewriter")
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .font(.headline)
+                            .foregroundStyle(.primary)
+                        Text(subtitle)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    if selected {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.green)
+                    }
+                }
+            }
+            .padding(16)
+            .background(cardBackground,
+                        in: RoundedRectangle(cornerRadius: 20))
+            .overlay(
+                RoundedRectangle(cornerRadius: 20)
+                    .stroke(selected ? Color.green
+                                : Color.primary.opacity(0.08),
+                            lineWidth: selected ? 2 : 0.5))
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// Mini keyboard preview drawn per theme: glass
+    /// rounded rects vs cream round caps with metal
+    /// rings, levers and a red delete key.
+    private func themePreview(typewriter: Bool)
+        -> some View {
+        let rows = [["Q", "W", "E", "R", "T", "Y"],
+                    ["A", "S", "D", "F", "G", "H"],
+                    ["Z", "X", "C", "V", "B", "⌫"]]
+        return VStack(spacing: typewriter ? 10 : 7) {
+            ForEach(rows, id: \.self) { row in
+                HStack(spacing: 7) {
+                    ForEach(row, id: \.self) { key in
+                        previewKey(key, typewriter: typewriter)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity)
+        .background(
+            typewriter
+                ? (colorScheme == .dark
+                    ? Color(red: 0.08, green: 0.07,
+                            blue: 0.06)
+                    : Color(red: 0.87, green: 0.80,
+                            blue: 0.68))
+                : (colorScheme == .dark
+                    ? Color(white: 0.12)
+                    : Color(white: 0.92)),
+            in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func previewKey(_ key: String,
+                            typewriter: Bool) -> some View {
+        let isDelete = key == "⌫"
+        return VStack(spacing: 1) {
+            Text(key)
+                .font(typewriter
+                    ? .system(size: 15, design: .serif)
+                    : .system(size: 15))
+                .foregroundStyle(
+                    typewriter && isDelete ? .white
+                    : typewriter
+                        ? (colorScheme == .dark
+                            ? Color(red: 0.93, green: 0.88,
+                                    blue: 0.76)
+                            : Color(red: 0.23, green: 0.16,
+                                    blue: 0.10))
+                        : .primary)
+                .frame(width: 38, height: 38)
+                .background(
+                    typewriter
+                        ? (isDelete
+                            ? Color(red: 0.72, green: 0.16,
+                                    blue: 0.13)
+                            : colorScheme == .dark
+                                ? Color(red: 0.17, green: 0.15,
+                                        blue: 0.13)
+                                : Color(red: 0.96, green: 0.92,
+                                        blue: 0.82))
+                        : (colorScheme == .dark
+                            ? Color(white: 0.25)
+                            : .white),
+                    in: typewriter
+                        ? AnyShape(Circle())
+                        : AnyShape(RoundedRectangle(
+                            cornerRadius: 8)))
+                .overlay(
+                    typewriter
+                        ? AnyView(Circle().stroke(
+                            Color(white: colorScheme == .dark
+                                ? 0.72 : 0.42),
+                            lineWidth: 1.5))
+                        : AnyView(EmptyView()))
+            if typewriter {
+                Rectangle()
+                    .fill(Color(white: colorScheme == .dark
+                        ? 0.72 : 0.42))
+                    .frame(width: 3, height: 7)
+            }
+        }
     }
 
     /// 个性化设置：外观（落叶/小猫）、背景图、颜色、

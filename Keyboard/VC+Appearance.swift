@@ -168,6 +168,7 @@ extension KeyboardViewController {
             Settings.colorKeyHex ?? "-",
             Settings.keyboardBackgroundEnabled ? "bg" : "nobg",
             String(Settings.keyboardBackgroundDim),
+            Settings.keyboardTheme,
             stamp,
         ].joined(separator: "|")
         guard signature != appearanceSignature else { return }
@@ -178,6 +179,17 @@ extension KeyboardViewController {
             Settings.colorCandidateHex) ?? .label
         KeyStyle.keyColor = KeyboardColorHex.color(
             Settings.colorKeyHex)
+        KeyStyle.theme = Settings.keyboardTheme
+        // Typewriter body: warm paper in light, dark
+        // metal in dark. A background image, when on,
+        // still covers it.
+        view.backgroundColor = KeyStyle.typewriter
+            ? UIColor { $0.userInterfaceStyle == .dark
+                ? UIColor(red: 0.08, green: 0.07,
+                          blue: 0.06, alpha: 1)
+                : UIColor(red: 0.87, green: 0.80,
+                          blue: 0.68, alpha: 1) }
+            : UIColor(white: 0, alpha: 0.01)
         previewLabel.textColor = primaryTextColor
         cloudTitleCache.removeAll()
         let showBackground = Settings.keyboardBackgroundEnabled
