@@ -33,15 +33,15 @@ final class NineGridTests: XCTestCase {
     }
 
     func testNineBoundaries_separator_consumedCountsIt() {
-        // xi'an typed 94'264: the second boundary
+        // xi'an typed 94'26: the second boundary
         // covers the separator too, so a sidebar
         // filter drops exactly the picked prefix.
         let boundaries = LibimeBridge.nineBoundaries(
-            intendedCode: "xi an", buffer: "94'264")
+            intendedCode: "xi an", buffer: "94'26")
         XCTAssertEqual(boundaries.map(\.title),
                        ["xi", "an"])
         XCTAssertEqual(boundaries.map(\.consumed),
-                       [2, 6])
+                       [2, 5])
     }
 
     func testNineBoundaries_mismatch_empty() {
