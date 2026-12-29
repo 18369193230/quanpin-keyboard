@@ -5,12 +5,7 @@ on:
 
 jobs:
   test-and-build:
-    # Intel pool: arm64 mac capacity cancels queued
-    # jobs after ~15min (5 runs 2026-12-28/29, zero
-    # steps ran). Xcode 26 here cross-builds arm64;
-    # simulator tests run x86_64 (fat sim slice in
-    # build-libime.sh).
-    runs-on: macos-26-intel
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
 
