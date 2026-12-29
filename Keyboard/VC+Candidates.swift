@@ -135,9 +135,11 @@ extension KeyboardViewController {
                 text: phrase.text,
                 syllableCount: syllableCount)
             else { continue }
-            if let existing = result.first(where: {
+            let existing = result.first(where: {
                 $0.text == phrase.text
-            }), existing.consumed < buffer.count,
+            })
+            if let existing,
+               existing.consumed < buffer.count,
                result.contains(where: {
                    $0.consumed == buffer.count
                }) {
