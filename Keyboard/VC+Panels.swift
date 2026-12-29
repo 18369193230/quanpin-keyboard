@@ -1173,6 +1173,15 @@ extension KeyboardViewController {
             toggleUndo?()
             toggleUndo = nil
         }
+        // Long-press cycles the input layout directly
+        // （双拼 -> 拼音全键盘 -> 拼音九宫格 -> 双拼）:
+        // switching used to require leaving for the
+        // host app's 输入方式 page. The touch-down
+        // 中英 toggle is undone by the long press
+        // (onUndoTouchDown above) before this fires.
+        toggle.onLongPress = { [weak self] in
+            self?.cycleInputLayout()
+        }
         if let width {
             toggle.widthAnchor.constraint(
                 equalToConstant: width).isActive = true
@@ -1254,6 +1263,32 @@ extension KeyboardViewController {
         lettersReturnButton = nil
         letterKeyButtons = []
         showPanel(.letters, restoring: true)
+    }
+
+    /// Long-press on the 中英 toggle: cycle
+    /// 双拼全键盘 -> 拼音全键盘 -> 拼音九宫格.
+    /// Writes the same Settings the host app writes,
+    /// so both entries stay in agreement.
+    func cycleInputLayout() {
+        feedback()
+        commitBuffer()
+        let next = Settings.nextInputLayout(
+            mode: Settings.inputMode,
+            layout: Settings.quanpinLayout)
+        Settings.inputMode = next.mode
+        Settings.quanpinLayout = next.layout
+        chineseMode = true
+        lastAppliedModeKey =
+            "\(next.mode)/\(next.layout)"
+        // 双拼<->拼音全键盘 keeps the "full" layout
+        // key, so syncLettersLayout would not rebuild:
+        // repaint hints/titles in place for that leg.
+        for key in letterKeyButtons {
+            key.setHintHidden(isQuanpin)
+        }
+        syncLettersLayout()
+        updateToggleTitles()
+        refreshTopBar()
     }
 
     private func buildLetters() -> UIView {
@@ -1472,9 +1507,6 @@ extension KeyboardViewController {
         rightStack.axis = .vertical
         rightStack.spacing = 10
         rightStack.distribution = .fillEqually
-        // 123 lines up with the bottom row.
-        numbers.heightAnchor.constraint(
-            equalTo: row4.heightAnchor).isActive = true
         let rightBlock = UIView()
         rightStack.translatesAutoresizingMaskIntoConstraints
             = false
@@ -1506,6 +1538,14 @@ extension KeyboardViewController {
                 equalTo: returnKey.topAnchor),
         ])
         let outer = rowStack([leftStack, rightBlock])
+        // 123 lines up with the bottom row. Activated
+        // only now: numbers (left column) and row4
+        // (right block) have no common ancestor until
+        // outer joins them, and activating earlier
+        // throws (1.0.112 crash on switching to
+        // nine-grid).
+        numbers.heightAnchor.constraint(
+            equalTo: row4.heightAnchor).isActive = true
         outer.isLayoutMarginsRelativeArrangement = true
         outer.layoutMargins = UIEdgeInsets(
             top: 4, left: 6, bottom: 6, right: 6)

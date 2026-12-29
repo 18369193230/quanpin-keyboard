@@ -356,6 +356,17 @@ extension KeyboardViewController {
         // Settings now live in the host app; pick up changes
         // made there. Cached reads only after this point.
         Settings.refresh()
+        // A mode/layout switch made in the host app
+        // must land now: nine-grid is Chinese-only,
+        // so a controller left in English mode would
+        // keep showing the full keyboard and the
+        // switch would look like it never happened.
+        let modeKey = "\(Settings.inputMode)/"
+            + Settings.quanpinLayout
+        if modeKey != lastAppliedModeKey {
+            lastAppliedModeKey = modeKey
+            chineseMode = true
+        }
         hapticIntensity = Settings.hapticIntensity
         // Turning local rerank off in the host app must
         // free the model: the gear panel's old

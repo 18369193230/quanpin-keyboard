@@ -420,6 +420,12 @@ private struct HomeView: View {
                     set: { layout in
                         quanpinLayout = layout
                         Settings.quanpinLayout = layout
+                        // Picking a layout here is picking
+                        // 拼音: without this, a stored
+                        // 双拼 mode silently vetoes the
+                        // nine-grid in the keyboard.
+                        inputMode = "quanpin"
+                        Settings.inputMode = "quanpin"
                     })) {
                     Text("全键盘").tag("full")
                     Text("九宫格").tag("nine_grid")
@@ -463,9 +469,12 @@ private struct HomeView: View {
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
             // Entering the config page means 拼音.
+            // Refresh first: refreshing after the
+            // write could reload a stale suite value
+            // over it in the cache.
+            Settings.refresh()
             inputMode = "quanpin"
             Settings.inputMode = "quanpin"
-            Settings.refresh()
             fuzzyPinyin = Settings.fuzzyPinyin
             quanpinLayout = Settings.quanpinLayout
         }

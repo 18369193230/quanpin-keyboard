@@ -74,6 +74,28 @@ final class NineGridTests: XCTestCase {
                        [["ni", "mi"], ["hao", "gao"]])
     }
 
+    func testNextInputLayout_cycle_threeStates() {
+        var next = Settings.nextInputLayout(
+            mode: "shuangpin", layout: "full")
+        XCTAssertEqual(next.mode, "quanpin")
+        XCTAssertEqual(next.layout, "full")
+        next = Settings.nextInputLayout(
+            mode: next.mode, layout: next.layout)
+        XCTAssertEqual(next.mode, "quanpin")
+        XCTAssertEqual(next.layout, "nine_grid")
+        next = Settings.nextInputLayout(
+            mode: next.mode, layout: next.layout)
+        XCTAssertEqual(next.mode, "shuangpin")
+        XCTAssertEqual(next.layout, "full")
+        // A stored nine-grid preference under
+        // shuangpin still enters at 拼音全键盘，
+        // never straight into the keypad.
+        next = Settings.nextInputLayout(
+            mode: "shuangpin", layout: "nine_grid")
+        XCTAssertEqual(next.mode, "quanpin")
+        XCTAssertEqual(next.layout, "full")
+    }
+
     func testQuanpinLayout_roundtrip_normalised() {
         let before = Settings.quanpinLayout
         defer { Settings.quanpinLayout = before }

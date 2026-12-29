@@ -523,6 +523,13 @@ var rerankWork: DispatchWorkItem?
     /// 中英 change that flips it rebuilds the panel
     /// (syncLettersLayout).
     var builtLettersLayout = ""
+    /// inputMode+layout as last applied on appear.
+    /// A change made in the host app must land on
+    /// the next appear even if this controller was
+    /// left in English mode (nine-grid is
+    /// Chinese-only, so a retained 英 would hide
+    /// the switch the user just made).
+    var lastAppliedModeKey = ""
     var numbersPanel: UIView?
     var heavyPanelView: UIView?
     /// Weak refs belonging to the cached panels, restored

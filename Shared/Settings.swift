@@ -185,6 +185,23 @@ enum Settings {
         }
     }
 
+    /// Direct in-keyboard switch cycle (long-press
+    /// the 中英 toggle): 双拼全键盘 -> 拼音全键盘 ->
+    /// 拼音九宫格 -> 双拼. Pure so the cycle is
+    /// unit-tested; the keyboard writes the result
+    /// back through inputMode/quanpinLayout.
+    static func nextInputLayout(
+        mode: String, layout: String
+    ) -> (mode: String, layout: String) {
+        if mode != "quanpin" {
+            return ("quanpin", "full")
+        }
+        if layout != "nine_grid" {
+            return ("quanpin", "nine_grid")
+        }
+        return ("shuangpin", "full")
+    }
+
     /// Shuangpin scheme id ("natural" = 自然码， the only
     /// scheme today). Stored and cached now so the host
     /// app's scheme picker has somewhere to write; the
