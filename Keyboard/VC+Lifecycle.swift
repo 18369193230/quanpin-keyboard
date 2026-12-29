@@ -222,6 +222,7 @@ extension KeyboardViewController {
         numbersReturnButton = nil
         clipboardPanel = nil
         numberSymbolScroll = nil
+        ninePunctScroll = nil
         settingsButton = nil
         // Candidate strip buttons and expand grid.
         stripButtons.forEach { $0.removeFromSuperview() }

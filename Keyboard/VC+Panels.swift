@@ -845,7 +845,7 @@ extension KeyboardViewController {
     @objc private func symbolColumnPanned(
         _ recognizer: UIPanGestureRecognizer
     ) {
-        guard let scroll = numberSymbolScroll else { return }
+        guard let scroll = recognizer.view as? UIScrollView else { return }
         let maxOffset = max(
             0, scroll.contentSize.height - scroll.bounds.height)
         switch recognizer.state {
@@ -1336,22 +1336,21 @@ extension KeyboardViewController {
         return verticalStack([row1, row2, row3, bottom])
     }
 
-    /// Nine-grid （九宫格） home panel, iOS native
-    /// layout (user-supplied reference, 2026-12-29):
-    ///   123    ,。?!  ABC   DEF   删除
-    ///   #@¥    GHI    JKL   MNO   ^^（重输）
-    ///   ABC    PQRS   TUV   WXYZ  换行（两行高）
-    ///   表情   选拼音 空格（两列宽）  ↑
-    /// Five equal columns; return spans rows 3-4,
-    /// space spans columns 3-4. The ,。?! key is
-    /// the 分词 separator while composing and
-    /// inserts ， with no composition (swipe-up 。,
-    /// long-press punctuation bar, like the comma
-    /// key). ^^ clears the composition （重输）.
-    /// 选拼音 opens the expanded candidate grid
-    /// with its syllable sidebar. Same total height
-    /// as the full keyboard, so switching 中英
-    /// never moves the candidate bar.
+    /// Nine-grid （九宫格） home panel. Native iOS
+    /// proportions (user reference 2026-12-29) with
+    /// the left column replaced by a scrollable
+    /// punctuation strip, like the number pad's
+    /// left column (user 2026-12-29: 左侧1/重输/表情
+    /// 换成标点符号可上下滑动）:
+    ///   标点列 ABC DEF GHI 删除
+    ///   标点列 JKL MNO PQRS 符号
+    ///   标点列 TUV WXYZ 选拼音 换行（两行高）
+    ///   123    空格（两列宽） 拼  ↑
+    /// The strip's first key ， doubles as the 分词
+    /// separator while composing. 重输 is the
+    /// delete key's swipe-up (clears composition);
+    /// emoji lives in the top bar. Same total
+    /// height as the full keyboard.
     private func buildNineGrid() -> UIView {
         func sideKey(_ title: String, fontSize: CGFloat = 17,
                      action: @escaping () -> Void)
@@ -1359,124 +1358,89 @@ extension KeyboardViewController {
             functionKey(title, fontSize: fontSize,
                         action: action)
         }
+        // Scrollable punctuation column, rows 1-3.
+        let punctuations = ["，", "。", "？", "！", "、",
+                            "；", "：", "…", "—", "·",
+                            "“", "”", "‘", "’", "（",
+                            "）", "《", "》", "【", "】",
+                            "~", "¥", "%", "@", "#",
+                            "*", "+", "-", "=", "/",
+                            "\\", "|", "<", ">", "^",
+                            "_", "`", "$", "&"]
+        let punctKeys = punctuations.enumerated().map {
+            index, mark -> KeyButton in
+            let key = KeyButton(
+                title: mark,
+                hint: index == 0 ? "分词" : nil,
+                fontSize: 20)
+            key.keyBackground = functionKeyColor
+            key.setTitleColor(KeyStyle.keyColor ?? .label)
+            key.onTap = { [weak self] in
+                guard let self else { return }
+                self.feedback()
+                // ， while composing is the syllable
+                // separator (native 1-key behaviour).
+                if index == 0, !self.buffer.isEmpty {
+                    guard !self.buffer.hasSuffix("'"),
+                          self.buffer.count < 36
+                    else { return }
+                    self.buffer += "'"
+                    self.scheduleCandidateRefresh()
+                    return
+                }
+                self.commitBuffer()
+                self.insertPairedSymbol(mark)
+                self.refreshTopBar()
+            }
+            return key
+        }
+        let punctScroll = makeSymbolScrollColumn(
+            keys: punctKeys, width: 68)
+        ninePunctScroll = punctScroll
         let numbers = sideKey("123") { [weak self] in
             guard let self else { return }
             self.commitBuffer()
             self.showPanel(.numbers)
         }
         numbers.firesOnTouchDown = true
-        // ,。?! in the native 1 position: separator
-        // while composing, punctuation otherwise.
-        let punct = KeyButton(title: ",。?!", fontSize: 16)
-        punct.keyBackground = functionKeyColor
-        punct.setTitleColor(KeyStyle.keyColor ?? .label)
-        punct.firesOnTouchDown = true
-        var punctUndo: (() -> Void)?
-        punct.onTap = { [weak self] in
-            guard let self else { return }
-            self.feedback()
-            if !self.buffer.isEmpty {
-                guard !self.buffer.hasSuffix("'"),
-                      self.buffer.count < 36 else {
-                    punctUndo = nil
-                    return
-                }
-                self.buffer += "'"
-                self.scheduleCandidateRefresh()
-                punctUndo = { [weak self] in
-                    guard let self,
-                          self.buffer.hasSuffix("'")
-                    else { return }
-                    self.buffer.removeLast()
-                    self.refreshCandidates()
-                }
-            } else {
-                self.textDocumentProxy.insertText("，")
-                self.refreshTopBar()
-                punctUndo = { [weak self] in
-                    guard let self,
-                          (self.textDocumentProxy
-                            .documentContextBeforeInput
-                            ?? "").hasSuffix("，")
-                    else { return }
-                    self.textDocumentProxy
-                        .deleteBackward()
-                    self.refreshTopBar()
-                }
-            }
-        }
-        punct.onUndoTouchDown = {
-            punctUndo?()
-            punctUndo = nil
-        }
-        punct.onAlternate = { [weak self] in
-            guard let self else { return }
-            self.feedback()
-            self.commitBuffer()
-            self.textDocumentProxy.insertText("。")
-            self.refreshTopBar()
-        }
-        punct.onLongPress = { [weak self] in
-            self?.punctuationBarVisible = true
-            self?.refreshTopBar()
-        }
-        attachCursorDrag(to: punct)
-        let symbols = sideKey("#@¥", fontSize: 16) {
+        let leftStack = UIStackView(
+            arrangedSubviews: [punctScroll, numbers])
+        leftStack.axis = .vertical
+        leftStack.spacing = 10
+        leftStack.widthAnchor.constraint(
+            equalToConstant: 68).isActive = true
+
+        let symbols = sideKey("符号", fontSize: 16) {
             [weak self] in
             guard let self else { return }
             self.commitBuffer()
             self.showPanel(.symbols)
         }
         symbols.firesOnTouchDown = true
-        // ^^: 重输, throw the composition away.
-        let restart = KeyButton(title: "^^", hint: "重输",
-                                fontSize: 18)
-        restart.keyBackground = functionKeyColor
-        restart.setTitleColor(KeyStyle.keyColor ?? .label)
-        restart.onTap = { [weak self] in
-            guard let self, !self.buffer.isEmpty
-            else { return }
-            self.feedback()
-            self.buffer = ""
-            self.composingHostContext = nil
-            self.resetComposingPicks()
-            self.refreshCandidates()
-        }
-        attachCursorDrag(to: restart)
-        let emoji = sideKey("表情", fontSize: 16) {
-            [weak self] in
-            self?.showPanel(.emoji)
-        }
-        emoji.firesOnTouchDown = true
         let selectPinyin = sideKey("选拼音", fontSize: 16) {
             [weak self] in
             self?.expandZoneTapped()
         }
-        let space = makeSpaceKey(title: "空格")
-
-        let row1 = rowStack([numbers, punct,
-                             nineKey("ABC", digit: "2"),
+        let row1 = rowStack([nineKey("ABC", digit: "2"),
                              nineKey("DEF", digit: "3"),
+                             nineKey("GHI", digit: "4"),
                              makeDeleteKey()])
         row1.distribution = .fillEqually
-        let row2 = rowStack([symbols,
-                             nineKey("GHI", digit: "4"),
-                             nineKey("JKL", digit: "5"),
+        let row2 = rowStack([nineKey("JKL", digit: "5"),
                              nineKey("MNO", digit: "6"),
-                             restart])
+                             nineKey("PQRS", digit: "7"),
+                             symbols])
         row2.distribution = .fillEqually
-        let row3 = rowStack([
-            makeToggleKey(width: nil, titleOverride: "ABC"),
-            nineKey("PQRS", digit: "7"),
-            nineKey("TUV", digit: "8"),
-            nineKey("WXYZ", digit: "9")])
+        let row3 = rowStack([nineKey("TUV", digit: "8"),
+                             nineKey("WXYZ", digit: "9"),
+                             selectPinyin])
         row3.distribution = .fillEqually
-        let row4 = rowStack([emoji, selectPinyin, space])
-        selectPinyin.widthAnchor.constraint(
-            equalTo: emoji.widthAnchor).isActive = true
-        // Space spans columns 3-4 plus the gap.
+        let space = makeSpaceKey(title: "空格")
+        let toggle = makeToggleKey(width: nil)
+        let row4 = rowStack([space, toggle])
+        // Space spans two columns plus the gap.
         space.widthAnchor.constraint(
-            equalTo: emoji.widthAnchor,
+            equalTo: toggle.widthAnchor,
             multiplier: 2, constant: 5).isActive = true
         let bottomLeft = UIStackView(
             arrangedSubviews: [row3, row4])
@@ -1485,25 +1449,85 @@ extension KeyboardViewController {
         bottomLeft.distribution = .fillEqually
         let returnKey = makeReturnKey(width: nil)
         let bottom = rowStack([bottomLeft, returnKey])
-        // Return is one column: left block is four
-        // columns plus three 5pt gaps.
+        // Return is one column: left block is three
+        // columns plus two 5pt gaps.
         returnKey.widthAnchor.constraint(
             equalTo: bottomLeft.widthAnchor,
-            multiplier: 0.25, constant: -3.75)
+            multiplier: 1.0 / 3.0, constant: -10.0 / 3.0)
             .isActive = true
-        let stack = UIStackView(
+        let rightStack = UIStackView(
             arrangedSubviews: [row1, row2, bottom])
-        stack.axis = .vertical
-        stack.spacing = 10
-        stack.isLayoutMarginsRelativeArrangement = true
-        stack.layoutMargins = UIEdgeInsets(
-            top: 4, left: 6, bottom: 6, right: 6)
+        rightStack.axis = .vertical
+        rightStack.spacing = 10
         row2.heightAnchor.constraint(
             equalTo: row1.heightAnchor).isActive = true
         bottom.heightAnchor.constraint(
             equalTo: row1.heightAnchor,
             multiplier: 2, constant: 10).isActive = true
-        return stack
+        // 123 lines up with the bottom row.
+        numbers.heightAnchor.constraint(
+            equalTo: row1.heightAnchor).isActive = true
+        let outer = rowStack([leftStack, rightStack])
+        outer.isLayoutMarginsRelativeArrangement = true
+        outer.layoutMargins = UIEdgeInsets(
+            top: 4, left: 6, bottom: 6, right: 6)
+        return outer
+    }
+
+    /// Vertically scrollable gray symbol column,
+    /// shared by the number pad (left symbols) and
+    /// the nine-grid punctuation column. Keys fire
+    /// on touch-up only and taps are suppressed
+    /// while scrolling, so a swipe never inserts.
+    /// The fourth key peeks past the fold, which
+    /// signals the column scrolls.
+    private func makeSymbolScrollColumn(
+        keys: [KeyButton], width: CGFloat) -> UIScrollView {
+        let scroll = UIScrollView()
+        scroll.showsVerticalScrollIndicator = false
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.canCancelContentTouches = true
+        scroll.delaysContentTouches = false
+        // The scroll view's own pan never won against
+        // the key touches on device (same failure as
+        // the candidate strip), so drive contentOffset
+        // with our own pan recognizer.
+        scroll.panGestureRecognizer.isEnabled = false
+        let pan = UIPanGestureRecognizer(
+            target: self,
+            action: #selector(symbolColumnPanned(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.cancelsTouchesInView = true
+        pan.delegate = self
+        scroll.addGestureRecognizer(pan)
+        let keyHeight: CGFloat = 44
+        let spacing: CGFloat = 6
+        for (index, key) in keys.enumerated() {
+            key.firesOnTouchDown = false
+            key.onUndoTouchDown = nil
+            let tap = key.onTap
+            key.onTap = { [weak self] in
+                guard let self,
+                      Date() >= self.symbolTapSuppressUntil
+                else { return }
+                tap?()
+            }
+            key.onDragBegan = nil
+            key.onDragChanged = nil
+            key.onDragEnded = nil
+            key.onDragArmed = nil
+            key.layer.cornerRadius = 6
+            key.frame = CGRect(
+                x: 0,
+                y: CGFloat(index) * (keyHeight + spacing),
+                width: width, height: keyHeight)
+            scroll.addSubview(key)
+        }
+        scroll.contentSize = CGSize(
+            width: width,
+            height: CGFloat(keys.count)
+                * (keyHeight + spacing) - spacing)
+        return scroll
     }
 
     /// Number pad in the WeChat nine-grid layout: scrollable gray
@@ -1557,42 +1581,14 @@ extension KeyboardViewController {
             }
             return key
         }
-        // Left gray column: a vertically scrollable symbol strip
-        // (WeChat style) spanning the first three digit rows, with
-        // the transparent back key fixed below it. More symbols (/ x ÷ =
-        // etc.) sit below @ % - + and are reached by scrolling.
-        let symbolScroll = UIScrollView()
-        symbolScroll.showsVerticalScrollIndicator = false
-        symbolScroll.showsHorizontalScrollIndicator = false
-        // Scrolling must win over a tap: cancel the key touch once
-        // the strip starts moving so symbols are not inserted while
-        // scrolling. Taps still register on touch-up.
-        symbolScroll.canCancelContentTouches = true
-        symbolScroll.delaysContentTouches = false
-        // The scroll view's own pan never won against the key
-        // touches on device (same failure as the candidate strip),
-        // so drive contentOffset with our own pan recognizer.
-        symbolScroll.panGestureRecognizer.isEnabled = false
-        let symbolPan = UIPanGestureRecognizer(
-            target: self, action: #selector(symbolColumnPanned(_:)))
-        symbolPan.maximumNumberOfTouches = 1
-        symbolPan.cancelsTouchesInView = true
-        symbolPan.delegate = self
-        symbolScroll.addGestureRecognizer(symbolPan)
-        numberSymbolScroll = symbolScroll
+        // Left gray column: scrollable symbol strip
+        // spanning the first three digit rows, with
+        // the transparent back key fixed below it.
         let leftSymbols = ["@", "%", "-", "+", "×", "÷", "=",
                            "(", ")", "#", "*"]
-        // Same 6pt gap as the digit rows: at 1pt the
-        // column read as one solid strip (device
-        // 2026-12-21). Height stays under a digit row;
-        // the fourth key peeks past the fold, which
-        // also signals the column scrolls.
-        let symbolHeight: CGFloat = 44
-        let symbolSpacing: CGFloat = 6
-        for (index, symbol) in leftSymbols.enumerated() {
-            let key: KeyButton
+        let symbolKeys = leftSymbols.map { symbol -> KeyButton in
             if symbol == "@" {
-                key = padKey("@", function: true, fontSize: 20) {
+                return padKey("@", function: true, fontSize: 20) {
                     [weak self] in
                     guard let self else { return }
                     self.commitBuffer()
@@ -1600,40 +1596,16 @@ extension KeyboardViewController {
                     self.textDocumentProxy.insertText("@")
                     self.refreshTopBar()
                 }
-            } else {
-                // Calculator input path, same as before for % - +;
-                // / x ÷ = and friends join it so expressions typed
-                // from this column still produce calc candidates.
-                key = insertKey(symbol, function: true, fontSize: 20)
             }
-            // In a scrollable column a key must not fire on
-            // touch-down (that would insert before the scroll can
-            // cancel it) and must not start cursor sliding.
-            key.firesOnTouchDown = false
-            key.onUndoTouchDown = nil
-            let symbolTap = key.onTap
-            key.onTap = { [weak self] in
-                guard let self, Date() >= self.symbolTapSuppressUntil
-                else { return }
-                symbolTap?()
-            }
-            key.onDragBegan = nil
-            key.onDragChanged = nil
-            key.onDragEnded = nil
-            key.onDragArmed = nil
-            key.layer.cornerRadius = 6
-            key.frame = CGRect(
-                x: 0,
-                y: CGFloat(index)
-                    * (symbolHeight + symbolSpacing),
-                width: 68, height: symbolHeight)
-            symbolScroll.addSubview(key)
+            // Calculator input path, same as before for
+            // % - +; / x ÷ = and friends join it so
+            // expressions typed from this column still
+            // produce calc candidates.
+            return insertKey(symbol, function: true, fontSize: 20)
         }
-        symbolScroll.contentSize = CGSize(
-            width: 68,
-            height: CGFloat(leftSymbols.count)
-                * (symbolHeight + symbolSpacing)
-                - symbolSpacing)
+        let symbolScroll = makeSymbolScrollColumn(
+            keys: symbolKeys, width: 68)
+        numberSymbolScroll = symbolScroll
         let backKey = KeyButton(title: "←", fontSize: 22)
         backKey.keyBackground = .clear
         backKey.solidBackground = false

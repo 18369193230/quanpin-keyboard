@@ -45,7 +45,10 @@ extension KeyboardViewController: UIGestureRecognizerDelegate {
         if gestureRecognizer.view === expandScroll { return true }
         // The number pad's symbol column pan likewise lives on its
         // scroll view and must see touches on the symbol keys.
-        if gestureRecognizer.view === numberSymbolScroll { return true }
+        if gestureRecognizer.view === numberSymbolScroll
+            || gestureRecognizer.view === ninePunctScroll {
+            return true
+        }
         // Panels (clipboard etc.) own their gestures; the cursor pan
         // must not compete with swipe actions there.
         guard panel == .letters || panel == .numbers else { return false }

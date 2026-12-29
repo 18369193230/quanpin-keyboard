@@ -550,6 +550,7 @@ var rerankWork: DispatchWorkItem?
     var expandSidebarCursor = 0
     var stripPanStartOffset: CGFloat = 0
     weak var numberSymbolScroll: UIScrollView?
+    weak var ninePunctScroll: UIScrollView?
     var symbolPanStartOffset: CGFloat = 0
     var symbolTapSuppressUntil = Date.distantPast
     var stripPanDragging = false
