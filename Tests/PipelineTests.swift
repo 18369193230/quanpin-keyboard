@@ -550,3 +550,33 @@ extension PipelineTests {
         XCTAssertEqual(above, 5000 + 389.5)
     }
 }
+
+extension PipelineTests {
+    func testCloudRerank_pinAndLongSentence_notPromoted() {
+        var pin = cand("我的词", 8); pin.learnPinned = true
+        let list = [pin, cand("大铁筷子", 8), cand("大铁块子", 8),
+                    cand("这是一个很长的句子候选啊", 8)]
+        let out = CandidatePipeline.cloudReranked(
+            list, order: [3, 2, 1, 0])
+        XCTAssertEqual(out[0].text, "我的词")
+        XCTAssertEqual(out[1].text, "大铁块子")
+        XCTAssertEqual(out.last?.text, "这是一个很长的句子候选啊")
+    }
+    func testPrompt_baselineKept_supplementAppended() {
+        let p = LLMClient.prompt(
+            custom: "偏爱口语", fallback: "基准角色",
+            guardrail: "只输出数组")
+        XCTAssertTrue(p.hasPrefix("基准角色"))
+        XCTAssertTrue(p.contains("偏爱口语"))
+        XCTAssertTrue(p.hasSuffix("只输出数组"))
+        let q = LLMClient.prompt(
+            custom: "基准角色", fallback: "基准角色",
+            guardrail: "只输出数组")
+        XCTAssertEqual(q, "基准角色\n只输出数组")
+    }
+    func testParseIndices_dedupAndBounds() {
+        XCTAssertEqual(
+            LLMClient.parseIndices("[2,0,2,9]", count: 3),
+            [2, 0])
+    }
+}

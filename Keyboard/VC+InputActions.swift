@@ -595,6 +595,7 @@ extension KeyboardViewController {
                 self.refreshTopBar()
                 self.requestRerank()
                 self.requestLLMSentence()
+                self.requestCloudRerank()
             }
         }
     }
@@ -745,6 +746,7 @@ extension KeyboardViewController {
     func refreshCandidates() {
         flushCandidateRefresh()
         requestLLMSentence()
+        requestCloudRerank()
         requestCloudDictCandidates()
     }
 

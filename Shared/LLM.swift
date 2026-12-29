@@ -173,13 +173,34 @@ enum LLMClient {
     static let defaultSentencePrompt =
         "你是输入法整句引擎。根据拼音给出最可能的一句中文，优先常用语、成语、诗句。只输出这句中文，不要标点，不要解释。"
 
-    /// Editable prompt (or default) + non-editable output guardrail.
-    private static func prompt(custom: String, fallback: String,
-                               guardrail: String) -> String {
+    /// Baseline first, always: the built-in role
+    /// definition is the floor and cannot be
+    /// replaced. The App setting is a supplement
+    /// appended after it -- flexible, it may add
+    /// preferences and style, it just cannot
+    /// override the baseline (user decision
+    /// 2026-12-29: 基准保底、灵活补充, not a
+    /// straitjacket). A stored copy of the old
+    /// default counts as no supplement.
+    static func prompt(custom: String, fallback: String,
+                       guardrail: String) -> String {
         let trimmed = custom.trimmingCharacters(
             in: .whitespacesAndNewlines)
-        return (trimmed.isEmpty ? fallback : trimmed) + "\n" + guardrail
+        var result = fallback
+        if !trimmed.isEmpty, trimmed != fallback {
+            result += "\n用户补充（在基准之上灵活发挥，"
+                + "与基准冲突时以基准为准）：\n" + trimmed
+        }
+        return result + "\n" + guardrail
     }
+
+    /// Immutable baseline for cloud candidate
+    /// prediction: role, full-text context, words
+    /// and associations first, long sentences
+    /// never promoted to the front.
+    static let candidateBaselinePrompt = """
+    你是输入法候选词预测引擎。根据输入框全部文字（光标前后）和当前拼音，从给定候选词中选最贴合上文语义、搭配和语气的词并排序。以出词和联想词为准：短词、常用词优先；长句子不往前排。只在给定候选中选，不造词、不改词。只输出 JSON 整数数组（候选序号，从0起，按可能性排序），不解释。
+    """
 
     private static func associationPrompt(_ config: LLMConfig) -> String {
         prompt(custom: config.associationPrompt,
@@ -395,6 +416,76 @@ enum LLMClient {
               !sentence.contains("："), !sentence.contains(":")
         else { throw LLMError.empty }
         return sentence
+    }
+
+    /// Cloud candidate rerank: full input-box text
+    /// as context, model only reorders the given
+    /// candidates (indices out). Any failure throws
+    /// and the caller keeps the local order.
+    static func rerankCandidates(
+        before: String, after: String, pinyin: String,
+        candidates: [String], config: LLMConfig
+    ) async throws -> [Int] {
+        var base = config.baseURL.trimmingCharacters(in: .whitespaces)
+        while base.hasSuffix("/") { base.removeLast() }
+        let endpoint = base.hasSuffix("/chat/completions")
+            ? base : base + "/chat/completions"
+        guard let url = URL(string: endpoint),
+              url.scheme == "https" || url.scheme == "http"
+        else { throw LLMError.badURL }
+        var request = URLRequest(url: url, timeoutInterval: 4)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let key = config.apiKey.trimmingCharacters(in: .whitespaces)
+        if !key.isEmpty {
+            request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        }
+        let list = candidates.enumerated()
+            .map { "\($0.offset).\($0.element)" }
+            .joined(separator: " ")
+        var body: [String: Any] = [
+            "model": config.model.trimmingCharacters(in: .whitespaces),
+            "messages": [
+                ["role": "system", "content": prompt(
+                    custom: config.associationPrompt,
+                    fallback: candidateBaselinePrompt,
+                    guardrail: "硬性限定：只输出 JSON 整数数组，不解释。")],
+                ["role": "user", "content":
+                    "输入框全文：\(before)【光标】\(after)\n"
+                    + "拼音：\(pinyin)\n候选：\(list)"]
+            ],
+            "temperature": 0,
+            "max_tokens": 40,
+            "stream": false,
+            "reasoning_effort": "minimal",
+            "enable_thinking": false,
+            "thinking": ["type": "disabled"]
+        ]
+        if url.host?.contains("kado.so") == true {
+            body["safety_identifier"] = safetyIdentifier()
+        }
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        let (data, response) = try await Self.session.data(for: request)
+        if let http = response as? HTTPURLResponse, http.statusCode != 200 {
+            throw LLMError.http(http.statusCode, "")
+        }
+        guard let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let choices = object["choices"] as? [[String: Any]],
+              let message = choices.first?["message"] as? [String: Any],
+              let content = message["content"] as? String else {
+            throw LLMError.empty
+        }
+        let order = parseIndices(content, count: candidates.count)
+        if order.isEmpty { throw LLMError.empty }
+        return order
+    }
+
+    static func parseIndices(_ content: String, count: Int) -> [Int] {
+        var seen = Set<Int>()
+        return content
+            .components(separatedBy: CharacterSet.decimalDigits.inverted)
+            .compactMap { Int($0) }
+            .filter { $0 >= 0 && $0 < count && seen.insert($0).inserted }
     }
 
     /// Streaming prediction: each word is handed over as soon as its

@@ -227,6 +227,7 @@ final class KeyboardViewController: UIInputViewController {
     var assocLearnedCount = 0
     var llmTask: Task<Void, Never>?
     var sentenceTask: Task<Void, Never>?
+    var cloudRerankTask: Task<Void, Never>?
     /// Cloud-dictionary candidates for `cloudDictBuffer`, kept apart from the
     /// local list so a local refresh landing after the cloud
     /// response re-merges instead of wiping the cloud-dictionary words.

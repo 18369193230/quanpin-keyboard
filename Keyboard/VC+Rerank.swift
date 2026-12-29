@@ -603,7 +603,7 @@ extension KeyboardViewController {
         candidates.insert(
             Candidate(text: cached, consumed: snapshot.count,
                       score: candidates.first?.score ?? 0),
-            at: min(1, candidates.count))
+            at: min(3, candidates.count))
         candidates = CandidatePipeline.finalize(
             candidates, bufferCount: snapshot.count)
         return true
@@ -637,7 +637,7 @@ extension KeyboardViewController {
             candidates.insert(
                 Candidate(text: cached, consumed: snapshot.count,
                           score: candidates.first?.score ?? 0),
-                at: min(1, candidates.count))
+                at: min(3, candidates.count))
             candidates = CandidatePipeline.finalize(
                 candidates, bufferCount: snapshot.count)
             refreshTopBar()
@@ -691,9 +691,71 @@ extension KeyboardViewController {
                 self.candidates.insert(
                     Candidate(text: sentence, consumed: snapshot.count,
                               score: self.candidates.first?.score ?? 0),
-                    at: min(1, self.candidates.count))
+                    at: min(3, self.candidates.count))
                 self.candidates = CandidatePipeline.finalize(
                     self.candidates, bufferCount: snapshot.count)
+                self.refreshTopBar()
+            }
+        }
+    }
+
+    /// Cloud LLM candidate rerank (2026-12-29):
+    /// pause-triggered, full input-box text as
+    /// context, model only reorders the head.
+    /// Highlighted/expanded/finger-down states
+    /// are never touched; pin and personal words
+    /// keep their slots (CandidatePipeline);
+    /// any failure keeps the local order.
+    func requestCloudRerank() {
+        cloudRerankTask?.cancel()
+        let snapshot = buffer
+        guard snapshot.count >= 4, !candidateExpanded,
+              pendingTouchDownCount == 0 else { return }
+        let config = currentLLMConfig()
+        guard config.isReady else { return }
+        let head = Array(candidates.prefix(8))
+        guard head.count > 1,
+              head.contains(where: {
+                  $0.consumed == snapshot.count
+              }) else { return }
+        let before = String((textDocumentProxy
+            .documentContextBeforeInput ?? "").suffix(2000))
+        let after = String((textDocumentProxy
+            .documentContextAfterInput ?? "").prefix(2000))
+        let pinyin = composingPreview()
+        let generation = llmGeneration
+        cloudRerankTask = Task { [weak self] in
+            // Pause trigger: only fire once typing
+            // has settled, never per keystroke.
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            guard !Task.isCancelled, let self,
+                  self.buffer == snapshot,
+                  !self.shouldDeferStripRefresh
+            else { return }
+            guard let order = try? await LLMClient
+                .rerankCandidates(
+                    before: before, after: after,
+                    pinyin: pinyin,
+                    candidates: head.map(\.text),
+                    config: config) else { return }
+            await MainActor.run {
+                guard generation == self.llmGeneration,
+                      self.viewTreeBuilt, self.isOnScreen,
+                      self.buffer == snapshot,
+                      !self.candidateExpanded,
+                      self.pendingTouchDownCount == 0,
+                      !self.shouldDeferStripRefresh,
+                      Array(self.candidates.prefix(8))
+                          .map(\.text) == head.map(\.text)
+                else { return }
+                self.candidates = CandidatePipeline
+                    .cloudReranked(self.candidates,
+                                   order: order)
+                self.candidates = CandidatePipeline.finalize(
+                    self.candidates,
+                    bufferCount: snapshot.count)
+                PerfLog.recordCounters(
+                    [("cloudRerankLanded", 1)])
                 self.refreshTopBar()
             }
         }

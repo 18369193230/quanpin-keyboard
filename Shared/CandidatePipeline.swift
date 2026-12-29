@@ -59,6 +59,40 @@ enum CandidatePipeline {
         #endif
     }
 
+    /// Cloud LLM rerank order (pure form): the
+    /// model proposes indices into the head; pin
+    /// and learned-phrase candidates keep their
+    /// slots (cloud never tops the user's own
+    /// words), long sentences (>8 chars) never
+    /// move ahead of short words, unmentioned
+    /// candidates keep relative order behind.
+    static func cloudReranked(
+        _ list: [Candidate], order: [Int], head: Int = 8
+    ) -> [Candidate] {
+        let n = min(head, list.count)
+        guard n > 1, !order.isEmpty else { return list }
+        let segment = Array(list[..<n])
+        let protected = segment.indices.filter {
+            segment[$0].learnPinned
+                || segment[$0].source == .learnedPhrase
+        }
+        var movable = order.filter {
+            $0 < n && !protected.contains($0)
+        }
+        movable += segment.indices.filter {
+            !protected.contains($0) && !movable.contains($0)
+        }
+        // Long sentences behind short words.
+        let short = movable.filter { segment[$0].text.count <= 8 }
+        let long = movable.filter { segment[$0].text.count > 8 }
+        var queue = short + long
+        var result = segment
+        for i in segment.indices where !protected.contains(i) {
+            result[i] = segment[queue.removeFirst()]
+        }
+        return result + Array(list[n...])
+    }
+
     /// Rerank KV-prefix reuse (pure form for tests).
     /// Score graph masks KV past prefix_length, so a
     /// cached prefill serves a shorter prefill that
