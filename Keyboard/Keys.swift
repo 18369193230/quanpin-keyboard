@@ -90,7 +90,14 @@ final class KeyButton: UIControl {
     var solidBackground = false {
         didSet { if !isHighlightedKey { backgroundColor = restingBackground } }
     }
+    /// Segments of a multi-part key (nine-grid L return)
+    /// draw no chrome of their own; one shape behind
+    /// them is the keycap, so no seam shows.
+    var chromeHidden = false {
+        didSet { applyStyle() }
+    }
     private var restingBackground: UIColor {
+        if chromeHidden { return .clear }
         if solidBackground { return keyBackground }
         if glassView == nil {
             return KeyStyle.backgroundActive
@@ -202,11 +209,15 @@ final class KeyButton: UIControl {
             .withAlphaComponent(0.65) ?? .secondaryLabel
         hintLabel.textColor = KeyStyle.keyColor?
             .withAlphaComponent(0.65) ?? .secondaryLabel
-        glassView?.alpha = KeyStyle.glassAlpha
-        layer.borderColor = UIColor(
-            white: 1, alpha: KeyStyle.borderAlpha).cgColor
+        glassView?.alpha = chromeHidden
+            ? 0 : KeyStyle.glassAlpha
+        layer.borderColor = chromeHidden
+            ? UIColor.clear.cgColor
+            : UIColor(white: 1,
+                      alpha: KeyStyle.borderAlpha).cgColor
         if glassView != nil {
-            layer.shadowOpacity = KeyStyle.shadowOpacity
+            layer.shadowOpacity = chromeHidden
+                ? 0 : KeyStyle.shadowOpacity
         }
         if !isHighlightedKey {
             backgroundColor = restingBackground
@@ -243,7 +254,8 @@ final class KeyButton: UIControl {
 
     private func setHighlighted(_ highlighted: Bool) {
         isHighlightedKey = highlighted
-        backgroundColor = highlighted ? highlightedBackground : restingBackground
+        backgroundColor = highlighted && !chromeHidden
+            ? highlightedBackground : restingBackground
         // Physical key travel: sink slightly and lose the drop shadow.
         // Shadow stays constant: toggling shadow opacity/offset per
         // press forced the glass key to recomposite offscreen.

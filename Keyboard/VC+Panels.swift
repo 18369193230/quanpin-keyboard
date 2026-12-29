@@ -1,6 +1,90 @@
 import Darwin
 import UIKit
 
+
+/// Right block of the nine-grid panel. Draws the
+/// L-shaped return keycap as one shape behind its
+/// two touch segments (vertical segment at row 3
+/// right, horizontal segment across the bottom
+/// row's right columns), so the corner reads as a
+/// single key with no seam, gap or blank segment.
+private final class NineGridReturnBlock: UIView {
+    weak var verticalSegment: UIView?
+    weak var bottomSegment: UIView?
+    var fillColor: UIColor = .gray {
+        didSet { setNeedsLayout() }
+    }
+    private let shape = CAShapeLayer()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        shape.lineWidth = 0.5
+        shape.shadowColor = UIColor.black.cgColor
+        shape.shadowOffset = CGSize(width: 0, height: 1.5)
+        shape.shadowRadius = 0.5
+        layer.insertSublayer(shape, at: 0)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func traitCollectionDidChange(
+        _ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        setNeedsLayout()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let verticalSegment, let bottomSegment
+        else { return }
+        let v = verticalSegment.convert(
+            verticalSegment.bounds, to: self)
+        let b = bottomSegment.convert(
+            bottomSegment.bounds, to: self)
+        guard v.width > 0, b.width > 0, b.minY > v.minY
+        else { return }
+        let r: CGFloat = 11
+        let path = UIBezierPath()
+        // Clockwise from the vertical segment's
+        // top-left; inner corner is concave.
+        path.move(to: CGPoint(x: v.minX + r, y: v.minY))
+        path.addLine(to: CGPoint(x: v.maxX - r, y: v.minY))
+        path.addQuadCurve(
+            to: CGPoint(x: v.maxX, y: v.minY + r),
+            controlPoint: CGPoint(x: v.maxX, y: v.minY))
+        path.addLine(to: CGPoint(x: b.maxX, y: b.maxY - r))
+        path.addQuadCurve(
+            to: CGPoint(x: b.maxX - r, y: b.maxY),
+            controlPoint: CGPoint(x: b.maxX, y: b.maxY))
+        path.addLine(to: CGPoint(x: b.minX + r, y: b.maxY))
+        path.addQuadCurve(
+            to: CGPoint(x: b.minX, y: b.maxY - r),
+            controlPoint: CGPoint(x: b.minX, y: b.maxY))
+        path.addLine(to: CGPoint(x: b.minX, y: b.minY + r))
+        path.addQuadCurve(
+            to: CGPoint(x: b.minX + r, y: b.minY),
+            controlPoint: CGPoint(x: b.minX, y: b.minY))
+        path.addLine(to: CGPoint(x: v.minX - r, y: b.minY))
+        path.addQuadCurve(
+            to: CGPoint(x: v.minX, y: b.minY - r),
+            controlPoint: CGPoint(x: v.minX, y: b.minY))
+        path.addLine(to: CGPoint(x: v.minX, y: v.minY + r))
+        path.addQuadCurve(
+            to: CGPoint(x: v.minX + r, y: v.minY),
+            controlPoint: CGPoint(x: v.minX, y: v.minY))
+        path.close()
+        shape.path = path.cgPath
+        shape.shadowPath = path.cgPath
+        shape.fillColor = fillColor
+            .resolvedColor(with: traitCollection).cgColor
+        shape.strokeColor = UIColor(
+            white: 1, alpha: KeyStyle.borderAlpha).cgColor
+        shape.shadowOpacity = KeyStyle.shadowOpacity
+    }
+}
+
 extension KeyboardViewController {
     // MARK: - Content / panels
 
@@ -1471,18 +1555,20 @@ extension KeyboardViewController {
         row3.distribution = .fillEqually
         // L-shaped return: vertical segment at row 3
         // right, horizontal segment spanning the
-        // bottom row's right two columns, joined by
-        // a filler over the row gap so it reads as
-        // one key. Title lives on the bottom segment
-        // (makeReturnKey, so 发送/搜索 still update).
-        let returnVertical = sideKey("", fontSize: 17) {
+        // bottom row's right two columns. Neither
+        // segment draws its own chrome; the right
+        // block draws one L keycap behind both (see
+        // NineGridReturnBlock), so no seam or blank
+        // segment shows. Title lives on the bottom
+        // segment (makeReturnKey, so 发送/搜索 still
+        // update); the vertical segment carries ↵.
+        let returnVertical = sideKey("↵", fontSize: 20) {
             [weak self] in self?.returnTapped()
         }
         returnVertical.onLongPress = { [weak self] in
             self?.newlineTapped()
         }
-        returnVertical.layer.maskedCorners = [
-            .layerMinXMinYCorner, .layerMaxXMinYCorner]
+        returnVertical.chromeHidden = true
         let lower = rowStack([row3, returnVertical])
         returnVertical.widthAnchor.constraint(
             equalTo: row3.widthAnchor,
@@ -1492,9 +1578,7 @@ extension KeyboardViewController {
         let toggle = makeToggleKey(
             width: nil, titleOverride: "拼音")
         let returnKey = makeReturnKey(width: nil)
-        returnKey.layer.maskedCorners = [
-            .layerMinXMinYCorner, .layerMinXMaxYCorner,
-            .layerMaxXMaxYCorner]
+        returnKey.chromeHidden = true
         let row4 = rowStack([space, toggle, returnKey])
         toggle.widthAnchor.constraint(
             equalTo: space.widthAnchor).isActive = true
@@ -1507,7 +1591,10 @@ extension KeyboardViewController {
         rightStack.axis = .vertical
         rightStack.spacing = 10
         rightStack.distribution = .fillEqually
-        let rightBlock = UIView()
+        let rightBlock = NineGridReturnBlock()
+        rightBlock.fillColor = functionKeyColor
+        rightBlock.verticalSegment = returnVertical
+        rightBlock.bottomSegment = returnKey
         rightStack.translatesAutoresizingMaskIntoConstraints
             = false
         rightBlock.addSubview(rightStack)
@@ -1520,22 +1607,6 @@ extension KeyboardViewController {
                 equalTo: rightBlock.leadingAnchor),
             rightStack.trailingAnchor.constraint(
                 equalTo: rightBlock.trailingAnchor),
-        ])
-        let returnFiller = UIView()
-        returnFiller.backgroundColor = functionKeyColor
-        returnFiller.isUserInteractionEnabled = false
-        returnFiller.translatesAutoresizingMaskIntoConstraints
-            = false
-        rightBlock.addSubview(returnFiller)
-        NSLayoutConstraint.activate([
-            returnFiller.leadingAnchor.constraint(
-                equalTo: returnVertical.leadingAnchor),
-            returnFiller.trailingAnchor.constraint(
-                equalTo: returnVertical.trailingAnchor),
-            returnFiller.topAnchor.constraint(
-                equalTo: returnVertical.bottomAnchor),
-            returnFiller.bottomAnchor.constraint(
-                equalTo: returnKey.topAnchor),
         ])
         let outer = rowStack([leftStack, rightBlock])
         // 123 lines up with the bottom row. Activated
