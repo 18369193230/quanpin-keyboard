@@ -467,8 +467,10 @@ extension KeyboardViewController {
         commaButton?.setAlternate(chineseMode ? "。" : ".")
         if panel == .letters || panel == .numbers {
             spaceButton?.setTitle(
-                chineseMode ? (isQuanpin ? "拼音" : "双拼")
-                            : "English")
+                lettersLayoutKey == "nine" ? "空格"
+                : chineseMode
+                    ? (isQuanpin ? "拼音" : "双拼")
+                    : "English")
         }
     }
 

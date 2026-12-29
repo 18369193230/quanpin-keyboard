@@ -447,7 +447,7 @@ extension KeyboardViewController {
         }
     }
 
-    @objc private func expandZoneTapped() {
+    @objc func expandZoneTapped() {
         guard !buffer.isEmpty else { return }
         flushCandidateRefresh()
         guard !buffer.isEmpty, !candidates.isEmpty else { return }

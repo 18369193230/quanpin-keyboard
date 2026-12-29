@@ -1132,9 +1132,12 @@ extension KeyboardViewController {
     /// 中英 toggle, shared by the full bottom
     /// row and the nine-grid bottom row.
     private func makeToggleKey(
-        width: CGFloat = 52) -> KeyButton {
+        width: CGFloat? = 52,
+        titleOverride: String? = nil) -> KeyButton {
         let toggle = functionKey(
-            chineseMode ? (isQuanpin ? "拼" : "双") : "英",
+            titleOverride
+                ?? (chineseMode
+                    ? (isQuanpin ? "拼" : "双") : "英"),
             fontSize: 16) { [weak self] in
             guard let self else { return }
             self.commitBuffer()
@@ -1170,16 +1173,23 @@ extension KeyboardViewController {
             toggleUndo?()
             toggleUndo = nil
         }
-        toggle.widthAnchor.constraint(
-            equalToConstant: width).isActive = true
-        toggleButton = toggle
+        if let width {
+            toggle.widthAnchor.constraint(
+                equalToConstant: width).isActive = true
+        }
+        // A title-override toggle （九宫格 ABC key)
+        // keeps its face; updateToggleTitles must
+        // not repaint it 拼/英.
+        if titleOverride == nil {
+            toggleButton = toggle
+        }
         return toggle
     }
 
     /// Return/send key, shared by the full
     /// bottom row and the nine-grid bottom row.
     private func makeReturnKey(
-        width: CGFloat = 84) -> KeyButton {
+        width: CGFloat? = 84) -> KeyButton {
         // Return stays touch-UP on purpose: it sends, which
         // cannot be undone, and long-press is newline -- firing
         // on touch-down would send before the hold could ever
@@ -1188,8 +1198,10 @@ extension KeyboardViewController {
             self?.returnTapped()
         }
         returnKey.onLongPress = { [weak self] in self?.newlineTapped() }
-        returnKey.widthAnchor.constraint(
-            equalToConstant: width).isActive = true
+        if let width {
+            returnKey.widthAnchor.constraint(
+                equalToConstant: width).isActive = true
+        }
         returnButton = returnKey
         return returnKey
     }
@@ -1324,62 +1336,54 @@ extension KeyboardViewController {
         return verticalStack([row1, row2, row3, bottom])
     }
 
-    /// Nine-grid （九宫格） home panel, standard
-    /// WeChat layout in four rows, no key twice:
-    ///   1（分词） ABC DEF GHI 删除
-    ///   重输 JKL MNO PQRS 符号
-    ///   表情 TUV WXYZ ， 0
-    ///   123 空格 拼 换行
-    /// The 1 key sits before ABC and doubles as
-    /// the syllable separator while composing;
-    /// 0 takes the old upper 换行 slot, return
-    /// lives only in the bottom row. Same height
+    /// Nine-grid （九宫格） home panel, iOS native
+    /// layout (user-supplied reference, 2026-12-29):
+    ///   123    ,。?!  ABC   DEF   删除
+    ///   #@¥    GHI    JKL   MNO   ^^（重输）
+    ///   ABC    PQRS   TUV   WXYZ  换行（两行高）
+    ///   表情   选拼音 空格（两列宽）  ↑
+    /// Five equal columns; return spans rows 3-4,
+    /// space spans columns 3-4. The ,。?! key is
+    /// the 分词 separator while composing and
+    /// inserts ， with no composition (swipe-up 。,
+    /// long-press punctuation bar, like the comma
+    /// key). ^^ clears the composition （重输）.
+    /// 选拼音 opens the expanded candidate grid
+    /// with its syllable sidebar. Same total height
     /// as the full keyboard, so switching 中英
     /// never moves the candidate bar.
     private func buildNineGrid() -> UIView {
-        func sideKey(_ title: String,
+        func sideKey(_ title: String, fontSize: CGFloat = 17,
                      action: @escaping () -> Void)
             -> KeyButton {
-            let key = functionKey(title, fontSize: 16,
-                                  action: action)
-            key.widthAnchor.constraint(
-                equalToConstant: 56).isActive = true
-            return key
+            functionKey(title, fontSize: fontSize,
+                        action: action)
         }
-        // 1 key before ABC: while composing it is
-        // 分词 (separator appended like a digit,
-        // touch-down for rollover order); with no
-        // composition it inserts the digit itself.
-        let one = KeyButton(title: "1", hint: "分词",
-                            fontSize: 20)
-        one.keyBackground = functionKeyColor
-        one.setTitleColor(
-            KeyStyle.keyColor ?? .label)
-        one.widthAnchor.constraint(
-            equalToConstant: 56).isActive = true
-        one.firesOnTouchDown = true
-        var oneUndo: (() -> Void)?
-        one.onTap = { [weak self] in
+        let numbers = sideKey("123") { [weak self] in
+            guard let self else { return }
+            self.commitBuffer()
+            self.showPanel(.numbers)
+        }
+        numbers.firesOnTouchDown = true
+        // ,。?! in the native 1 position: separator
+        // while composing, punctuation otherwise.
+        let punct = KeyButton(title: ",。?!", fontSize: 16)
+        punct.keyBackground = functionKeyColor
+        punct.setTitleColor(KeyStyle.keyColor ?? .label)
+        punct.firesOnTouchDown = true
+        var punctUndo: (() -> Void)?
+        punct.onTap = { [weak self] in
             guard let self else { return }
             self.feedback()
-            if self.buffer.isEmpty {
-                self.textDocumentProxy.insertText("1")
-                self.refreshTopBar()
-                oneUndo = { [weak self] in
-                    guard let self,
-                          (self.textDocumentProxy
-                            .documentContextBeforeInput
-                            ?? "").hasSuffix("1")
-                    else { return }
-                    self.textDocumentProxy
-                        .deleteBackward()
-                    self.refreshTopBar()
+            if !self.buffer.isEmpty {
+                guard !self.buffer.hasSuffix("'"),
+                      self.buffer.count < 36 else {
+                    punctUndo = nil
+                    return
                 }
-            } else if !self.buffer.hasSuffix("'"),
-                      self.buffer.count < 36 {
                 self.buffer += "'"
                 self.scheduleCandidateRefresh()
-                oneUndo = { [weak self] in
+                punctUndo = { [weak self] in
                     guard let self,
                           self.buffer.hasSuffix("'")
                     else { return }
@@ -1387,97 +1391,119 @@ extension KeyboardViewController {
                     self.refreshCandidates()
                 }
             } else {
-                oneUndo = nil
+                self.textDocumentProxy.insertText("，")
+                self.refreshTopBar()
+                punctUndo = { [weak self] in
+                    guard let self,
+                          (self.textDocumentProxy
+                            .documentContextBeforeInput
+                            ?? "").hasSuffix("，")
+                    else { return }
+                    self.textDocumentProxy
+                        .deleteBackward()
+                    self.refreshTopBar()
+                }
             }
         }
-        one.onUndoTouchDown = {
-            oneUndo?()
-            oneUndo = nil
+        punct.onUndoTouchDown = {
+            punctUndo?()
+            punctUndo = nil
         }
-        attachCursorDrag(to: one)
-        // 重输： throw the composition away.
-        let restart = sideKey("重输") { [weak self] in
-            guard let self, !self.buffer.isEmpty
-            else { return }
-            self.buffer = ""
-            self.composingHostContext = nil
-            self.resetComposingPicks()
-            self.refreshCandidates()
+        punct.onAlternate = { [weak self] in
+            guard let self else { return }
+            self.feedback()
+            self.commitBuffer()
+            self.textDocumentProxy.insertText("。")
+            self.refreshTopBar()
         }
-        let emoji = sideKey("表情") { [weak self] in
-            self?.showPanel(.emoji)
+        punct.onLongPress = { [weak self] in
+            self?.punctuationBarVisible = true
+            self?.refreshTopBar()
         }
-        emoji.firesOnTouchDown = true
-        let deleteKey = makeDeleteKey()
-        deleteKey.widthAnchor.constraint(
-            equalToConstant: 56).isActive = true
-        let symbols = sideKey("符号") { [weak self] in
+        attachCursorDrag(to: punct)
+        let symbols = sideKey("#@¥", fontSize: 16) {
+            [weak self] in
             guard let self else { return }
             self.commitBuffer()
             self.showPanel(.symbols)
         }
         symbols.firesOnTouchDown = true
-        // 0 in the right column where the duplicate
-        // 换行 used to sit; inserts after committing
-        // any composition, like a digit key swipe.
-        let zero = KeyButton(title: "0", fontSize: 20)
-        zero.keyBackground = functionKeyColor
-        zero.setTitleColor(
-            KeyStyle.keyColor ?? .label)
-        zero.widthAnchor.constraint(
-            equalToConstant: 56).isActive = true
-        zero.onTap = { [weak self] in
-            guard let self else { return }
+        // ^^: 重输, throw the composition away.
+        let restart = KeyButton(title: "^^", hint: "重输",
+                                fontSize: 18)
+        restart.keyBackground = functionKeyColor
+        restart.setTitleColor(KeyStyle.keyColor ?? .label)
+        restart.onTap = { [weak self] in
+            guard let self, !self.buffer.isEmpty
+            else { return }
             self.feedback()
-            self.commitBuffer()
-            self.textDocumentProxy.insertText("0")
-            self.refreshTopBar()
+            self.buffer = ""
+            self.composingHostContext = nil
+            self.resetComposingPicks()
+            self.refreshCandidates()
         }
-        attachCursorDrag(to: zero)
-        // Comma takes the old 0 cell at digit-column
-        // width, so the bottom row carries no
-        // duplicate of anything above it.
-        let comma = makeCommaKey(width: nil)
+        attachCursorDrag(to: restart)
+        let emoji = sideKey("表情", fontSize: 16) {
+            [weak self] in
+            self?.showPanel(.emoji)
+        }
+        emoji.firesOnTouchDown = true
+        let selectPinyin = sideKey("选拼音", fontSize: 16) {
+            [weak self] in
+            self?.expandZoneTapped()
+        }
+        let space = makeSpaceKey(title: "空格")
 
-        let rows: [[UIView]] = [
-            [one, nineKey("ABC", digit: "2"),
-             nineKey("DEF", digit: "3"),
-             nineKey("GHI", digit: "4"), deleteKey],
-            [restart, nineKey("JKL", digit: "5"),
-             nineKey("MNO", digit: "6"),
-             nineKey("PQRS", digit: "7"), symbols],
-            [emoji, nineKey("TUV", digit: "8"),
-             nineKey("WXYZ", digit: "9"), comma,
-             zero],
-        ]
-        let stacks = rows.map { row -> UIStackView in
-            let stack = rowStack(row)
-            // Digit columns share the middle equally.
-            let digits = Array(row[1...3])
-            if let first = digits.first {
-                digits.dropFirst().forEach {
-                    $0.widthAnchor.constraint(
-                        equalTo: first.widthAnchor)
-                        .isActive = true
-                }
-            }
-            return stack
-        }
-        // Bottom row: 123 / space / 中英 / return,
-        // each once. 123 aligns with the left
-        // function column; space takes the rest.
-        let numbers = sideKey("123") { [weak self] in
-            guard let self else { return }
-            self.commitBuffer()
-            self.showPanel(.numbers)
-        }
-        numbers.firesOnTouchDown = true
-        let space = makeSpaceKey(
-            title: chineseMode ? "拼音" : "English")
-        let bottom = rowStack(
-            [numbers, space, makeToggleKey(width: 56),
-             makeReturnKey()])
-        return verticalStack(stacks + [bottom])
+        let row1 = rowStack([numbers, punct,
+                             nineKey("ABC", digit: "2"),
+                             nineKey("DEF", digit: "3"),
+                             makeDeleteKey()])
+        row1.distribution = .fillEqually
+        let row2 = rowStack([symbols,
+                             nineKey("GHI", digit: "4"),
+                             nineKey("JKL", digit: "5"),
+                             nineKey("MNO", digit: "6"),
+                             restart])
+        row2.distribution = .fillEqually
+        let row3 = rowStack([
+            makeToggleKey(width: nil, titleOverride: "ABC"),
+            nineKey("PQRS", digit: "7"),
+            nineKey("TUV", digit: "8"),
+            nineKey("WXYZ", digit: "9")])
+        row3.distribution = .fillEqually
+        let row4 = rowStack([emoji, selectPinyin, space])
+        selectPinyin.widthAnchor.constraint(
+            equalTo: emoji.widthAnchor).isActive = true
+        // Space spans columns 3-4 plus the gap.
+        space.widthAnchor.constraint(
+            equalTo: emoji.widthAnchor,
+            multiplier: 2, constant: 5).isActive = true
+        let bottomLeft = UIStackView(
+            arrangedSubviews: [row3, row4])
+        bottomLeft.axis = .vertical
+        bottomLeft.spacing = 10
+        bottomLeft.distribution = .fillEqually
+        let returnKey = makeReturnKey(width: nil)
+        let bottom = rowStack([bottomLeft, returnKey])
+        // Return is one column: left block is four
+        // columns plus three 5pt gaps.
+        returnKey.widthAnchor.constraint(
+            equalTo: bottomLeft.widthAnchor,
+            multiplier: 0.25, constant: -3.75)
+            .isActive = true
+        let stack = UIStackView(
+            arrangedSubviews: [row1, row2, bottom])
+        stack.axis = .vertical
+        stack.spacing = 10
+        stack.isLayoutMarginsRelativeArrangement = true
+        stack.layoutMargins = UIEdgeInsets(
+            top: 4, left: 6, bottom: 6, right: 6)
+        row2.heightAnchor.constraint(
+            equalTo: row1.heightAnchor).isActive = true
+        bottom.heightAnchor.constraint(
+            equalTo: row1.heightAnchor,
+            multiplier: 2, constant: 10).isActive = true
+        return stack
     }
 
     /// Number pad in the WeChat nine-grid layout: scrollable gray
