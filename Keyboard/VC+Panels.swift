@@ -1339,16 +1339,16 @@ extension KeyboardViewController {
     /// Nine-grid （九宫格） home panel, user-fixed
     /// layout (2026-12-29):
     ///   ， #?!  ABC  DEF  删除
-    ///   。 GHI  JKL  MNO  符号
-    ///   ？ PQRS TUV  WXYZ 0
-    ///   123 空格（两列） 拼音 换行
+    ///   。 GHI  JKL  MNO  换行（两行高）
+    ///   ？ PQRS TUV  WXYZ  ↑
+    ///   123 空格（两列） 拼音 0
     /// Left column is a scrollable punctuation
     /// strip (， 。 ？ first, more below), like the
     /// number pad's left column; its first key ，
     /// doubles as the 分词 separator while
-    /// composing. #?! taps # and long-press picks
-    /// # ? !. 拼音 is the 中英 toggle. Same total
-    /// height as the full keyboard.
+    /// composing. #?! is the symbols key (opens
+    /// the symbols panel). 拼音 is the 中英 toggle.
+    /// Same total height as the full keyboard.
     private func buildNineGrid() -> UIView {
         func sideKey(_ title: String, fontSize: CGFloat = 17,
                      action: @escaping () -> Void)
@@ -1405,22 +1405,8 @@ extension KeyboardViewController {
         leftStack.widthAnchor.constraint(
             equalToConstant: 68).isActive = true
 
-        let hashKey = sideKey("#?!", fontSize: 16) {
-            [weak self] in
-            guard let self else { return }
-            self.commitBuffer()
-            self.textDocumentProxy.insertText("#")
-            self.refreshTopBar()
-        }
-        hashKey.longPressOptions = ["#", "?", "!"]
-        hashKey.onPickOption = { [weak self] option in
-            guard let self else { return }
-            self.feedback()
-            self.commitBuffer()
-            self.textDocumentProxy.insertText(option)
-            self.refreshTopBar()
-        }
-        let symbols = sideKey("符号", fontSize: 16) {
+        // #?! is the symbols key.
+        let symbols = sideKey("#?!", fontSize: 16) {
             [weak self] in
             guard let self else { return }
             self.commitBuffer()
@@ -1434,37 +1420,57 @@ extension KeyboardViewController {
             self.textDocumentProxy.insertText("0")
             self.refreshTopBar()
         }
-        let row1 = rowStack([hashKey,
+        let row1 = rowStack([symbols,
                              nineKey("ABC", digit: "2"),
                              nineKey("DEF", digit: "3"),
                              makeDeleteKey()])
         row1.distribution = .fillEqually
         let row2 = rowStack([nineKey("GHI", digit: "4"),
                              nineKey("JKL", digit: "5"),
-                             nineKey("MNO", digit: "6"),
-                             symbols])
+                             nineKey("MNO", digit: "6")])
         row2.distribution = .fillEqually
         let row3 = rowStack([nineKey("PQRS", digit: "7"),
                              nineKey("TUV", digit: "8"),
-                             nineKey("WXYZ", digit: "9"),
-                             zero])
+                             nineKey("WXYZ", digit: "9")])
         row3.distribution = .fillEqually
         let space = makeSpaceKey(title: "空格")
         let toggle = makeToggleKey(
             width: nil, titleOverride: "拼音")
-        let returnKey = makeReturnKey(width: nil)
-        let row4 = rowStack([space, toggle, returnKey])
-        toggle.widthAnchor.constraint(
-            equalTo: returnKey.widthAnchor).isActive = true
+        let row4 = rowStack([space, toggle])
         // Space spans two columns plus the gap.
         space.widthAnchor.constraint(
             equalTo: toggle.widthAnchor,
             multiplier: 2, constant: 5).isActive = true
+        let lowerLeft = UIStackView(
+            arrangedSubviews: [row2, row3, row4])
+        lowerLeft.axis = .vertical
+        lowerLeft.spacing = 10
+        lowerLeft.distribution = .fillEqually
+        // Tall return over rows 2-3, 0 bottom right.
+        let returnKey = makeReturnKey(width: nil)
+        let rightColumn = UIStackView(
+            arrangedSubviews: [returnKey, zero])
+        rightColumn.axis = .vertical
+        rightColumn.spacing = 10
+        zero.heightAnchor.constraint(
+            equalTo: row4.heightAnchor).isActive = true
+        returnKey.heightAnchor.constraint(
+            equalTo: row4.heightAnchor,
+            multiplier: 2, constant: 10).isActive = true
+        let lower = rowStack([lowerLeft, rightColumn])
+        // Right column is one column: left block is
+        // three columns plus two 5pt gaps.
+        rightColumn.widthAnchor.constraint(
+            equalTo: lowerLeft.widthAnchor,
+            multiplier: 1.0 / 3.0, constant: -10.0 / 3.0)
+            .isActive = true
         let rightStack = UIStackView(
-            arrangedSubviews: [row1, row2, row3, row4])
+            arrangedSubviews: [row1, lower])
         rightStack.axis = .vertical
         rightStack.spacing = 10
-        rightStack.distribution = .fillEqually
+        lower.heightAnchor.constraint(
+            equalTo: row1.heightAnchor,
+            multiplier: 3, constant: 20).isActive = true
         // 123 lines up with the bottom row.
         numbers.heightAnchor.constraint(
             equalTo: row4.heightAnchor).isActive = true
