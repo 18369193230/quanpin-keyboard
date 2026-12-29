@@ -250,7 +250,7 @@ enum LLMClient {
             throw LLMError.badURL
         }
         func send(includeSafetyID: Bool) async throws -> (Data, URLResponse) {
-            var request = URLRequest(url: url, timeoutInterval: 6)
+            var request = URLRequest(url: url, timeoutInterval: 15)
             request.httpMethod = "POST"
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             let key = config.apiKey.trimmingCharacters(in: .whitespaces)
@@ -264,7 +264,11 @@ enum LLMClient {
                     ["role": "user", "content": "上文「\(context)」"]
                 ],
                 "temperature": 0.3,
-                "max_tokens": 48,
+                // Thinking models spend small budgets on
+                // reasoning and return empty content
+                // (CF gemma/glm verified 2026-12-29:
+                // 48 tokens -> "", 512 -> words).
+                "max_tokens": 1024,
                 "stream": false
             ]
             if includeSafetyID {
@@ -323,7 +327,7 @@ enum LLMClient {
                 ["role": "user", "content": text]
             ],
             "temperature": 0.1,
-            "max_tokens": 800,
+            "max_tokens": 2048,
             "stream": false
         ]
         if url.host?.contains("kado.so") == true {
@@ -369,7 +373,7 @@ enum LLMClient {
         guard let url = URL(string: endpoint),
               url.scheme == "https" || url.scheme == "http"
         else { throw LLMError.badURL }
-        var request = URLRequest(url: url, timeoutInterval: 10)
+        var request = URLRequest(url: url, timeoutInterval: 15)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let key = config.apiKey.trimmingCharacters(in: .whitespaces)
@@ -386,7 +390,7 @@ enum LLMClient {
                 ["role": "user", "content": pinyin]
             ],
             "temperature": 0.1,
-            "max_tokens": 60,
+            "max_tokens": 1024,
             "stream": false
         ]
         if url.host?.contains("kado.so") == true {
@@ -433,7 +437,7 @@ enum LLMClient {
         guard let url = URL(string: endpoint),
               url.scheme == "https" || url.scheme == "http"
         else { throw LLMError.badURL }
-        var request = URLRequest(url: url, timeoutInterval: 4)
+        var request = URLRequest(url: url, timeoutInterval: 10)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let key = config.apiKey.trimmingCharacters(in: .whitespaces)
@@ -455,7 +459,7 @@ enum LLMClient {
                     + "拼音：\(pinyin)\n候选：\(list)"]
             ],
             "temperature": 0,
-            "max_tokens": 40,
+            "max_tokens": 1024,
             "stream": false,
             "reasoning_effort": "minimal",
             "enable_thinking": false,
@@ -502,7 +506,7 @@ enum LLMClient {
               url.scheme == "https" || url.scheme == "http" else {
             throw LLMError.badURL
         }
-        var request = URLRequest(url: url, timeoutInterval: 6)
+        var request = URLRequest(url: url, timeoutInterval: 15)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let key = config.apiKey.trimmingCharacters(in: .whitespaces)
@@ -516,7 +520,7 @@ enum LLMClient {
                 ["role": "user", "content": "上文「\(context)」"]
             ],
             "temperature": 0.3,
-            "max_tokens": 48,
+            "max_tokens": 1024,
             "stream": true,
             // No thinking: association needs reflexes, not reasoning.
             "reasoning_effort": "minimal",
