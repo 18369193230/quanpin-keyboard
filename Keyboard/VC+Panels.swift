@@ -1070,16 +1070,11 @@ extension KeyboardViewController {
         return index - start
     }
 
-    private func buildBottomRow(leftTitle: String, leftAction: @escaping () -> Void) -> UIStackView {
-        let left = functionKey(leftTitle) { leftAction() }
-        // Panel switch on touch-down, like letter keys, so a
-        // rollover digit cannot land before the switch. The key
-        // leaves the window with the rebuild, so cursor drag can
-        // no longer start from it (same trade-off as system
-        // keyboards); no undo is possible or needed.
-        left.firesOnTouchDown = true
-        left.widthAnchor.constraint(equalToConstant: 72).isActive = true
-
+    /// Comma/period key, shared by the full
+    /// keyboard bottom row (fixed width) and the
+    /// nine-grid third row (digit-column width).
+    private func makeCommaKey(
+        width: CGFloat? = 46) -> KeyButton {
         let comma = KeyButton(
             title: chineseMode ? "，" : ",",
             alternate: chineseMode ? "。" : ".",
@@ -1087,7 +1082,10 @@ extension KeyboardViewController {
         commaButton = comma
         comma.keyBackground = keyColor
         comma.setTitleColor(KeyStyle.keyColor ?? .label)
-        comma.widthAnchor.constraint(equalToConstant: 46).isActive = true
+        if let width {
+            comma.widthAnchor.constraint(
+                equalToConstant: width).isActive = true
+        }
         // Touch-down like letter keys (rollover order). The
         // commitBuffer pick stands if the press is reclassified
         // (drag-begin commits anyway, as before); only the comma
@@ -1128,11 +1126,13 @@ extension KeyboardViewController {
             self?.refreshTopBar()
         }
         attachCursorDrag(to: comma)
+        return comma
+    }
 
-        let space = makeSpaceKey(
-            title: chineseMode ? (isQuanpin ? "拼音" : "双拼")
-                               : "English")
-
+    /// 中英 toggle, shared by the full bottom
+    /// row and the nine-grid bottom row.
+    private func makeToggleKey(
+        width: CGFloat = 52) -> KeyButton {
         let toggle = functionKey(
             chineseMode ? (isQuanpin ? "拼" : "双") : "英",
             fontSize: 16) { [weak self] in
@@ -1170,9 +1170,16 @@ extension KeyboardViewController {
             toggleUndo?()
             toggleUndo = nil
         }
-        toggle.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        toggle.widthAnchor.constraint(
+            equalToConstant: width).isActive = true
         toggleButton = toggle
+        return toggle
+    }
 
+    /// Return/send key, shared by the full
+    /// bottom row and the nine-grid bottom row.
+    private func makeReturnKey(
+        width: CGFloat = 84) -> KeyButton {
         // Return stays touch-UP on purpose: it sends, which
         // cannot be undone, and long-press is newline -- firing
         // on touch-down would send before the hold could ever
@@ -1181,8 +1188,31 @@ extension KeyboardViewController {
             self?.returnTapped()
         }
         returnKey.onLongPress = { [weak self] in self?.newlineTapped() }
-        returnKey.widthAnchor.constraint(equalToConstant: 84).isActive = true
+        returnKey.widthAnchor.constraint(
+            equalToConstant: width).isActive = true
         returnButton = returnKey
+        return returnKey
+    }
+
+    private func buildBottomRow(leftTitle: String, leftAction: @escaping () -> Void) -> UIStackView {
+        let left = functionKey(leftTitle) { leftAction() }
+        // Panel switch on touch-down, like letter keys, so a
+        // rollover digit cannot land before the switch. The key
+        // leaves the window with the rebuild, so cursor drag can
+        // no longer start from it (same trade-off as system
+        // keyboards); no undo is possible or needed.
+        left.firesOnTouchDown = true
+        left.widthAnchor.constraint(equalToConstant: 72).isActive = true
+
+        let comma = makeCommaKey()
+
+        let space = makeSpaceKey(
+            title: chineseMode ? (isQuanpin ? "拼音" : "双拼")
+                               : "English")
+
+        let toggle = makeToggleKey()
+
+        let returnKey = makeReturnKey()
 
         return rowStack([left, comma, space, toggle, returnKey])
     }
@@ -1294,11 +1324,18 @@ extension KeyboardViewController {
         return verticalStack([row1, row2, row3, bottom])
     }
 
-    /// Nine-grid （九宫格） home panel: digit keys
-    /// with letter faces, function columns on both
-    /// sides, the shared bottom row below. Same
-    /// four-row height as the full keyboard, so
-    /// switching 中英 never moves the candidate bar.
+    /// Nine-grid （九宫格） home panel, standard
+    /// WeChat layout in four rows, no key twice:
+    ///   1（分词） ABC DEF GHI 删除
+    ///   重输 JKL MNO PQRS 符号
+    ///   表情 TUV WXYZ ， 0
+    ///   123 空格 拼 换行
+    /// The 1 key sits before ABC and doubles as
+    /// the syllable separator while composing;
+    /// 0 takes the old upper 换行 slot, return
+    /// lives only in the bottom row. Same height
+    /// as the full keyboard, so switching 中英
+    /// never moves the candidate bar.
     private func buildNineGrid() -> UIView {
         func sideKey(_ title: String,
                      action: @escaping () -> Void)
@@ -1309,17 +1346,55 @@ extension KeyboardViewController {
                 equalToConstant: 56).isActive = true
             return key
         }
-        // 分词： syllable separator, appended like a
-        // digit (touch-down, rollover order).
-        let separator = sideKey("分词") { [weak self] in
-            guard let self, !self.buffer.isEmpty,
-                  !self.buffer.hasSuffix("'"),
-                  self.buffer.count < 36
-            else { return }
-            self.buffer += "'"
-            self.scheduleCandidateRefresh()
+        // 1 key before ABC: while composing it is
+        // 分词 (separator appended like a digit,
+        // touch-down for rollover order); with no
+        // composition it inserts the digit itself.
+        let one = KeyButton(title: "1", hint: "分词",
+                            fontSize: 20)
+        one.keyBackground = functionKeyColor
+        one.setTitleColor(
+            KeyStyle.keyColor ?? .label)
+        one.widthAnchor.constraint(
+            equalToConstant: 56).isActive = true
+        one.firesOnTouchDown = true
+        var oneUndo: (() -> Void)?
+        one.onTap = { [weak self] in
+            guard let self else { return }
+            self.feedback()
+            if self.buffer.isEmpty {
+                self.textDocumentProxy.insertText("1")
+                self.refreshTopBar()
+                oneUndo = { [weak self] in
+                    guard let self,
+                          (self.textDocumentProxy
+                            .documentContextBeforeInput
+                            ?? "").hasSuffix("1")
+                    else { return }
+                    self.textDocumentProxy
+                        .deleteBackward()
+                    self.refreshTopBar()
+                }
+            } else if !self.buffer.hasSuffix("'"),
+                      self.buffer.count < 36 {
+                self.buffer += "'"
+                self.scheduleCandidateRefresh()
+                oneUndo = { [weak self] in
+                    guard let self,
+                          self.buffer.hasSuffix("'")
+                    else { return }
+                    self.buffer.removeLast()
+                    self.refreshCandidates()
+                }
+            } else {
+                oneUndo = nil
+            }
         }
-        separator.firesOnTouchDown = true
+        one.onUndoTouchDown = {
+            oneUndo?()
+            oneUndo = nil
+        }
+        attachCursorDrag(to: one)
         // 重输： throw the composition away.
         let restart = sideKey("重输") { [weak self] in
             guard let self, !self.buffer.isEmpty
@@ -1342,13 +1417,15 @@ extension KeyboardViewController {
             self.showPanel(.symbols)
         }
         symbols.firesOnTouchDown = true
-        let newline = sideKey("换行") { [weak self] in
-            self?.newlineTapped()
-        }
+        // 0 in the right column where the duplicate
+        // 换行 used to sit; inserts after committing
+        // any composition, like a digit key swipe.
         let zero = KeyButton(title: "0", fontSize: 20)
-        zero.keyBackground = keyColor
+        zero.keyBackground = functionKeyColor
         zero.setTitleColor(
             KeyStyle.keyColor ?? .label)
+        zero.widthAnchor.constraint(
+            equalToConstant: 56).isActive = true
         zero.onTap = { [weak self] in
             guard let self else { return }
             self.feedback()
@@ -1357,17 +1434,21 @@ extension KeyboardViewController {
             self.refreshTopBar()
         }
         attachCursorDrag(to: zero)
+        // Comma takes the old 0 cell at digit-column
+        // width, so the bottom row carries no
+        // duplicate of anything above it.
+        let comma = makeCommaKey(width: nil)
 
         let rows: [[UIView]] = [
-            [separator, nineKey("ABC", digit: "2"),
+            [one, nineKey("ABC", digit: "2"),
              nineKey("DEF", digit: "3"),
              nineKey("GHI", digit: "4"), deleteKey],
             [restart, nineKey("JKL", digit: "5"),
              nineKey("MNO", digit: "6"),
              nineKey("PQRS", digit: "7"), symbols],
             [emoji, nineKey("TUV", digit: "8"),
-             nineKey("WXYZ", digit: "9"), zero,
-             newline],
+             nineKey("WXYZ", digit: "9"), comma,
+             zero],
         ]
         let stacks = rows.map { row -> UIStackView in
             let stack = rowStack(row)
@@ -1382,12 +1463,20 @@ extension KeyboardViewController {
             }
             return stack
         }
-        let bottom = buildBottomRow(leftTitle: "123") {
-            [weak self] in
+        // Bottom row: 123 / space / 中英 / return,
+        // each once. 123 aligns with the left
+        // function column; space takes the rest.
+        let numbers = sideKey("123") { [weak self] in
             guard let self else { return }
             self.commitBuffer()
             self.showPanel(.numbers)
         }
+        numbers.firesOnTouchDown = true
+        let space = makeSpaceKey(
+            title: chineseMode ? "拼音" : "English")
+        let bottom = rowStack(
+            [numbers, space, makeToggleKey(width: 56),
+             makeReturnKey()])
         return verticalStack(stacks + [bottom])
     }
 
