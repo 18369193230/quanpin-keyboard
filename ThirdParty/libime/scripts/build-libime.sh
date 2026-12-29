@@ -285,16 +285,8 @@ gen_headers
 
 case "$MODE" in
   ios)
-    build_slice iphoneos iphoneos arm64
-    build_slice iphonesimulator-arm64 iphonesimulator arm64
-    build_slice iphonesimulator-x86_64 iphonesimulator x86_64
-    mkdir -p "$WORK/iphonesimulator/headers"
-    cp "$ROOT/bridge/libime_bridge.h" \
-      "$WORK/iphonesimulator/headers/"
-    lipo -create \
-      "$WORK/iphonesimulator-arm64/libime.a" \
-      "$WORK/iphonesimulator-x86_64/libime.a" \
-      -output "$WORK/iphonesimulator/libime.a"
+    build_slice iphoneos iphoneos
+    build_slice iphonesimulator iphonesimulator
     rm -rf "$BUILD/libime.xcframework"
     xcodebuild -create-xcframework \
       -library "$WORK/iphoneos/libime.a" \

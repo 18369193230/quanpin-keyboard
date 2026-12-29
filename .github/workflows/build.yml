@@ -31,7 +31,7 @@ jobs:
           XCF=ThirdParty/libime/build/libime.xcframework
           test -d "$XCF"
           for a in "$XCF"/ios-arm64/libime.a \
-                   "$XCF"/ios-arm64_x86_64-simulator/libime.a; do
+                   "$XCF"/ios-arm64-simulator/libime.a; do
             ls -la "$a"
             lipo -info "$a"
             nm "$a" | grep -q libime_query_candidates
