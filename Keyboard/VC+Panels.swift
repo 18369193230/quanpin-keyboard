@@ -156,6 +156,19 @@ extension KeyboardViewController {
         let built: UIView
         switch newPanel {
         case .letters:
+            // Layout flipped while another panel was
+            // up (settings change on appear): the
+            // cached tree is the wrong keyboard.
+            if lettersPanel != nil,
+               builtLettersLayout != lettersLayoutKey {
+                lettersPanel?.removeFromSuperview()
+                lettersPanel = nil
+                lettersShiftButton = nil
+                lettersToggleButton = nil
+                lettersSpaceButton = nil
+                lettersReturnButton = nil
+                letterKeyButtons = []
+            }
             if let cached = lettersPanel {
                 built = cached
                 shiftButton = lettersShiftButton
@@ -169,6 +182,7 @@ extension KeyboardViewController {
                         : (shiftOn ? "\u{21EA}" : "\u{21E7}"))
             } else {
                 built = buildLetters()
+                builtLettersLayout = lettersLayoutKey
                 lettersPanel = built
                 lettersShiftButton = shiftButton
                 lettersToggleButton = toggleButton
@@ -292,6 +306,85 @@ extension KeyboardViewController {
         "N": "in", "M": "ian"
     ]
 
+    /// Touch-up half of the touch-down key contract,
+    /// shared by letter keys and nine-grid digit
+    /// keys: the deferred strip window closes when
+    /// the last finger lifts.
+    private func touchDownKeyLifted() {
+        pendingTouchDownCount = max(
+            0, pendingTouchDownCount - 1)
+        updateComposingPreview()
+        if pendingTouchDownCount == 0 {
+            // Gap between two fast keys has count 0.
+            // Cloud and LLM must not rebuild the
+            // strip here either: they go through the
+            // same window as local landings. Outside
+            // the window, surface now.
+            if shouldDeferStripRefresh {
+                mergeCloudDictCandidates(refresh: false)
+                scheduleDeferredStripRefresh()
+            } else {
+                surfacePendingLLMSentence()
+                mergeCloudDictCandidates()
+                if applyPendingRerank() {
+                    refreshTopBar()
+                }
+            }
+        }
+    }
+
+    /// Nine-grid digit key: letters on the face,
+    /// digit as the hint. Tap appends the digit to
+    /// the composition (same touch-down contract as
+    /// letter keys); long-press picks one letter,
+    /// swipe-up inserts the digit itself.
+    private func nineKey(_ letters: String,
+                         digit: String) -> KeyButton {
+        let key = KeyButton(title: letters, hint: digit,
+                            fontSize: 20)
+        key.keyBackground = keyColor
+        key.setTitleColor(KeyStyle.keyColor ?? .label)
+        key.onTap = { [weak self] in
+            guard let self else { return }
+            self.pendingTouchDownCount += 1
+            self.letterTapped(digit)
+        }
+        key.onTouchUp = { [weak self] in
+            self?.touchDownKeyLifted()
+        }
+        key.firesOnTouchDown = true
+        key.repeatsOnExtraTouch = true
+        key.onUndoTouchDown = { [weak self] in
+            guard let self else { return }
+            self.pendingTouchDownCount = max(
+                0, self.pendingTouchDownCount - 1)
+            // Only undo if this digit is still last.
+            if self.buffer.last == digit.first {
+                self.buffer.removeLast()
+                self.refreshCandidates()
+            }
+        }
+        key.longPressOptions = letters.map { String($0) }
+        key.onPickOption = { [weak self] option in
+            guard let self else { return }
+            self.feedback()
+            self.commitBuffer()
+            self.textDocumentProxy.insertText(
+                self.autoSpaced(option))
+            self.refreshTopBar()
+        }
+        key.onAlternate = { [weak self] in
+            guard let self else { return }
+            self.feedback()
+            self.commitBuffer()
+            self.textDocumentProxy.insertText(
+                self.autoSpaced(digit))
+            self.refreshTopBar()
+        }
+        attachCursorDrag(to: key)
+        return key
+    }
+
     private func letterKey(_ letter: String, alternate: String?) -> KeyButton {
         let key = KeyButton(title: letter, alternate: alternate,
                             hint: Self.finalHints[letter])
@@ -319,25 +412,7 @@ extension KeyboardViewController {
             self.refreshTopBar()
         }
         key.onTouchUp = { [weak self] in
-            guard let self else { return }
-            self.pendingTouchDownCount = max(0, self.pendingTouchDownCount - 1)
-            self.updateComposingPreview()
-            if self.pendingTouchDownCount == 0 {
-                // Gap between two fast keys has count 0. Cloud
-                // and LLM must not rebuild the strip here either:
-                // they go through the same window as local
-                // landings. Outside the window, surface now.
-                if self.shouldDeferStripRefresh {
-                    self.mergeCloudDictCandidates(refresh: false)
-                    self.scheduleDeferredStripRefresh()
-                } else {
-                    self.surfacePendingLLMSentence()
-                    self.mergeCloudDictCandidates()
-                    if self.applyPendingRerank() {
-                        self.refreshTopBar()
-                    }
-                }
-            }
+            self?.touchDownKeyLifted()
         }
         key.firesOnTouchDown = true
         key.repeatsOnExtraTouch = true
@@ -1066,6 +1141,10 @@ extension KeyboardViewController {
             self.chineseMode.toggle()
             self.updateToggleTitles()
             self.updateEnglishSuggestions()
+            // Nine-grid is Chinese-only: English
+            // typing gets the full keyboard, and
+            // coming back restores the keypad.
+            self.syncLettersLayout()
         }
         // Touch-down (rollover order); a cursor drag toggles the
         // mode back -- the commitBuffer pick stands, as drag-begin
@@ -1084,6 +1163,7 @@ extension KeyboardViewController {
                 self.chineseMode = modeBefore
                 self.updateToggleTitles()
                 self.updateEnglishSuggestions()
+                self.syncLettersLayout()
             }
         }
         toggle.onUndoTouchDown = {
@@ -1107,7 +1187,37 @@ extension KeyboardViewController {
         return rowStack([left, comma, space, toggle, returnKey])
     }
 
+    /// Layout the letters panel should have right
+    /// now: nine-grid only for quanpin Chinese;
+    /// English and shuangpin are always full.
+    var lettersLayoutKey: String {
+        isNineGrid && chineseMode ? "nine" : "full"
+    }
+
+    /// Rebuild the cached letters panel when the
+    /// layout flipped under it （中英 toggle, or a
+    /// settings change picked up on appear). The
+    /// composition is the caller's to settle first
+    /// (toggle commits; appear drops a buffer the
+    /// new layout cannot read).
+    func syncLettersLayout() {
+        guard panel == .letters, lettersPanel != nil,
+              builtLettersLayout != lettersLayoutKey
+        else { return }
+        lettersPanel?.removeFromSuperview()
+        lettersPanel = nil
+        lettersShiftButton = nil
+        lettersToggleButton = nil
+        lettersSpaceButton = nil
+        lettersReturnButton = nil
+        letterKeyButtons = []
+        showPanel(.letters, restoring: true)
+    }
+
     private func buildLetters() -> UIView {
+        if lettersLayoutKey == "nine" {
+            return buildNineGrid()
+        }
         let row1Letters = Array("QWERTYUIOP").map { String($0) }
         let row1Alternates = Array("1234567890").map { String($0) }
         let row1 = rowStack(zip(row1Letters, row1Alternates).map { letterKey($0.0, alternate: $0.1) })
@@ -1182,6 +1292,103 @@ extension KeyboardViewController {
             self.showPanel(.numbers)
         }
         return verticalStack([row1, row2, row3, bottom])
+    }
+
+    /// Nine-grid （九宫格） home panel: digit keys
+    /// with letter faces, function columns on both
+    /// sides, the shared bottom row below. Same
+    /// four-row height as the full keyboard, so
+    /// switching 中英 never moves the candidate bar.
+    private func buildNineGrid() -> UIView {
+        func sideKey(_ title: String,
+                     action: @escaping () -> Void)
+            -> KeyButton {
+            let key = functionKey(title, fontSize: 16,
+                                  action: action)
+            key.widthAnchor.constraint(
+                equalToConstant: 56).isActive = true
+            return key
+        }
+        // 分词： syllable separator, appended like a
+        // digit (touch-down, rollover order).
+        let separator = sideKey("分词") { [weak self] in
+            guard let self, !self.buffer.isEmpty,
+                  !self.buffer.hasSuffix("'"),
+                  self.buffer.count < 36
+            else { return }
+            self.buffer += "'"
+            self.scheduleCandidateRefresh()
+        }
+        separator.firesOnTouchDown = true
+        // 重输： throw the composition away.
+        let restart = sideKey("重输") { [weak self] in
+            guard let self, !self.buffer.isEmpty
+            else { return }
+            self.buffer = ""
+            self.composingHostContext = nil
+            self.resetComposingPicks()
+            self.refreshCandidates()
+        }
+        let emoji = sideKey("表情") { [weak self] in
+            self?.showPanel(.emoji)
+        }
+        emoji.firesOnTouchDown = true
+        let deleteKey = makeDeleteKey()
+        deleteKey.widthAnchor.constraint(
+            equalToConstant: 56).isActive = true
+        let symbols = sideKey("符号") { [weak self] in
+            guard let self else { return }
+            self.commitBuffer()
+            self.showPanel(.symbols)
+        }
+        symbols.firesOnTouchDown = true
+        let newline = sideKey("换行") { [weak self] in
+            self?.newlineTapped()
+        }
+        let zero = KeyButton(title: "0", fontSize: 20)
+        zero.keyBackground = keyColor
+        zero.setTitleColor(
+            KeyStyle.keyColor ?? .label)
+        zero.onTap = { [weak self] in
+            guard let self else { return }
+            self.feedback()
+            self.commitBuffer()
+            self.textDocumentProxy.insertText("0")
+            self.refreshTopBar()
+        }
+        attachCursorDrag(to: zero)
+
+        let rows: [[UIView]] = [
+            [separator, nineKey("ABC", digit: "2"),
+             nineKey("DEF", digit: "3"),
+             nineKey("GHI", digit: "4"), deleteKey],
+            [restart, nineKey("JKL", digit: "5"),
+             nineKey("MNO", digit: "6"),
+             nineKey("PQRS", digit: "7"), symbols],
+            [emoji, nineKey("TUV", digit: "8"),
+             nineKey("WXYZ", digit: "9"), zero,
+             newline],
+        ]
+        let stacks = rows.map { row -> UIStackView in
+            let stack = rowStack(row)
+            // Digit columns share the middle equally.
+            let digits = Array(row[1...3])
+            if let first = digits.first {
+                digits.dropFirst().forEach {
+                    $0.widthAnchor.constraint(
+                        equalTo: first.widthAnchor)
+                        .isActive = true
+                }
+            }
+            return stack
+        }
+        let bottom = buildBottomRow(leftTitle: "123") {
+            [weak self] in
+            guard let self else { return }
+            self.commitBuffer()
+            self.showPanel(.numbers)
+        }
+        return verticalStack(stacks + [bottom])
     }
 
     /// Number pad in the WeChat nine-grid layout: scrollable gray

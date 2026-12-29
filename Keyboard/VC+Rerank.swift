@@ -585,7 +585,7 @@ extension KeyboardViewController {
     ) -> Bool {
         LibimeBridge.shared.sentenceAligns(
             sentence, buffer: snapshot,
-            quanpin: isQuanpin)
+            quanpin: isQuanpin, nineGrid: isNineGrid)
     }
 
     /// Insert a cached LLM sentence at index 1 without touching
@@ -655,6 +655,11 @@ extension KeyboardViewController {
         // teardown had invalidated (the reappear
         // re-request is the one that may land).
         let generation = llmGeneration
+        // Nine-grid: the LLM reads syllables, not
+        // digits -- captured here on the main
+        // thread, where candidates are consistent.
+        let ninePinyin = isNineGrid
+            ? composingPreview() : nil
         sentenceTask = Task { [weak self] in
             // 350ms: long enough to skip mid-typing buffers, short
             // enough that the sentence lands while still composing.
@@ -662,10 +667,12 @@ extension KeyboardViewController {
             try? await Task.sleep(
                 nanoseconds: debounceMs * 1_000_000)
             guard !Task.isCancelled else { return }
-            let pinyin = self?.isQuanpin == true
-                ? LibimeBridge.shared.preview(
-                    for: snapshot, quanpin: true)
-                : PinyinDisplay.fullPinyin(for: snapshot)
+            let pinyin = ninePinyin
+                ?? (self?.isQuanpin == true
+                    ? LibimeBridge.shared.preview(
+                        for: snapshot, quanpin: true)
+                    : PinyinDisplay.fullPinyin(
+                        for: snapshot))
             guard let sentence = try? await LLMClient.sentence(
                 pinyin: pinyin, config: config),
                   !sentence.isEmpty else { return }
@@ -773,6 +780,22 @@ extension KeyboardViewController {
     private func composingPreview() -> String {
         let chars = Array(buffer)
         let full = chars.count
+        if isNineGrid {
+            // Digits preview as the reading the strip
+            // is offering: the top full-coverage
+            // candidate's syllables. Before candidates
+            // land (or with no full reading) the digit
+            // segments stand, never a guessed reading.
+            if let top = candidates.first(where: {
+                $0.consumed == full
+                    && !$0.intendedCode.isEmpty
+            }) {
+                return top.intendedCode
+            }
+            return LibimeBridge.shared.preview(
+                for: buffer, quanpin: true,
+                nineGrid: true)
+        }
         for candidate in candidates where candidate.consumed == full
             && Self.isMixedChineseEnglish(candidate.text) {
             let tail = String(candidate.text.reversed()
@@ -846,9 +869,21 @@ extension KeyboardViewController {
 
     func insertRawBuffer() {
         suppressHostContextCheck = true
-        textDocumentProxy.insertText(autoSpaced(
-            isQuanpin ? buffer
-                      : PinyinDisplay.fullPinyin(for: buffer)))
+        // Nine-grid raw commit is the reading, not
+        // the digits: top full-coverage syllables
+        // joined, digits only when no reading exists.
+        let raw = isNineGrid
+            ? (candidates.first(where: {
+                   $0.consumed == buffer.count
+                       && !$0.intendedCode.isEmpty
+               })?.intendedCode
+                   .replacingOccurrences(of: " ",
+                                         with: "")
+               ?? buffer)
+            : isQuanpin ? buffer
+                        : PinyinDisplay.fullPinyin(
+                              for: buffer)
+        textDocumentProxy.insertText(autoSpaced(raw))
         suppressHostContextCheck = false
         buffer = ""
         composingHostContext = nil
@@ -919,10 +954,22 @@ extension KeyboardViewController {
         candidatesBuffer = nil
         LibimeBridge.shared.recordPersonal(candidate.text, committed: true)
         lastCommittedWord = candidate.text
-        composingPickCode += pickedCode
+        // Nine-grid picks accumulate syllables, not
+        // digits: the whole-word learn at the end
+        // parses composingPickCode as pinyin, and
+        // digits would teach it nothing.
+        composingPickCode += isNineGrid
+            ? candidate.intendedCode
+                .replacingOccurrences(of: " ", with: "")
+            : pickedCode
         composingPickText += candidate.text
         composingPickCount += 1
         buffer = String(buffer.dropFirst(candidate.consumed))
+        // A separator right after the pick belonged
+        // to the picked syllable boundary.
+        if buffer.hasPrefix("'") {
+            buffer = String(buffer.dropFirst())
+        }
         // Partial pick: the composition continues in the
         // same field at the new cursor; recapture. Full
         // pick: composition over, fingerprint dies.

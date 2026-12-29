@@ -243,6 +243,40 @@ PinyinEncoder::parseUserPinyin(std::string userPinyin,
             q.push(top + 1);
             continue;
         }
+        if (*iter >= '2' && *iter <= '9') {
+            // Nine-key keypad input (local addition):
+            // a digit segment matches every syllable
+            // whose letters sit on those keys (the T9
+            // correction profile's digit-pattern
+            // entries), so unlike letter input -- where
+            // the longest match is almost always the
+            // intended syllable -- every pattern length
+            // present in the map is a graph edge and
+            // the decoder/LM prices the ambiguity.
+            // This also gives xi'an-style splits
+            // (9426 -> 94|26) that letter input gets
+            // from inner segments.
+            bool any = false;
+            size_t maxLen = std::min<size_t>(
+                maxPinyinLength, pinyin.size() - top);
+            for (size_t len = 1; len <= maxLen; len++) {
+                if (pinyin[top + len - 1] == '\'') {
+                    break;
+                }
+                auto range = std::string_view(
+                    &pinyin[top], len);
+                if (hasMatchInMap(pinyinMap, range, flags)) {
+                    result.addNext(top, top + len);
+                    q.push(top + len);
+                    any = true;
+                }
+            }
+            if (!any) {
+                result.addNext(top, top + 1);
+                q.push(top + 1);
+            }
+            continue;
+        }
         for (const auto fuzzyFlags : flagsToTry) {
             auto [valid, str, isCompletePinyin] =
                 longestMatch(iter, end, fuzzyFlags, pinyinMap);

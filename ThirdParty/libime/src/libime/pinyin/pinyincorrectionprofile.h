@@ -25,6 +25,24 @@ enum class BuiltinPinyinCorrectionProfile {
      * Pinyin correction based on qwerty keyboard
      */
     Qwerty,
+    /**
+     * Nine-key keypad (T9): each syllable also
+     * matches the digit pattern of its letters
+     * (2=abc ... 9=wxyz), as an exact entry, plus
+     * one digit entry per initial for jianpin.
+     * Local addition for the nine-grid keyboard;
+     * not upstream.
+     */
+    T9,
+    /**
+     * Nine-key keypad, full syllables only (no
+     * initial entries): the fast path when the
+     * digits already parse as whole syllables.
+     * Initial-only matching multiplies the lattice
+     * by an order of magnitude, so the bridge only
+     * pays for it on jianpin/partial input.
+     */
+    T9Full,
 };
 
 class PinyinCorrectionProfilePrivate;
@@ -75,6 +93,9 @@ public:
     const std::unordered_map<char, std::vector<char>> &correctionMap() const;
 
 private:
+    PinyinCorrectionProfile(
+        const std::unordered_map<char, std::vector<char>> &mapping,
+        bool keypadInitials);
     FCITX_DECLARE_PRIVATE(PinyinCorrectionProfile);
     std::unique_ptr<PinyinCorrectionProfilePrivate> d_ptr;
 };

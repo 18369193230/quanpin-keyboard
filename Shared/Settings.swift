@@ -101,7 +101,8 @@ enum Settings {
     /// user_last_learned are learning-directory files now
     /// and no longer live in the suite at all.
     private static let cachedKeys = [
-        "input_mode", "shuangpin_scheme", "fuzzy_pinyin",
+        "input_mode", "quanpin_layout",
+        "shuangpin_scheme", "fuzzy_pinyin",
         "cloud_candidates", "local_rerank_v2",
         "falling_leaves", "falling_leaves_style",
         "cat_paw", "cat_paw_style", "cat_paw_mode",
@@ -162,6 +163,25 @@ enum Settings {
         set {
             write(newValue == "quanpin" ? "quanpin" : "shuangpin",
                   "input_mode")
+        }
+    }
+
+    /// Quanpin keyboard layout: "full" （全键盘） or
+    /// "nine_grid" （九宫格）. Quanpin only -- shuangpin
+    /// never enters the nine-grid; the keyboard gates
+    /// on inputMode, so switching modes keeps the
+    /// layout preference for the return trip.
+    /// Default full: an over-install never changes
+    /// the user's keyboard shape unasked.
+    static var quanpinLayout: String {
+        get {
+            cached("quanpin_layout") as? String
+                == "nine_grid" ? "nine_grid" : "full"
+        }
+        set {
+            write(newValue == "nine_grid"
+                      ? "nine_grid" : "full",
+                  "quanpin_layout")
         }
     }
 

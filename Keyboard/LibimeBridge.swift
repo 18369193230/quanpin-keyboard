@@ -399,12 +399,28 @@ final class LibimeBridge {
 
     func candidates(
         for buffer: String, previousWord: String = "",
-        quanpin: Bool, fullSet: Bool
+        quanpin: Bool, fullSet: Bool,
+        nineGrid: Bool = false
     ) -> [EngineCandidate] {
-        let buf = buffer.lowercased()
-            .replacingOccurrences(of: "'", with: "")
+        // Nine-grid buffer is digits plus the
+        // apostrophe separator, kept intact: the
+        // bridge's consumed counts buffer characters
+        // including separators. Letter modes strip
+        // the separator as before.
+        let buf = nineGrid
+            ? buffer
+            : buffer.lowercased()
+                .replacingOccurrences(of: "'",
+                                      with: "")
         guard !buf.isEmpty,
-              buf.allSatisfy({ $0.isASCII && $0.isLetter })
+              nineGrid
+                ? buf.allSatisfy({
+                      ($0 >= "2" && $0 <= "9")
+                          || $0 == "'"
+                  })
+                : buf.allSatisfy({
+                      $0.isASCII && $0.isLetter
+                  })
         else { return [] }
         // Full set clears the largest single-syllable
         // char set (yi ~1800 rows upstream, capped
@@ -421,7 +437,8 @@ final class LibimeBridge {
         let count = buf.withCString { input in
             previousWord.withCString { prev in
                 libimeQueryCandidates(
-                    quanpin ? 1 : 0, input, prev,
+                    nineGrid ? 2 : quanpin ? 1 : 0,
+                    input, prev,
                     Int32(capacity),
                     fullSet ? 1 : 0, Self.fuzzyMask(),
                     rows.baseAddress!,
@@ -463,14 +480,16 @@ final class LibimeBridge {
     /// the syllable graph; raw buffer when the graph
     /// has no reading (jianpin initials, typos).
     func preview(for buffer: String,
-                 quanpin: Bool) -> String {
+                 quanpin: Bool,
+                 nineGrid: Bool = false) -> String {
         lock.lock()
         defer { lock.unlock() }
         configureLocked()
         var out = [CChar](repeating: 0, count: 256)
         let ok = buffer.withCString { input in
-            libimePreedit(quanpin ? 1 : 0, input, &out,
-                          Int32(out.count))
+            libimePreedit(
+                nineGrid ? 2 : quanpin ? 1 : 0,
+                input, &out, Int32(out.count))
         }
         guard ok != 0 else { return buffer }
         let text = String(cString: out)
@@ -479,9 +498,70 @@ final class LibimeBridge {
 
     /// Expand sidebar entries: one per syllable of
     /// the preview segmentation, cumulative consumed.
-    func segmentBoundaries(
-        for buffer: String
+    /// Digit pattern of one syllable on the
+    /// nine-grid keypad (2=abc ... 9=wxyz).
+    static func ninePattern(_ syllable: String)
+        -> String {
+        let keys = Array("22233344455566677778889999")
+        var out = ""
+        for chr in syllable {
+            guard let ascii = chr.asciiValue,
+                  ascii >= 97, ascii <= 122
+            else { return "" }
+            out.append(keys[Int(ascii - 97)])
+        }
+        return out
+    }
+
+    /// Expand sidebar entries for a nine-grid
+    /// buffer, from a full-coverage candidate's
+    /// syllables: title is the syllable, consumed
+    /// the buffer characters (digits + separators)
+    /// up to its end. Empty when the syllables do
+    /// not spell the buffer's digits.
+    static func nineBoundaries(
+        intendedCode: String, buffer: String
     ) -> [(title: String, consumed: Int)] {
+        let syllables = intendedCode
+            .split(separator: " ").map(String.init)
+        guard !syllables.isEmpty,
+              syllables.map(ninePattern).joined()
+                  == buffer.replacingOccurrences(
+                      of: "'", with: "")
+        else { return [] }
+        var out: [(title: String, consumed: Int)] = []
+        var digits = 0
+        let chars = Array(buffer)
+        for syllable in syllables {
+            digits += syllable.count
+            var seen = 0
+            var consumed = chars.count
+            for (index, chr) in chars.enumerated() {
+                if chr != "'" { seen += 1 }
+                if seen == digits {
+                    consumed = index + 1
+                    break
+                }
+            }
+            out.append((syllable, consumed))
+        }
+        return out
+    }
+
+    func segmentBoundaries(
+        for buffer: String,
+        nineGrid: Bool = false
+    ) -> [(title: String, consumed: Int)] {
+        if nineGrid {
+            let top = candidates(
+                for: buffer, quanpin: true,
+                fullSet: false, nineGrid: true)
+                .first { $0.consumed == buffer.count }
+            guard let top else { return [] }
+            return Self.nineBoundaries(
+                intendedCode: top.intendedCode,
+                buffer: buffer)
+        }
         let syllables = preview(for: buffer,
                                 quanpin: true)
             .split(separator: " ").map(String.init)
@@ -503,14 +583,16 @@ final class LibimeBridge {
     /// codes check as typed).
     func sentenceAligns(_ sentence: String,
                         buffer: String,
-                        quanpin: Bool) -> Bool {
+                        quanpin: Bool,
+                        nineGrid: Bool = false) -> Bool {
         lock.lock()
         defer { lock.unlock() }
         configureLocked()
         return sentence.withCString { text in
             buffer.withCString { input in
                 libimeSentenceAligns(
-                    text, input, quanpin ? 1 : 0,
+                    text, input,
+                    nineGrid ? 2 : quanpin ? 1 : 0,
                     Self.fuzzyMask()) != 0
             }
         }

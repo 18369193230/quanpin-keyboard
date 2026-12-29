@@ -44,7 +44,48 @@ std::string g_user_dir;
 std::string g_stamp;
 std::string g_dict_version = "unknown";
 int32_t g_fuzzy_mask = -1;
+int32_t g_fuzzy_mode = -1;
 bool g_dirty_learning = false;
+// Correction profiles, built once and kept alive
+// for the process: the shuangpin profile holds a
+// raw pointer to the qwerty one, and the IME's
+// active profile is switched per query by mode
+// (quanpin/shuangpin = qwerty neighbour-key
+// correction, nine-grid = T9 digit patterns).
+// All bridge entry points hold g_mutex, so the
+// switch cannot race a query.
+std::shared_ptr<const PinyinCorrectionProfile>
+    g_qwerty_profile;
+std::shared_ptr<const PinyinCorrectionProfile>
+    g_t9_profile;
+std::shared_ptr<const PinyinCorrectionProfile>
+    g_t9_full_profile;
+
+void ApplyProfileLocked(int32_t mode, bool t9_full = false) {
+    if (!g_ime) return;
+    if (!g_qwerty_profile) {
+        g_qwerty_profile =
+            std::make_shared<PinyinCorrectionProfile>(
+                BuiltinPinyinCorrectionProfile::Qwerty);
+    }
+    if (mode == 2 && t9_full) {
+        if (!g_t9_full_profile) {
+            g_t9_full_profile = std::make_shared<
+                PinyinCorrectionProfile>(
+                BuiltinPinyinCorrectionProfile::T9Full);
+        }
+        g_ime->setCorrectionProfile(g_t9_full_profile);
+    } else if (mode == 2) {
+        if (!g_t9_profile) {
+            g_t9_profile = std::make_shared<
+                PinyinCorrectionProfile>(
+                BuiltinPinyinCorrectionProfile::T9);
+        }
+        g_ime->setCorrectionProfile(g_t9_profile);
+    } else {
+        g_ime->setCorrectionProfile(g_qwerty_profile);
+    }
+}
 
 std::string Join(const std::string &dir,
                  const char *name) {
@@ -233,17 +274,20 @@ bool LoadLocked(const std::string &data_dir,
              PinyinFuzzyFlag::CommonTypo,
              PinyinFuzzyFlag::AdvancedTypo,
              PinyinFuzzyFlag::Correction});
-        ime->setCorrectionProfile(
-            std::make_shared<
+        if (!g_qwerty_profile) {
+            g_qwerty_profile = std::make_shared<
                 PinyinCorrectionProfile>(
                 BuiltinPinyinCorrectionProfile::
-                    Qwerty));
+                    Qwerty);
+        }
+        ime->setCorrectionProfile(g_qwerty_profile);
         ime->setShuangpinProfile(
             std::make_shared<ShuangpinProfile>(
                 ShuangpinBuiltinProfile::Ziranma,
-                ime->correctionProfile().get()));
+                g_qwerty_profile.get()));
         g_ime = std::move(ime);
         g_fuzzy_mask = -1;
+        g_fuzzy_mode = -1;
         g_dict_version = ReadVersion(data_dir);
         return true;
     } catch (...) {
@@ -252,12 +296,20 @@ bool LoadLocked(const std::string &data_dir,
     }
 }
 
-PinyinFuzzyFlags FuzzyFlags(int32_t mask) {
-    PinyinFuzzyFlags flags{
-        PinyinFuzzyFlag::Inner,
-        PinyinFuzzyFlag::CommonTypo,
-        PinyinFuzzyFlag::AdvancedTypo,
-        PinyinFuzzyFlag::Correction};
+PinyinFuzzyFlags FuzzyFlags(int32_t mask, int32_t mode) {
+    // Nine-grid digits are already ambiguous by
+    // construction; typo/inner variants only multiply
+    // the syllable options per segment. Correction
+    // stays on: it is what makes the decoder read
+    // the T9 profile's digit-pattern entries.
+    PinyinFuzzyFlags flags =
+        mode == 2
+            ? PinyinFuzzyFlags{PinyinFuzzyFlag::Correction}
+            : PinyinFuzzyFlags{
+                  PinyinFuzzyFlag::Inner,
+                  PinyinFuzzyFlag::CommonTypo,
+                  PinyinFuzzyFlag::AdvancedTypo,
+                  PinyinFuzzyFlag::Correction};
     // Settings.fuzzyPinyin id order: zh_z, ch_c,
     // sh_s, an_ang, en_eng, in_ing, l_n, f_h, r_l.
     static const PinyinFuzzyFlag kBits[] = {
@@ -277,10 +329,14 @@ PinyinFuzzyFlags FuzzyFlags(int32_t mask) {
     return flags;
 }
 
-void ApplyFuzzyLocked(int32_t mask) {
-    if (!g_ime || mask == g_fuzzy_mask) return;
+void ApplyFuzzyLocked(int32_t mask, int32_t mode) {
+    if (!g_ime || (mask == g_fuzzy_mask
+                   && mode == g_fuzzy_mode)) {
+        return;
+    }
     g_fuzzy_mask = mask;
-    g_ime->setFuzzyFlags(FuzzyFlags(mask));
+    g_fuzzy_mode = mode;
+    g_ime->setFuzzyFlags(FuzzyFlags(mask, mode));
 }
 
 char *Dup(const std::string &s) {
@@ -447,81 +503,183 @@ int32_t libime_query_candidates(
     if (!input || !out || capacity <= 0) return 0;
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_ime) return 0;
-    ApplyFuzzyLocked(fuzzy_mask);
+    ApplyFuzzyLocked(fuzzy_mask, quanpin);
     const std::string buffer = input;
     const int32_t want = std::min(
         {limit, capacity, full_set ? 1600 : 80});
-    PinyinContext ctx(g_ime.get());
-    ctx.setUseShuangpin(quanpin == 0);
-    // Type the whole buffer at once: typeImpl
-    // decodes on every call, so per-char typing
-    // re-decoded every prefix (compute p95 34ms,
-    // 2026-12-29 log). One call, identical
-    // candidates, ~5x faster offline.
-    ctx.type(buffer);
-    int32_t count = 0;
-    std::set<std::string> seen;
-    std::map<int32_t, int32_t> rank_in_group;
-    for (const auto &cand :
-         ctx.candidatesToCursor()) {
-        if (count >= want) break;
-        if (cand.sentence().empty()) continue;
-        const std::string text = cand.toString();
-        if (text.empty()) continue;
-        const int32_t consumed =
-            static_cast<int32_t>(
-                cand.sentence()
-                    .back()
-                    ->to()
-                    ->index());
-        if (consumed <= 0) continue;
-        if (!seen.insert(text + '\x01' +
-                         std::to_string(consumed))
-                 .second) {
-            continue;
+
+    struct Row {
+        std::string text;
+        std::string intended;
+        int32_t consumed = 0;
+        int32_t source = 0;
+        int32_t low_evidence = 0;
+        double log_score = 0;
+    };
+    auto collect = [&]() {
+        std::vector<Row> rows;
+        PinyinContext ctx(g_ime.get());
+        ctx.setUseShuangpin(quanpin == 0);
+        // Type the whole buffer at once: typeImpl
+        // decodes on every call, so per-char typing
+        // re-decoded every prefix (compute p95 34ms,
+        // 2026-12-29 log). One call, identical
+        // candidates, ~5x faster offline.
+        ctx.type(buffer);
+        std::set<std::string> seen;
+        std::map<int32_t, int32_t> rank_in_group;
+        for (const auto &cand :
+             ctx.candidatesToCursor()) {
+            if (static_cast<int32_t>(rows.size()) >= want) {
+                break;
+            }
+            if (cand.sentence().empty()) continue;
+            const std::string text = cand.toString();
+            if (text.empty()) continue;
+            const int32_t consumed =
+                static_cast<int32_t>(
+                    cand.sentence()
+                        .back()
+                        ->to()
+                        ->index());
+            if (consumed <= 0) continue;
+            // Nine-grid consumed counts digits; the
+            // separator is not a segment character
+            // there. Convert to buffer characters so
+            // the shell's dropFirst(consumed) leaves
+            // the right remainder.
+            int32_t consumed_chars = consumed;
+            if (quanpin == 2) {
+                int32_t digits_seen = 0;
+                consumed_chars =
+                    static_cast<int32_t>(buffer.size());
+                for (size_t i = 0; i < buffer.size();
+                     i++) {
+                    if (buffer[i] != '\'') digits_seen++;
+                    if (digits_seen == consumed) {
+                        consumed_chars =
+                            static_cast<int32_t>(i) + 1;
+                        break;
+                    }
+                }
+            }
+            if (!seen.insert(text + '\x01' +
+                             std::to_string(consumed_chars))
+                     .second) {
+                continue;
+            }
+            Row row;
+            row.text = text;
+            row.intended =
+                ctx.candidateFullPinyin(cand);
+            std::replace(row.intended.begin(),
+                         row.intended.end(), '\'', ' ');
+            row.consumed = consumed_chars;
+            const size_t components =
+                cand.sentence().size();
+            row.source = components > 1 ? 1 : 0;
+            // Exported scale (nats): libime's raw
+            // scores are not comparable across its own
+            // lanes (NBest sentence rows sit ~6 log10
+            // below word rows at the same consumed --
+            // muzi: 母子 -13.71 vs 木子 -5.93), so
+            // exporting them would let score-priced
+            // lanes (cloud cap, English insertion,
+            // rerank blend) misjudge every row. The
+            // list order is the ranking; export rank
+            // inside the consumed group on the scale
+            // those lanes already price against (head
+            // 8.5 nats, cloud floor 3800 points = 8.76,
+            // English 3500 points = 8.06, cloud rank
+            // step 0.3). Monotone per group, so no
+            // ordering changes anywhere.
+            row.log_score =
+                8.5 - 0.3 * rank_in_group[consumed_chars]++;
+            row.low_evidence =
+                cand.score() /
+                        static_cast<double>(components) <
+                    -7.0
+                    ? 1
+                    : 0;
+            rows.push_back(std::move(row));
         }
-        LibimeCandidateC row{};
-        row.text = Dup(text);
-        std::string intended =
-            ctx.candidateFullPinyin(cand);
-        std::replace(intended.begin(),
-                     intended.end(), '\'', ' ');
-        row.intended_code = Dup(intended);
-        row.consumed = consumed;
-        row.coverage =
+        return rows;
+    };
+
+    std::vector<Row> rows;
+    if (quanpin == 2 && !full_set) {
+        // Nine-grid two-pass: initial-only matching
+        // (jianpin / partial syllable) widens the
+        // lattice by an order of magnitude (offline:
+        // 64426 4ms full-syllable vs 28ms with
+        // initials, desktop dict). When the digits
+        // already parse as whole syllables -- top
+        // candidate covers the buffer and its
+        // syllables' digit pattern is the buffer --
+        // the user is typing full pinyin and the
+        // fast profile's table stands. Short input
+        // (single key / two-key jianpin) and input
+        // with no whole-syllable parse pay for the
+        // initial profile. The expand grid
+        // (full_set) always uses it: completeness
+        // there is the point, and it is not per-key.
+        const size_t digits = std::count_if(
+            buffer.begin(), buffer.end(),
+            [](char c) { return c >= '2' && c <= '9'; });
+        bool accepted = false;
+        if (digits >= 3) {
+            ApplyProfileLocked(quanpin, true);
+            rows = collect();
+            if (!rows.empty()
+                && rows[0].consumed
+                       == static_cast<int32_t>(
+                              buffer.size())) {
+                std::string pattern;
+                for (char c : rows[0].intended) {
+                    if (c == ' ') continue;
+                    const char *keys =
+                        "22233344455566677778889999";
+                    if (c < 'a' || c > 'z') {
+                        pattern.clear();
+                        break;
+                    }
+                    pattern.push_back(keys[c - 'a']);
+                }
+                std::string want_pattern;
+                for (char c : buffer) {
+                    if (c != '\'') {
+                        want_pattern.push_back(c);
+                    }
+                }
+                accepted = pattern == want_pattern;
+            }
+        }
+        if (!accepted) {
+            ApplyProfileLocked(quanpin, false);
+            rows = collect();
+        }
+    } else {
+        ApplyProfileLocked(quanpin, false);
+        rows = collect();
+    }
+
+    int32_t count = 0;
+    for (const auto &row : rows) {
+        LibimeCandidateC out_row{};
+        out_row.text = Dup(row.text);
+        out_row.intended_code = Dup(row.intended);
+        out_row.consumed = row.consumed;
+        out_row.coverage =
             buffer.empty()
                 ? 0
-                : static_cast<double>(consumed) /
+                : static_cast<double>(row.consumed) /
                       buffer.size();
-        const size_t components =
-            cand.sentence().size();
-        row.source = components > 1 ? 1 : 0;
-        // Exported scale (nats): libime's raw
-        // scores are not comparable across its own
-        // lanes (NBest sentence rows sit ~6 log10
-        // below word rows at the same consumed --
-        // muzi: 母子 -13.71 vs 木子 -5.93), so
-        // exporting them would let score-priced
-        // lanes (cloud cap, English insertion,
-        // rerank blend) misjudge every row. The
-        // list order is the ranking; export rank
-        // inside the consumed group on the scale
-        // those lanes already price against (head
-        // 8.5 nats, cloud floor 3800 points = 8.76,
-        // English 3500 points = 8.06, cloud rank
-        // step 0.3). Monotone per group, so no
-        // ordering changes anywhere.
-        row.log_score =
-            8.5 - 0.3 * rank_in_group[consumed]++;
-        row.low_evidence =
-            cand.score() /
-                    static_cast<double>(components) <
-                -7.0
-                ? 1
-                : 0;
-        row.learn_pinned = 0;
-        row.learn_in_score = 0;
-        out[count++] = row;
+        out_row.source = row.source;
+        out_row.log_score = row.log_score;
+        out_row.low_evidence = row.low_evidence;
+        out_row.learn_pinned = 0;
+        out_row.learn_in_score = 0;
+        out[count++] = out_row;
     }
     return count;
 }
@@ -658,6 +816,7 @@ int32_t libime_preedit(int32_t quanpin,
     if (!input || !out || capacity <= 0) return 0;
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_ime) return 0;
+    ApplyProfileLocked(quanpin);
     PinyinContext ctx(g_ime.get());
     ctx.setUseShuangpin(quanpin == 0);
     ctx.type(input);
@@ -675,7 +834,8 @@ int32_t libime_sentence_aligns(const char *sentence,
     if (!sentence || !input || !*sentence) return 0;
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_ime) return 0;
-    ApplyFuzzyLocked(fuzzy_mask);
+    ApplyFuzzyLocked(fuzzy_mask, quanpin);
+    ApplyProfileLocked(quanpin);
     const std::string text = sentence;
     const std::string buffer = input;
     // Whole-sentence candidate with this exact
@@ -701,7 +861,7 @@ int32_t libime_sentence_aligns(const char *sentence,
     // shuangpin code pairs), then each character
     // must be a candidate under its own segment.
     std::vector<std::string> segments;
-    if (quanpin) {
+    if (quanpin != 0) {
         PinyinContext ctx(g_ime.get());
         ctx.type(buffer);
         segments = SplitSyllables(ctx.preedit());

@@ -19,7 +19,10 @@ extension KeyboardViewController {
         feedback()
         calcBuffer = ""
         clearLLMSuggestions(refresh: false)
-        if chineseMode && !shiftOn && !capsLock {
+        // Nine-grid digit keys compose regardless
+        // of a shift state left over from English.
+        if chineseMode
+            && (!shiftOn && !capsLock || isNineGrid) {
             // A fresh composition must not inherit picks from an
             // abandoned one (partial pick, then the rest deleted).
             if buffer.isEmpty {
@@ -514,6 +517,7 @@ extension KeyboardViewController {
         // learning keys on this word (Engine.candidates).
         let previousWord = lastCommittedWord
         let quanpinSnapshot = isQuanpin
+        let nineSnapshot = isNineGrid
         let expandedSnapshot = candidateExpanded
         let filterSnapshot = expandFilterConsumed
         candidateRefreshScheduled = true
@@ -531,16 +535,19 @@ extension KeyboardViewController {
             // result lands would label an old-dictionary result
             // as current if a swap happened in between, and the
             // flush guard would then skip recomputing.
-            let dictGeneration = (quanpinSnapshot
-                ? 1_000_000 : 0)
+            let dictGeneration = (nineSnapshot
+                ? 2_000_000
+                : quanpinSnapshot ? 1_000_000 : 0)
                 + LibimeBridge.shared.generation
             let perfT0 = CFAbsoluteTimeGetCurrent()
             let result = self.engineCandidates(
                 for: snapshot, previousWord: previousWord,
-                quanpin: quanpinSnapshot)
+                quanpin: quanpinSnapshot,
+                nineGrid: nineSnapshot)
             PerfLog.recordCompute(
                 perfT0, bufferCount: snapshot.count,
-                quanpin: quanpinSnapshot)
+                quanpin: quanpinSnapshot,
+                nineGrid: nineSnapshot)
             // Alloc-step boundary (compute/codeCorr/
             // expand): drift billed to its owner.
             PerfLog.recordAllocStep("compute")
@@ -561,9 +568,12 @@ extension KeyboardViewController {
                 preparedFull = self.engineFullCandidates(
                     for: filterBuffer,
                     previousWord: previousWord,
-                    quanpin: quanpinSnapshot)
+                    quanpin: quanpinSnapshot,
+                    nineGrid: nineSnapshot)
                 PerfLog.recordStage(
-                    quanpinSnapshot ? "full-qp" : "full-sp",
+                    nineSnapshot ? "full-ng"
+                        : quanpinSnapshot
+                            ? "full-qp" : "full-sp",
                     fullT0)
                 PerfLog.recordAllocStep("expandFull")
             }

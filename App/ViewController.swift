@@ -54,6 +54,7 @@ private struct HomeView: View {
     @State private var inputMode = Settings.inputMode
     @State private var shuangpinScheme = Settings.shuangpinScheme
     @State private var fuzzyPinyin = Settings.fuzzyPinyin
+    @State private var quanpinLayout = Settings.quanpinLayout
     @State private var cloudCandidates = Settings.cloudCandidates
     @State private var localRerank = Settings.localRerank
     @State private var personalLearning = Settings.personalLearning
@@ -136,7 +137,9 @@ private struct HomeView: View {
                             card(icon: "keyboard",
                                  title: "输入方式",
                                  subtitle: inputMode == "quanpin"
-                                     ? "拼音"
+                                     ? (quanpinLayout == "nine_grid"
+                                            ? "拼音 · 九宫格"
+                                            : "拼音")
                                      : "双拼 · \(currentSchemeName)")
                         }
                         NavigationLink {
@@ -199,6 +202,7 @@ private struct HomeView: View {
                 inputMode = Settings.inputMode
                 shuangpinScheme = Settings.shuangpinScheme
                 fuzzyPinyin = Settings.fuzzyPinyin
+                quanpinLayout = Settings.quanpinLayout
                 localRerank = Settings.localRerank
                 if config.associationPrompt.isEmpty {
                     config.associationPrompt =
@@ -302,9 +306,11 @@ private struct HomeView: View {
                         mode: "quanpin",
                         icon: "textformat.abc",
                         title: "拼音",
-                        subtitle: "全拼 · 简拼 · 混输",
-                        arrowTitle: "模糊音") {
-                            fuzzyPinyinPage
+                        subtitle: quanpinLayout == "nine_grid"
+                            ? "九宫格 · 全拼 · 简拼"
+                            : "全拼 · 简拼 · 混输",
+                        arrowTitle: "配置") {
+                            quanpinConfigPage
                         }
                     inputModeChoice(
                         mode: "shuangpin",
@@ -315,7 +321,7 @@ private struct HomeView: View {
                             shuangpinSchemePage
                         }
                 }
-                Text("点方块切换输入方式；点右下角「模糊音 / 方案」进对应设置。")
+                Text("点方块切换输入方式；点右下角「配置 / 方案」进对应设置。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -330,6 +336,7 @@ private struct HomeView: View {
             Settings.refresh()
             inputMode = Settings.inputMode
             shuangpinScheme = Settings.shuangpinScheme
+            quanpinLayout = Settings.quanpinLayout
         }
     }
 
@@ -402,8 +409,27 @@ private struct HomeView: View {
         ]
     }
 
-    private var fuzzyPinyinPage: some View {
+    /// 拼音配置：键盘布局（全键盘 / 九宫格）+
+    /// 模糊音九项。九宫格只属于拼音，双拼始终
+    /// 全键盘，方案页不动。
+    private var quanpinConfigPage: some View {
         Form {
+            Section {
+                Picker("键盘布局", selection: Binding(
+                    get: { quanpinLayout },
+                    set: { layout in
+                        quanpinLayout = layout
+                        Settings.quanpinLayout = layout
+                    })) {
+                    Text("全键盘").tag("full")
+                    Text("九宫格").tag("nine_grid")
+                }
+                .pickerStyle(.segmented)
+            } header: {
+                Text("键盘布局")
+            } footer: {
+                Text("九宫格只对拼音生效：数字键打全拼和简拼，英文自动切回全键盘。双拼始终全键盘。")
+            }
             Section {
                 ForEach(fuzzyOptions) { option in
                     Toggle(isOn: Binding(
@@ -433,14 +459,15 @@ private struct HomeView: View {
                 Text("默认全关。开启后整词、混输和未打完的尾巴都按模糊音匹配；简拼首字母本来就不分 zh/ch/sh 与 z/c/s，不受这里影响。")
             }
         }
-        .navigationTitle("模糊音")
+        .navigationTitle("配置")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {
-            // Entering the fuzzy page means 拼音.
+            // Entering the config page means 拼音.
             inputMode = "quanpin"
             Settings.inputMode = "quanpin"
             Settings.refresh()
             fuzzyPinyin = Settings.fuzzyPinyin
+            quanpinLayout = Settings.quanpinLayout
         }
     }
 

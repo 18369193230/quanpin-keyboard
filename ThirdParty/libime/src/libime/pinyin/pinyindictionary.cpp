@@ -326,11 +326,24 @@ PinyinTriePositions traverseAlongPathOneStepBySyllables(
                     positions.emplace_back(pos, newFuzzies);
                 }
             };
-            if (finals.size() > 1 || finals[0].first != PinyinFinal::Invalid) {
-                for (auto final : finals) {
+            // An Invalid final is an initial-only match
+            // (jianpin): it expands to every final. It
+            // can sit beside concrete finals for the
+            // same initial -- nine-key digit segments
+            // match both a syllable and an initial --
+            // so test for its presence, not for it
+            // being the only final (local addition).
+            const bool initialOnly = std::any_of(
+                finals.begin(), finals.end(), [](const auto &final) {
+                    return final.first == PinyinFinal::Invalid;
+                });
+            for (auto final : finals) {
+                if (final.first != PinyinFinal::Invalid) {
                     updateNext(final.first, fuzzyFactor(final.second), pos);
                 }
-            } else if (!path.flags_.test(PinyinDictFlag::FullMatch)) {
+            }
+            if (initialOnly
+                && !path.flags_.test(PinyinDictFlag::FullMatch)) {
                 for (char test = PinyinEncoder::firstFinal;
                      test <= PinyinEncoder::lastFinal; test++) {
                     updateNext(static_cast<PinyinFinal>(test), 1, pos);

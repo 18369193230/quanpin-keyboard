@@ -38,6 +38,10 @@ int32_t libime_has_dictionary(void);
 // process); configure() then reloads.
 int32_t libime_data_changed(const char *data_dir);
 
+// Mode (the `quanpin` argument everywhere):
+// 0 = shuangpin code, 1 = quanpin letters,
+// 2 = nine-grid digits (2-9 keypad patterns,
+// apostrophe separators allowed).
 int32_t libime_query_candidates(
     int32_t quanpin, const char *input,
     const char *preceding, int32_t limit,

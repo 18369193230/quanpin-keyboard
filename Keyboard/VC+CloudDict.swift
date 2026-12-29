@@ -18,6 +18,13 @@ extension KeyboardViewController {
     /// the list when it lands, and any failure is silent.
     /// Only the pinyin code itself is sent.
     func requestCloudDictCandidates() {
+        // The cloud dictionary indexes letter codes
+        // (shuangpin code / pinyin / initials); a
+        // nine-grid digit buffer has no key there.
+        // Yellow-cloud candidates are absent on the
+        // nine-grid until the endpoint grows a digit
+        // key -- local candidates are unaffected.
+        guard !isNineGrid else { return }
         let snapshot = buffer
         let quanpin = isQuanpin
         // Extension tolerance: while a lookup is in

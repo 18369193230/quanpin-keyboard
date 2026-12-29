@@ -16,37 +16,41 @@ extension KeyboardViewController {
     /// together on the main thread.
     func engineCandidates(
         for buffer: String, previousWord: String,
-        quanpin: Bool? = nil
+        quanpin: Bool? = nil, nineGrid: Bool? = nil
     ) -> [Candidate] {
         CandidatePipeline.finalize(
             rankedCandidates(
                 for: buffer,
                 previousWord: previousWord,
                 quanpin: quanpin ?? isQuanpin,
-                fullSet: false),
+                fullSet: false,
+                nineGrid: nineGrid ?? isNineGrid),
             bufferCount: buffer.count)
     }
 
     func engineFullCandidates(
         for buffer: String, previousWord: String,
-        quanpin: Bool? = nil
+        quanpin: Bool? = nil, nineGrid: Bool? = nil
     ) -> [Candidate] {
         CandidatePipeline.finalize(
             rankedCandidates(
                 for: buffer,
                 previousWord: previousWord,
                 quanpin: quanpin ?? isQuanpin,
-                fullSet: true),
+                fullSet: true,
+                nineGrid: nineGrid ?? isNineGrid),
             bufferCount: buffer.count)
     }
 
     private func rankedCandidates(
         for buffer: String, previousWord: String,
-        quanpin: Bool, fullSet: Bool
+        quanpin: Bool, fullSet: Bool,
+        nineGrid: Bool
     ) -> [Candidate] {
         var result = LibimeBridge.shared.candidates(
             for: buffer, previousWord: previousWord,
-            quanpin: quanpin, fullSet: fullSet)
+            quanpin: quanpin, fullSet: fullSet,
+            nineGrid: nineGrid)
         // Pin judgement reads the retained learning
         // tables (ENGINE-DESIGN §5), not the userdb:
         // a word picked >= 3 times under this exact
@@ -73,7 +77,11 @@ extension KeyboardViewController {
         // the score lands, no index claim. The raw
         // buffer fallback keeps candidates non-empty
         // when the engine has no reading at all.
-        let english = LibimeBridge.admittedEnglish(buffer)
+        // Nine-grid digits have no English/mixed
+        // reading, so only that fallback applies.
+        let english = nineGrid
+            ? nil
+            : LibimeBridge.admittedEnglish(buffer)
         if (english != nil || result.isEmpty),
            !result.contains(where: {
                $0.text == (english ?? buffer)
@@ -87,10 +95,12 @@ extension KeyboardViewController {
                     lowEvidence: true),
                 into: &result)
         }
-        for cand in mixedCandidates(
-            buffer, quanpin: quanpin,
-            wholeEnglish: english != nil,
-            ranked: result)
+        for cand in (nineGrid
+            ? []
+            : mixedCandidates(
+                buffer, quanpin: quanpin,
+                wholeEnglish: english != nil,
+                ranked: result))
         where !result.contains(where: {
             $0.text == cand.text
         }) {
@@ -139,7 +149,13 @@ extension KeyboardViewController {
                 consumed: buffer.count,
                 score: result.first?.score ?? 0,
                 source: .learnedPhrase)
-            cand.intendedCode = buffer
+            // Nine-grid buffer is digits: the learn
+            // write-back parses intendedCode as
+            // syllables, so borrow the engine row's
+            // reading when the phrase is also ranked.
+            cand.intendedCode = nineGrid
+                ? (existing?.intendedCode ?? buffer)
+                : buffer
             result.insert(
                 cand,
                 at: phrase.effective >= 2

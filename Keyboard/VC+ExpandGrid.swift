@@ -24,15 +24,18 @@ extension KeyboardViewController {
         expandFullInFlightKey = key
         let previousWord = lastCommittedWord
         let quanpin = isQuanpin
+        let nineGrid = isNineGrid
         candidateQueue.async { [weak self] in
             guard let self else { return }
             let fullT0 = CFAbsoluteTimeGetCurrent()
             let full = self.engineFullCandidates(
                 for: filterBuffer,
                 previousWord: previousWord,
-                quanpin: quanpin)
+                quanpin: quanpin, nineGrid: nineGrid)
             PerfLog.recordStage(
-                quanpin ? "full-qp" : "full-sp", fullT0)
+                nineGrid ? "full-ng"
+                    : quanpin ? "full-qp" : "full-sp",
+                fullT0)
             PerfLog.recordAllocStep("expandFull")
             DispatchQueue.main.async {
                 if self.expandFullInFlightKey == key {
@@ -355,16 +358,17 @@ extension KeyboardViewController {
         // One segmentation per rebuild, shared by
         // header, sidebar and single-char tab.
         let quanpinBoundaries = isQuanpin
-            ? LibimeBridge.shared
-                .segmentBoundaries(for: buffer)
+            ? LibimeBridge.shared.segmentBoundaries(
+                for: buffer, nineGrid: isNineGrid)
             : []
         var pairs: [String] = []
         if isQuanpin {
             // Same segmentation as the composing preview
             // (ni'hao, r'sh for jianpin initial units).
             pairs = quanpinBoundaries.isEmpty
-                ? [LibimeBridge.shared
-                    .preview(for: buffer, quanpin: true)
+                ? [LibimeBridge.shared.preview(
+                        for: buffer, quanpin: true,
+                        nineGrid: isNineGrid)
                     .replacingOccurrences(
                         of: " ", with: "'")]
                 : quanpinBoundaries.map(\.title)

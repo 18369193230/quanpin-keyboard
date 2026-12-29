@@ -192,12 +192,20 @@ final class KeyboardViewController: UIInputViewController {
     var isQuanpin: Bool {
         Settings.inputMode == "quanpin"
     }
+    /// Nine-grid （九宫格）: quanpin on the digit
+    /// keypad, buffer is digits (+ apostrophe
+    /// separator). Shuangpin never enters it.
+    var isNineGrid: Bool {
+        isQuanpin
+            && Settings.quanpinLayout == "nine_grid"
+    }
     var letterKeyButtons: [KeyButton] = []
     var engineGeneration: Int {
         // One engine both modes; the mode offset stays
         // so a mode switch invalidates candidate lists
         // computed under the other buffer reading.
-        (isQuanpin ? 1_000_000 : 0)
+        (isNineGrid ? 2_000_000
+            : isQuanpin ? 1_000_000 : 0)
             + LibimeBridge.shared.generation
     }
     /// Buffer (and dictionary generation) the current candidate
@@ -504,6 +512,11 @@ var rerankWork: DispatchWorkItem?
     /// Heavy panels (symbols/emoji/clipboard/settings)
     /// are still built fresh and released on close.
     var lettersPanel: UIView?
+    /// Which letters layout the cached panel was
+    /// built as ("nine" / "full"); a settings or
+    /// 中英 change that flips it rebuilds the panel
+    /// (syncLettersLayout).
+    var builtLettersLayout = ""
     var numbersPanel: UIView?
     var heavyPanelView: UIView?
     /// Weak refs belonging to the cached panels, restored

@@ -205,6 +205,7 @@ extension KeyboardViewController {
         // keys per cached panel).
         lettersPanel?.removeFromSuperview()
         lettersPanel = nil
+        builtLettersLayout = ""
         numbersPanel?.removeFromSuperview()
         numbersPanel = nil
         heavyPanelView?.removeFromSuperview()
@@ -393,6 +394,25 @@ extension KeyboardViewController {
             key.setHintHidden(isQuanpin)
         }
         updateToggleTitles()
+        // Layout/mode may have changed in the host
+        // app while this controller was retained: a
+        // digit buffer cannot be read by the full
+        // keyboard (nor letters by the keypad), so
+        // a flip drops the retained composition
+        // instead of querying it under the wrong
+        // reading.
+        if lettersPanel != nil,
+           builtLettersLayout != lettersLayoutKey {
+            if !buffer.isEmpty {
+                buffer = ""
+                candidates = []
+                candidatesBuffer = nil
+                composingHostContext = nil
+                resetComposingPicks()
+            }
+            syncLettersLayout()
+            refreshTopBar()
+        }
         VimeMLReranker.shared.reloadIfModelChanged()
         // Tier prewarm behind the lazy path's gates
         // (localRerank + Full Access here, avail inside):

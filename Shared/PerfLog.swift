@@ -27,6 +27,7 @@ enum PerfLog {
     // how much of compute never reached a lane.
     static var computeSP: [[Double]] = [[], [], [], []]
     static var computeQP: [[Double]] = [[], [], [], []]
+    static var computeNG: [[Double]] = [[], [], [], []]
     static var counters: [String: Int] = [:]
     static func recordCounter(_ name: String, by: Int = 1) {
         lock.lock(); defer { lock.unlock() }
@@ -690,11 +691,14 @@ enum PerfLog {
     }
     static func recordCompute(_ t0: CFAbsoluteTime,
                               bufferCount: Int,
-                              quanpin: Bool) {
+                              quanpin: Bool,
+                              nineGrid: Bool = false) {
         lock.lock(); defer { lock.unlock() }
         let bucket = bufferCount <= 8 ? 0
             : bufferCount <= 16 ? 1 : bufferCount <= 24 ? 2 : 3
-        if quanpin {
+        if nineGrid {
+            record(&computeNG[bucket], t0)
+        } else if quanpin {
             record(&computeQP[bucket], t0)
         } else {
             record(&computeSP[bucket], t0)
@@ -798,7 +802,9 @@ enum PerfLog {
         // Settings lives in Shared/ beside PerfLog, so
         // no dependency cycle.
         let modeLine = Settings.inputMode == "quanpin"
-            ? "mode=quanpin"
+            ? (Settings.quanpinLayout == "nine_grid"
+                   ? "mode=quanpin/nine-grid"
+                   : "mode=quanpin")
             : "mode=shuangpin/\(Settings.shuangpinScheme)"
         var lines: [String] = [appGroupLine, modeLine,
                 engineLine, memLine,
@@ -874,6 +880,10 @@ enum PerfLog {
                 line("compute-qp<=16", computeQP[1]),
                 line("compute-qp<=24", computeQP[2]),
                 line("compute-qp>24", computeQP[3]),
+                line("compute-ng<=8", computeNG[0]),
+                line("compute-ng<=16", computeNG[1]),
+                line("compute-ng<=24", computeNG[2]),
+                line("compute-ng>24", computeNG[3]),
                 "counters: " + (counters.isEmpty ? "none"
                     : counters.keys.sorted().map {
                         "\($0)=\(counters[$0] ?? 0)"
