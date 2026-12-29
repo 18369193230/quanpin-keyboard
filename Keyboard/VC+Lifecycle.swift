@@ -446,6 +446,11 @@ extension KeyboardViewController {
         ClipboardStore.shared.captureIfChanged(hasFullAccess: hasFullAccess)
         // Promote personal words that crossed the
         // threshold while no dictionary was installed.
+        for fragment
+            in PersonalLearning.pruneFragments() {
+            LibimeBridge.shared
+                .resetFrequency(fragment)
+        }
         PersonalLearning.markPromoted(
             LibimeBridge.shared.promotePersonal(
                 PersonalLearning.pendingPromotions()))

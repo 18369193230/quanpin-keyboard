@@ -35,20 +35,78 @@ enum PersonalLearning {
         "http://", "https://", "www.", "@",
     ]
 
-    /// Words worth counting from one event's text.
-    /// Chinese runs of 2-8 chars count whole; longer
-    /// runs contribute their 2-4 char n-grams (a
-    /// repeated long phrase teaches its parts; the
-    /// 3-event threshold keeps one-off pastes out).
-    /// Each word counts once per event.
-    static func extract(from text: String) -> [String] {
-        var found: [String] = []
-        var seen = Set<String>()
-        func add(_ word: String) {
-            if seen.insert(word).inserted {
-                found.append(word)
+    /// Common function words: already top of the
+    /// main dictionary, learning them only floods
+    /// the personal list.
+    private static let stopwords: Set<String> = [
+        "那个", "这个", "一个", "因为", "所以",
+        "可以", "不会", "没有", "什么", "怎么",
+        "我们", "你们", "他们", "自己", "就是",
+        "不是", "也是", "还有", "已经", "现在",
+        "时候", "知道", "觉得", "这样", "那样",
+        "如果", "但是", "然后", "还是", "或者",
+        "不要", "需要", "应该", "可能", "真的",
+    ]
+
+    static func isLearnable(_ word: String) -> Bool {
+        (2...8).contains(word.count)
+            && word.allSatisfy(isHan)
+            && !stopwords.contains(word)
+    }
+
+    /// System word segmentation (ICU dictionary
+    /// break, same tokenizer the clipboard picker
+    /// uses). The old extractor emitted every
+    /// 2-4 char n-gram of a long run, so fragments
+    /// like 上角进活 / 主界 reached the threshold
+    /// and entered the dictionary; segmented
+    /// tokens are real words only.
+    static func segment(_ line: Substring)
+        -> [String]
+    {
+        let text = String(line)
+        let ns = text as NSString
+        let locale = CFLocaleCreate(
+            nil, "zh_CN" as CFString)
+        guard let tokenizer =
+            CFStringTokenizerCreate(
+                nil, text as CFString,
+                CFRange(location: 0,
+                        length: ns.length),
+                kCFStringTokenizerUnitWordBoundary,
+                locale) else { return [] }
+        var tokens: [String] = []
+        while CFStringTokenizerAdvanceToNextToken(
+            tokenizer) != [] {
+            let range =
+                CFStringTokenizerGetCurrentTokenRange(
+                    tokenizer)
+            let token = ns.substring(with: NSRange(
+                location: range.location,
+                length: range.length))
+            if isLearnable(token) {
+                tokens.append(token)
             }
         }
+        return tokens
+    }
+
+    /// Words worth counting from one event.
+    /// Committed text is a word the user picked,
+    /// so a short all-Han commit counts whole;
+    /// clipboard / long text is segmented.
+    /// Each word counts once per event.
+    static func extract(
+        from text: String,
+        committed: Bool = false
+    ) -> [String] {
+        let trimmed = text.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        if committed, isLearnable(trimmed) {
+            return [trimmed]
+        }
+        var found: [String] = []
+        var seen = Set<String>()
         for line in text.prefix(2000)
             .split(whereSeparator: { $0.isNewline }) {
             let lower = line.lowercased()
@@ -56,38 +114,20 @@ enum PersonalLearning {
                 where: { lower.contains($0) }) {
                 continue
             }
-            // Digit run of 4+ (phone / id / code /
-            // card): the whole line is suspect.
             var digitRun = 0
             var suspect = false
             for ch in line {
-                digitRun = ch.isNumber ? digitRun + 1 : 0
-                if digitRun >= 4 { suspect = true; break }
+                digitRun = ch.isNumber
+                    ? digitRun + 1 : 0
+                if digitRun >= 4 {
+                    suspect = true; break
+                }
             }
             if suspect { continue }
-            var run: [Character] = []
-            func flush() {
-                defer { run = [] }
-                guard run.count >= 2 else { return }
-                if run.count <= 8 {
-                    add(String(run))
-                } else {
-                    for size in 2...4 {
-                        for i in 0...(run.count - size) {
-                            add(String(
-                                run[i..<(i + size)]))
-                        }
-                    }
-                }
+            for token in segment(line)
+            where seen.insert(token).inserted {
+                found.append(token)
             }
-            for ch in line {
-                if isHan(ch) {
-                    run.append(ch)
-                } else {
-                    flush()
-                }
-            }
-            flush()
         }
         return found
     }
@@ -160,12 +200,14 @@ enum PersonalLearning {
     @discardableResult
     static func record(
         _ text: String,
+        committed: Bool = false,
         now: Double = Date().timeIntervalSince1970
     ) -> [String] {
         guard Settings.personalLearning else {
             return []
         }
-        let words = extract(from: text)
+        let words = extract(from: text,
+                            committed: committed)
         guard !words.isEmpty else { return [] }
         lock.lock()
         defer { lock.unlock() }
@@ -253,6 +295,46 @@ enum PersonalLearning {
                 if $0.1 != $1.1 { return $0.1 > $1.1 }
                 return $0.0 < $1.0
             }
+    }
+
+    /// Cleanup of n-gram fragments the old
+    /// extractor promoted (see signature below).
+    /// Returns dropped
+    /// promoted words so the caller can forget
+    /// them in the user dictionary too.
+    @discardableResult
+    static func pruneFragments() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        var table = loadLocked()
+        // Fragment signature of the n-gram era: a
+        // prefix chain (上角 / 上角进 / 上角进活).
+        // A picked name (廖永忠) has no such chain,
+        // so it survives; stopwords go too.
+        let entries = Set(table.keys)
+        var properPrefixes = Set<String>()
+        for word in entries where word.count > 2 {
+            for len in 2..<word.count {
+                properPrefixes.insert(
+                    String(word.prefix(len)))
+            }
+        }
+        let bad = table.filter { word, _ in
+            if !isLearnable(word) { return true }
+            let hasPrefixEntry = (2..<word.count)
+                .contains {
+                    entries.contains(
+                        String(word.prefix($0)))
+                }
+            return hasPrefixEntry
+                && (properPrefixes.contains(word)
+                    || word.count >= 4)
+        }
+        guard !bad.isEmpty else { return [] }
+        for word in bad.keys { table[word] = nil }
+        saveLocked(table)
+        return bad.filter { $0.value.promoted }
+            .map { $0.key }
     }
 
     static func remove(_ word: String) {

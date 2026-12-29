@@ -570,8 +570,11 @@ final class LibimeBridge {
 
     /// Record one personal-learning event and
     /// promote whatever crossed the threshold.
-    func recordPersonal(_ text: String) {
-        let ready = PersonalLearning.record(text)
+    func recordPersonal(
+        _ text: String, committed: Bool = false
+    ) {
+        let ready = PersonalLearning.record(
+            text, committed: committed)
         if !ready.isEmpty {
             PersonalLearning.markPromoted(
                 promotePersonal(ready))
