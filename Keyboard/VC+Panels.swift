@@ -8,13 +8,23 @@ import UIKit
 /// right, horizontal segment across the bottom
 /// row's right columns), so the corner reads as a
 /// single key with no seam, gap or blank segment.
-private final class NineGridReturnBlock: UIView {
+final class NineGridReturnBlock: UIView {
     weak var verticalSegment: UIView?
     weak var bottomSegment: UIView?
     var fillColor: UIColor = .gray {
         didSet { setNeedsLayout() }
     }
     private let shape = CAShapeLayer()
+    /// Same Liquid Glass backing as every other key
+    /// (KeyButton.glassView), masked to the L path.
+    /// Without it the cap was only the translucent
+    /// function fill (white 9% in dark mode), which
+    /// vanished against the dark backdrop leaving
+    /// bare ↵/换行 glyphs (device screenshot
+    /// 2026-12-29); normal keys read through glass,
+    /// not through their fill.
+    private let glassView = makeGlassView()
+    private let glassMask = CAShapeLayer()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -23,7 +33,17 @@ private final class NineGridReturnBlock: UIView {
         shape.shadowOffset = CGSize(width: 0, height: 1.5)
         shape.shadowRadius = 0.5
         layer.insertSublayer(shape, at: 0)
+        if let glassView {
+            glassView.layer.cornerRadius = 0
+            glassView.layer.mask = glassMask
+            addSubview(glassView)
+        }
     }
+
+    /// KeyStyle changed (background image on/off):
+    /// re-read glass/border/shadow in layout, like
+    /// KeyButton.applyStyle.
+    func applyStyle() { setNeedsLayout() }
 
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
@@ -77,11 +97,26 @@ private final class NineGridReturnBlock: UIView {
         path.close()
         shape.path = path.cgPath
         shape.shadowPath = path.cgPath
-        shape.fillColor = fillColor
-            .resolvedColor(with: traitCollection).cgColor
+        // Mirror KeyButton.restingBackground: with
+        // glass the fill stays clear and the glass is
+        // the cap; without glass the function fill
+        // shows (thinned over a background image).
+        shape.fillColor = glassView != nil
+            ? UIColor.clear.cgColor
+            : (KeyStyle.backgroundActive
+                ? fillColor.withAlphaComponent(0.25)
+                : fillColor)
+                .resolvedColor(with: traitCollection)
+                .cgColor
         shape.strokeColor = UIColor(
             white: 1, alpha: KeyStyle.borderAlpha).cgColor
         shape.shadowOpacity = KeyStyle.shadowOpacity
+        if let glassView {
+            glassView.frame = bounds
+            glassView.alpha = KeyStyle.glassAlpha
+            glassMask.frame = bounds
+            glassMask.path = path.cgPath
+        }
     }
 }
 

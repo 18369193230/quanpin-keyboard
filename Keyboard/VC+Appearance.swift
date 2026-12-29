@@ -123,6 +123,9 @@ extension KeyboardViewController {
                 key.applyStyle()
             } else if let key = view as? DeleteKey {
                 key.applyStyle()
+            } else if let block = view
+                as? NineGridReturnBlock {
+                block.applyStyle()
             }
             for subview in view.subviews { walk(subview) }
         }
