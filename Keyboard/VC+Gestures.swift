@@ -10,6 +10,8 @@ extension KeyboardViewController: UIGestureRecognizerDelegate {
         // run for a touch that expanded the grid.
         gestureRecognizer !== expandTapRecognizer
             && other !== expandTapRecognizer
+            && gestureRecognizer !== clearTapRecognizer
+            && other !== clearTapRecognizer
     }
 
     /// The gap pan must never see touches that land on keys: a pan
@@ -28,6 +30,14 @@ extension KeyboardViewController: UIGestureRecognizerDelegate {
                   !buffer.isEmpty else { return false }
             return expandTouchOverlay.frame.contains(
                 touch.location(in: view))
+        }
+        if gestureRecognizer === clearTapRecognizer {
+            guard !clearAssocButton.isHidden else {
+                return false
+            }
+            let frame = clearAssocButton.convert(
+                clearAssocButton.bounds, to: view)
+            return frame.contains(touch.location(in: view))
         }
         // The strip's own pan lives on candidateScroll; let it see
         // touches on the candidate buttons it must slide.

@@ -293,6 +293,7 @@ var rerankWork: DispatchWorkItem?
     var rerankCarry: (buffer: String, winner: String,
                               loser: String, at: Date)?
     var expandTapRecognizer: TouchDownGestureRecognizer?
+    var clearTapRecognizer: TouchDownGestureRecognizer?
     var llmGeneration = 0
     // HalfEvictingCache, as modelAssocCache: bare
     // dicts cliff-cleared at 61 (llmCache deleted its

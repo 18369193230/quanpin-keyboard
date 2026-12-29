@@ -162,6 +162,15 @@ private struct HomeView: View {
                                  subtitle: "词库、云端候选")
                         }
                         NavigationLink {
+                            personalLearningPage
+                        } label: {
+                            card(icon: "person.text.rectangle",
+                                 title: "个人学习",
+                                 subtitle: personalLearning
+                                     ? "记住你的常用词"
+                                     : "已关闭")
+                        }
+                        NavigationLink {
                             personalizationPage
                         } label: {
                             card(icon: "paintpalette",
@@ -970,11 +979,9 @@ private struct HomeView: View {
         }
     }
 
-    /// 个性化设置：外观（落叶/小猫）、背景图、颜色、
-    /// 输入测试。背景图选图即降采样存共享容器
-    /// （KeyboardBackground），原图不落盘不常驻；
-    /// 三色共用一个色盘 sheet，切换目标只换绑定。
-    private var personalizationPage: some View {
+    /// 个人学习独立栏目：开关、已学词、清空。
+    /// 从个性化页拆出，避免和外观混在一起吓人。
+    private var personalLearningPage: some View {
         Form {
             Section {
                 Toggle("个人学习", isOn: $personalLearning)
@@ -1007,12 +1014,23 @@ private struct HomeView: View {
             } header: {
                 Text("个人学习")
             } footer: {
-                Text("你打的和复制的内容只在本机抽词，出现3次进个人词库，越用越顺手。密码、验证码不学，不上传。")
+                Text("只记住你常用的词，让它们排得更靠前。内容只存在这台手机上，不上传；密码、验证码这类不会记。随时可以关掉或清空。")
             }
             .onAppear {
                 personalLearning = Settings.personalLearning
                 personalWords = PersonalLearning.entries()
             }
+        }
+        .navigationTitle("个人学习")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// 个性化设置：外观（落叶/小猫）、背景图、颜色、
+    /// 输入测试。背景图选图即降采样存共享容器
+    /// （KeyboardBackground），原图不落盘不常驻；
+    /// 三色共用一个色盘 sheet，切换目标只换绑定。
+    private var personalizationPage: some View {
+        Form {
             Section {
                 Toggle("落叶效果", isOn: $fallingLeaves)
                     .onChange(of: fallingLeaves) { value in

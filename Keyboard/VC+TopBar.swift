@@ -116,14 +116,22 @@ extension KeyboardViewController {
         clearAssocButton.isHidden = true
         if !persistentActionsInstalled {
             clearAssocButton.addAction(UIAction { [weak self] _ in
-                guard let self else { return }
-                if self.pendingPaste != nil {
-                    self.pendingPaste = nil
-                    self.refreshTopBar()
-                } else {
-                    self.clearLLMSuggestions()
-                }
+                self?.clearAssocTapped()
             }, for: .touchUpInside)
+            // Root recognizer like expand zone: button
+            // touchUpInside intermittently swallowed
+            // (assoc clear x dead taps). Touch-down in
+            // the clear frame always lands; cancels the
+            // button touch so it cannot double-fire.
+            let clearTap = TouchDownGestureRecognizer(
+                target: self,
+                action: #selector(clearAssocTapped))
+            clearTap.cancelsTouchesInView = true
+            clearTap.delaysTouchesBegan = false
+            clearTap.delaysTouchesEnded = false
+            clearTap.delegate = self
+            clearTapRecognizer = clearTap
+            view.addGestureRecognizer(clearTap)
         }
         candidateContainer.bringSubviewToFront(expandButton)
         topBar.addSubview(candidateContainer)
@@ -430,6 +438,15 @@ extension KeyboardViewController {
     /// count > 6 afterwards -- the old guard swallowed the tap
     /// whenever the flush recomputed to <= 6 (stale chevron),
     /// which read as "expand zone hard to tap".
+    @objc func clearAssocTapped() {
+        if pendingPaste != nil {
+            pendingPaste = nil
+            refreshTopBar()
+        } else {
+            clearLLMSuggestions()
+        }
+    }
+
     @objc private func expandZoneTapped() {
         guard !buffer.isEmpty else { return }
         flushCandidateRefresh()
