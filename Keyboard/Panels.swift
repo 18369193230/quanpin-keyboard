@@ -942,7 +942,6 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
             ceil(($0 as NSString).size(
                 withAttributes: [.font: font]).width) + 10
         }
-        pickerOverlay = overlay
         pickerCollection = collection
         pickerStart = nil
         pickerEnd = nil
@@ -959,7 +958,6 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
     }
 
     private func clearWordPicker() {
-        pickerOverlay = nil
         pickerCollection = nil
         pickerTokens = []
         pickerWidths = []
@@ -967,7 +965,6 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
         pickerEnd = nil
     }
 
-    private var pickerOverlay: UIView?
     private weak var pickerCollection: UICollectionView?
     private var pickerTokens: [String] = []
     private var pickerWidths: [CGFloat] = []

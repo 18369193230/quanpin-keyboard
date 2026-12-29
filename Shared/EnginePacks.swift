@@ -52,33 +52,6 @@ struct EnginePackEntry: Codable, Equatable {
         isEngineData ? 0 : (isEnginePack ? 1 : 2)
     }
 
-    private struct Catalog: Codable {
-        let dictionaries: [EnginePackEntry]
-    }
-
-    /// Engine entries from a manifest; legacy and
-    /// unknown kinds are dropped here.
-    static func decodeCatalog(
-        _ data: Data
-    ) -> [EnginePackEntry]? {
-        guard let catalog = try? JSONDecoder()
-            .decode(Catalog.self, from: data)
-        else { return nil }
-        return catalog.dictionaries.filter(\.isEngine)
-    }
-
-    static func pending(
-        catalog: [EnginePackEntry],
-        installedVersion: (String) -> String?
-    ) -> [EnginePackEntry] {
-        catalog
-            .filter { $0.isEngine
-                && installedVersion($0.id) != $0.version }
-            .sorted {
-                ($0.installRank, $0.id)
-                    < ($1.installRank, $1.id)
-            }
-    }
 }
 
 enum EnginePackError: LocalizedError {

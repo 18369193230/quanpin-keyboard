@@ -929,8 +929,6 @@ final class Engine {
                 })
             case .prune:
                 engine.assocCache.removeAll()
-            case .code, .phrase, .context, .learnedKeys:
-                break
             }
         }
         return registry
@@ -1524,16 +1522,6 @@ final class Engine {
             cacheRegistry.invalidate(.prune)
         }
     }
-
-    /// Sentence-internal word learning used to segment
-    /// by SQLite dictionary match; the engine table is
-    /// code->word with no word index, and per-char
-    /// reverse lookup matches any known-char string, so
-    /// it cannot segment. The pick itself is already
-    /// learned whole (learnCode/learnPhrase) plus the
-    /// previous-word bigram in learnSelection; internal
-    /// pairs are the known loss of the engine cut.
-    func learnSentence(_ text: String) {}
 
     /// Remember that this word was picked under this code.
     func learn(code: String, word: String) {

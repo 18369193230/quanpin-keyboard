@@ -925,7 +925,6 @@ extension KeyboardViewController {
                 // Association bigrams are hanzi pairs in
                 // the shared Engine store; quanpin commits
                 // teach them exactly like shuangpin ones.
-                Engine.shared.learnSentence(candidate.text)
                 Engine.shared.learnBigram(
                     previous: lastCommittedWord,
                     next: candidate.text)

@@ -134,7 +134,6 @@ extension KeyboardViewController {
         candidateStateLock.lock()
         candidateGeneration &+= 1
         candidateStateLock.unlock()
-        candidateRefreshScheduled = false
         rerankGeneration &+= 1
         pendingRerank = nil
         lastRerankSignature = ""
@@ -656,7 +655,6 @@ extension KeyboardViewController {
                 || availMB <= 96 {
                 Self.lastHideTrimAt = now
                 Engine.shared.trimCaches()
-                LibimeBridge.shared.trimCaches()
                 VimeMLReranker.shared.trimPrefill()
                 trimExpandPoolsToQuota()
             }

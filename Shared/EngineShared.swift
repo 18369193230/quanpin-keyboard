@@ -94,93 +94,6 @@ enum ArenaRelief {
     }
 }
 
-/// QWERTY adjacency, one table for both typo lanes
-/// (the engines' two copies had identical neighbour
-/// sets; this fixed order is the hand-written one).
-enum QwertyNeighbours {
-    static let table: [Character: String] = [
-        "q": "wa", "w": "qeas", "e": "wrds",
-        "r": "etdf", "t": "ryfg", "y": "tugh",
-        "u": "yijh", "i": "uokj", "o": "iplk",
-        "p": "ol", "a": "qwsz", "s": "awedxz",
-        "d": "serfcx", "f": "drtgcv", "g": "ftyhvb",
-        "h": "gyujnb", "j": "huiknm", "k": "jiolm",
-        "l": "kop", "z": "asx", "x": "zsdc",
-        "c": "xdfv", "v": "cfgb", "b": "vghn",
-        "n": "bhjm", "m": "njk",
-    ]
-}
-
-/// One merge/dedupe mechanism for every lane; the
-/// winner policy is a parameter (shuangpin lane
-/// order is priority: firstWins; quanpin lanes
-/// compete on score: maxWins, ties keep first).
-/// Was hand-written at nine sites, policy implicit.
-struct MergeTable<Key: Hashable, Value> {
-    enum Policy { case firstWins, maxWins }
-
-    private let policy: Policy
-    /// maxWins: new beats stored (strict >, ties
-    /// keep stored at every call site).
-    private let isBetter: (Value, Value) -> Bool
-    private var table: [Key: Value] = [:]
-    /// First-offer order for offer-ordered lanes.
-    private var order: [Key] = []
-
-    init(policy: Policy,
-         isBetter: @escaping (Value, Value) -> Bool
-             = { _, _ in false }) {
-        self.policy = policy
-        self.isBetter = isBetter
-    }
-
-    var count: Int { table.count }
-    var isEmpty: Bool { table.isEmpty }
-    var values: [Value] { Array(table.values) }
-    var entries: [(key: Key, value: Value)] {
-        table.map { (key: $0.key, value: $0.value) }
-    }
-    var orderedValues: [Value] {
-        order.compactMap { table[$0] }
-    }
-
-    mutating func reserveCapacity(_ capacity: Int) {
-        table.reserveCapacity(capacity)
-        order.reserveCapacity(capacity)
-    }
-
-    subscript(key: Key) -> Value? {
-        get { table[key] }
-        set {
-            if table[key] == nil, newValue != nil {
-                order.append(key)
-            }
-            table[key] = newValue
-        }
-    }
-
-    /// Offer a value; true when stored.
-    @discardableResult
-    mutating func offer(_ key: Key, _ value: Value) -> Bool {
-        if let existing = table[key] {
-            switch policy {
-            case .firstWins: return false
-            case .maxWins:
-                guard isBetter(value, existing) else {
-                    return false
-                }
-                table[key] = value
-                return true
-            }
-        }
-        table[key] = value
-        order.append(key)
-        return true
-    }
-
-    func contains(_ key: Key) -> Bool { table[key] != nil }
-}
-
 /// A learning mutation broadcast to registered
 /// caches. Each cache declares at registration
 /// which events stale it; learn sites only emit.
@@ -189,11 +102,7 @@ struct MergeTable<Key: Hashable, Value> {
 /// rows kept an old codeBoost until eviction, the
 /// best-sentence memo an old context boost).
 enum LearningEvent {
-    case code(code: String, word: String)
-    case phrase(code: String, text: String)
-    case context(String)          // contextKey
     case bigram(previous: String)
-    case learnedKeys(Set<String>) // quanpin pick
     /// Bulk drop, no single key to target (prune,
     /// migration, forget-word): every learning-
     /// derived cache clears whole. Rare, so the
@@ -286,17 +195,6 @@ final class CacheRegistry {
 
     func trimAll() {
         for entry in entries { entry.trim() }
-    }
-
-    var isEmpty: Bool {
-        entries.allSatisfy { $0.stats().count == 0 }
-    }
-
-    func isEmpty(group: String) -> Bool {
-        entries.allSatisfy {
-            !$0.groups.contains(group)
-                || $0.stats().count == 0
-        }
     }
 
     /// PerfLog cache line, from the same registry

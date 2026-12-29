@@ -367,7 +367,6 @@ var rerankWork: DispatchWorkItem?
     var resetPopupButton: UIButton?
     var resetPopupWord: String?
     var pendingTouchDownCount = 0
-    var candidateRefreshScheduled = false
     /// Last letter or delete. A landing within the window, or
     /// while a finger is still down, stores candidates but does
     /// not rebuild the strip. Estimate of key spacing, not a

@@ -257,8 +257,7 @@ extension KeyboardViewController {
                 // was dropped, not just that nothing kept
                 // (2026-12-18 log: xnzl returned=9 kept=0
                 // with no attribution).
-                var seenWords = MergeTable<String, Bool>(
-                    policy: .firstWins)
+                var seenWords: Set<String> = []
                 seenWords.reserveCapacity(fetched.count)
                 var droppedCompletions = 0
                 var firstDropped = ""
@@ -274,7 +273,7 @@ extension KeyboardViewController {
                         return nil
                     }
                     guard !item.word.isEmpty,
-                          seenWords.offer(item.word, true)
+                          seenWords.insert(item.word).inserted
                     else { return nil }
                     // Server score is not trusted as
                     // a price (ENGINE-DESIGN §3): it

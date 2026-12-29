@@ -520,7 +520,6 @@ extension KeyboardViewController {
         let nineSnapshot = isNineGrid
         let expandedSnapshot = candidateExpanded
         let filterSnapshot = expandFilterConsumed
-        candidateRefreshScheduled = true
         // Preview follows the buffer immediately. Candidates
         // catch up when this generation's search finishes.
         updateComposingPreview()
@@ -584,7 +583,6 @@ extension KeyboardViewController {
                 guard still == generation,
                       self.viewTreeBuilt, self.isOnScreen,
                       self.buffer == snapshot else { return }
-                self.candidateRefreshScheduled = false
                 self.dismissResetPopup()
                 self.candidates = result
                 if let preparedFull {
@@ -702,7 +700,6 @@ extension KeyboardViewController {
         candidateStateLock.lock()
         candidateGeneration &+= 1
         candidateStateLock.unlock()
-        candidateRefreshScheduled = false
         dismissResetPopup()
         // Already showing this buffer's result against the
         // current dictionary: recomputing on the main thread

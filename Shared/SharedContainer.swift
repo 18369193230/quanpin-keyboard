@@ -125,7 +125,10 @@ enum SharedContainer {
     /// these paths); refuses until the shared copies
     /// of every category exist.
     static func deleteLegacyFiles() {
-        guard isKeyboardProcess, isAvailable else { return }
+        guard isKeyboardProcess, isAvailable,
+              !Settings.defaults.bool(
+                  forKey: "legacy_files_deleted")
+        else { return }
         // Refuse to delete unless every category really is
         // in the shared container now.
         guard dictsPopulated(sharedURL("dicts")),

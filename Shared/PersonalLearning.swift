@@ -304,6 +304,15 @@ enum PersonalLearning {
     /// them in the user dictionary too.
     @discardableResult
     static func pruneFragments() -> [String] {
+        // One-time cleanup of the n-gram era:
+        // without the marker this scanned (and
+        // could mis-drop legitimate prefix-chain
+        // words) on every keyboard appear.
+        guard !Settings.defaults.bool(
+            forKey: "personal_fragments_pruned_v1")
+        else { return [] }
+        Settings.defaults.set(
+            true, forKey: "personal_fragments_pruned_v1")
         lock.lock()
         defer { lock.unlock() }
         var table = loadLocked()

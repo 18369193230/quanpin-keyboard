@@ -765,6 +765,13 @@ private struct HomeView: View {
                         checkDictionaryUpdates()
                     }
                     .disabled(dictionaryBusy)
+                    if !dictionaryMessage.isEmpty {
+                        Text(dictionaryProgressText.isEmpty
+                            ? dictionaryMessage
+                            : "\(dictionaryMessage) \(dictionaryProgressText)")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                     if dictionaries.isEmpty {
                         Text(dictionaryCatalogLoading
                             ? "正在获取词库目录…"

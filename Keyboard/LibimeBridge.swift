@@ -710,15 +710,6 @@ final class LibimeBridge {
         libimeTrimMemory()
     }
 
-    func trimCaches() {
-        // Hide trim must not destroy the engine:
-        // recreating it reloads dictionaries/LM and
-        // the first keystroke after appear pays it.
-        // Dictionaries/LM are mmap'd clean pages the
-        // OS reclaims itself; full pressure goes
-        // through clearCaches (drops mapped pages).
-    }
-
     func flushLearning() {
         lock.lock()
         defer { lock.unlock() }

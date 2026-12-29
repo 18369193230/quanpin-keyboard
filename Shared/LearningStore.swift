@@ -31,60 +31,6 @@ enum LearningStore {
             withIntermediateDirectories: true)
         return (try? data.write(to: url, options: .atomic)) != nil
     }
-    /// Bound a nested count table; true if pruned.
-    @discardableResult
-    static func pruneNested(
-        _ table: inout [String: [String: Int]],
-        leafCap: Int, keyCap: Int, keepKeys: Int
-    ) -> Bool {
-        var pruned = false
-        if table.values.reduce(0, { $0 + $1.count }) > leafCap {
-            pruned = true
-            for key in Array(table.keys) {
-                // Snapshot first: subscript-assign with
-                // RHS reading the same table is an
-                // overlapping modify/read access.
-                if let row = table[key] {
-                    table[key] = row.filter { $0.value >= 2 }
-                }
-                if table[key]?.isEmpty == true {
-                    table[key] = nil
-                }
-            }
-        }
-        // Hard leaf cap: filter>=2 alone left
-        // count>=2 leaves unbounded. Still over
-        // after filtering, drop lowest-count
-        // leaves to 3/4 cap (same keep-strongest
-        // shape as the key cap below).
-        if table.values.reduce(0, { $0 + $1.count })
-            > leafCap {
-            pruned = true
-            let target = leafCap * 3 / 4
-            var leaves: [(String, String, Int)] = []
-            for (key, row) in table {
-                for (word, count) in row {
-                    leaves.append((key, word, count))
-                }
-            }
-            leaves.sort { $0.2 > $1.2 }
-            var kept: [String: [String: Int]] = [:]
-            for (key, word, count)
-                in leaves.prefix(target) {
-                kept[key, default: [:]][word] = count
-            }
-            table = kept
-        }
-        if table.count > keyCap {
-            pruned = true
-            let sorted = table.sorted {
-                ($0.value.values.max() ?? 0)
-                    > ($1.value.values.max() ?? 0)
-            }
-            table = Dictionary(uniqueKeysWithValues: Array(sorted.prefix(keepKeys)))
-        }
-        return pruned
-    }
     /// Drop a word from every row (reset frequency).
     static func removeWord<V>(_ word: String, from table: inout [String: [String: V]]) {
         for key in Array(table.keys) {
