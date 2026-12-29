@@ -1540,8 +1540,6 @@ final class Engine {
         // which migration empties. Writing it per pick
         // grew a dead table (capped in prune, but pure
         // persist/encode cost).
-        cacheRegistry.invalidate(
-            .code(code: code, word: word))
         schedulePersist()
     }
 
@@ -1649,11 +1647,6 @@ final class Engine {
                 }
             }
             cacheRegistry.invalidate(.prune)
-        } else {
-            // Non-prune path too: bestSent carries the
-            // context boost and must drop (it used to
-            // survive until eviction on this branch).
-            cacheRegistry.invalidate(.context(context))
         }
         schedulePersist()
     }
@@ -1753,8 +1746,6 @@ final class Engine {
             }
             cacheRegistry.invalidate(.prune)
         }
-        cacheRegistry.invalidate(
-            .phrase(code: code, text: text))
         schedulePersist()
     }
 
