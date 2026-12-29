@@ -66,6 +66,16 @@ final class PersonalLearningTests: XCTestCase {
         PersonalLearning.clear()
     }
 
+    func testRecord_personalWordsGaugeNotCumulative() {
+        PersonalLearning.clear()
+        Settings.personalLearning = true
+        _ = PersonalLearning.record("测试词丙")
+        _ = PersonalLearning.record("测试词丙")
+        XCTAssertEqual(
+            PerfLog.counters["personalWords"], 1)
+        PersonalLearning.clear()
+    }
+
     func testRecord_switchOffRecordsNothing() {
         PersonalLearning.clear()
         Settings.personalLearning = false

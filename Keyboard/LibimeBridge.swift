@@ -163,6 +163,11 @@ private func libimeLearn(
     _ text: UnsafePointer<CChar>,
     _ preceding: UnsafePointer<CChar>)
 
+@_silgen_name("libime_add_user_word")
+private func libimeAddUserWord(
+    _ intendedCode: UnsafePointer<CChar>,
+    _ text: UnsafePointer<CChar>)
+
 @_silgen_name("libime_forget")
 private func libimeForget(_ text: UnsafePointer<CChar>)
 
@@ -302,6 +307,16 @@ final class LibimeBridge {
     private func configureLocked(
         dataDir: URL = LibimeBridge.engineDirectory
     ) -> Bool {
+        // Per-key callers: already configured with a
+        // dictionary means no Stamp/stat walk per
+        // query. Pack changes arrive via
+        // reloadIfDictionaryChanged / validateInstall
+        // (explicit dir), never silently here.
+        if configured,
+           dataDir == Self.engineDirectory,
+           libimeHasDictionary() != 0 {
+            return true
+        }
         let userDir = Self.userDirectory
         try? FileManager.default.createDirectory(
             at: userDir, withIntermediateDirectories: true)
@@ -536,9 +551,17 @@ final class LibimeBridge {
             guard let syllables =
                     PersonalLearning.syllables(for: word)
             else { continue }
-            learn(intendedCode:
-                    syllables.joined(separator: " "),
-                  text: word)
+            // User dictionary only: no history
+            // injection (rare-word lift, see bridge).
+            lock.lock()
+            configureLocked()
+            syllables.joined(separator: " ")
+                .withCString { code in
+                    word.withCString { text in
+                        libimeAddUserWord(code, text)
+                    }
+                }
+            lock.unlock()
             done.append(word)
         }
         if !done.isEmpty { flushLearning() }

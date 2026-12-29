@@ -206,9 +206,10 @@ enum PersonalLearning {
                     })
         }
         saveLocked(table)
-        PerfLog.recordCounters([
-            ("personalWords", table.count),
-            ("personalReady", ready.count)])
+        PerfLog.recordGauge(
+            "personalWords", table.count)
+        PerfLog.recordCounter(
+            "personalReady", by: ready.count)
         return ready
     }
 

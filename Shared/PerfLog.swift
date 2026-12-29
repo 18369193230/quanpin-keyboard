@@ -32,6 +32,16 @@ enum PerfLog {
         lock.lock(); defer { lock.unlock() }
         counters[name, default: 0] += by
     }
+    /// Gauge form: current value, not a delta.
+    /// Passing a table size to the cumulative
+    /// counters summed it per event (personalWords
+    /// read 24843 for a <=5000 table, 2026-12-29).
+    static func recordGauge(
+        _ name: String, _ value: Int
+    ) {
+        lock.lock(); defer { lock.unlock() }
+        counters[name] = value
+    }
     /// Batch form: one lock for a whole lane's
     static func recordCounters(
         _ entries: [(String, Int)]

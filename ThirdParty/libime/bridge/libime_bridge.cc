@@ -353,10 +353,19 @@ std::vector<std::string> ResolveCodeLocked(
     return {};
 }
 
+// history=true only for real picks. Personal-word
+// promotion and learning import add the word to
+// the user dictionary only: an isolated-word
+// history injection lifts rare words ~+3.3 log10
+// over common homophones (岐视 over 其实,
+// 2026-12-29 log), because history score is
+// frequency-blind. Dictionary = coverage,
+// history = usage (upstream division).
 void LearnLocked(
     const std::vector<std::string> &syllables,
     const std::string &text,
-    const std::string &preceding) {
+    const std::string &preceding,
+    bool history = true) {
     if (!g_ime || syllables.empty() ||
         syllables.size() != Utf8Length(text)) {
         return;
@@ -370,6 +379,10 @@ void LearnLocked(
             g_ime->dict()->addWord(
                 PinyinDictionary::UserDict, pinyin,
                 text, 0.0F);
+        }
+        if (!history) {
+            g_dirty_learning = true;
+            return;
         }
         auto encoded =
             PinyinEncoder::
@@ -440,12 +453,12 @@ int32_t libime_query_candidates(
         {limit, capacity, full_set ? 1600 : 80});
     PinyinContext ctx(g_ime.get());
     ctx.setUseShuangpin(quanpin == 0);
-    // Per-key typing, like the prototype eval: the
-    // decoder's incremental state is the measured
-    // path, and buffers are short.
-    for (char c : buffer) {
-        ctx.type(std::string(1, c));
-    }
+    // Type the whole buffer at once: typeImpl
+    // decodes on every call, so per-char typing
+    // re-decoded every prefix (compute p95 34ms,
+    // 2026-12-29 log). One call, identical
+    // candidates, ~5x faster offline.
+    ctx.type(buffer);
     int32_t count = 0;
     std::set<std::string> seen;
     std::map<int32_t, int32_t> rank_in_group;
@@ -542,6 +555,16 @@ void libime_learn(int32_t quanpin,
                 preceding ? preceding : "");
 }
 
+void libime_add_user_word(
+    const char *intended_code,
+    const char *text) {
+    if (!intended_code || !text || !*text) return;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_ime) return;
+    LearnLocked(SplitSyllables(intended_code),
+                text, "", /*history=*/false);
+}
+
 void libime_forget(const char *text) {
     if (!text || !*text) return;
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -582,14 +605,11 @@ int32_t libime_import_learning(const char *path) {
         if (syllables.size() != Utf8Length(text)) {
             continue;
         }
-        // Frequency only: pin judgement stays on
-        // the Swift learning tables. Cap the
-        // history repetitions so a long-lived
-        // table cannot flood the bigram store.
-        for (int i = 0;
-             i < std::min(commits, 5); ++i) {
-            LearnLocked(syllables, text, "");
-        }
+        (void)commits;
+        // User dictionary only, no history
+        // injection (see LearnLocked).
+        LearnLocked(syllables, text, "",
+                    /*history=*/false);
         ++imported;
     }
     SaveLearningLocked();
@@ -663,9 +683,7 @@ int32_t libime_sentence_aligns(const char *sentence,
     {
         PinyinContext ctx(g_ime.get());
         ctx.setUseShuangpin(quanpin == 0);
-        for (char c : buffer) {
-            ctx.type(std::string(1, c));
-        }
+        ctx.type(buffer);
         for (const auto &cand :
              ctx.candidatesToCursor()) {
             if (cand.toString() == text &&

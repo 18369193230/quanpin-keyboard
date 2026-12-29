@@ -55,6 +55,10 @@ void libime_learn(int32_t quanpin,
                   const char *intended_code,
                   const char *text,
                   const char *preceding);
+// Personal-word promotion: user dictionary only,
+// no history injection.
+void libime_add_user_word(
+    const char *intended_code, const char *text);
 void libime_forget(const char *text);
 // One-time learning import: TSV lines
 // "syllable syllable\ttext\tcommits".
