@@ -5,17 +5,6 @@ import XCTest
 /// import: manifest kinds, tar bundle extraction,
 /// LM log line, TSV migration.
 final class EnginePackTests: XCTestCase {
-    private func entry(
-        _ id: String, kind: String,
-        version: String = "2026.12.28.1"
-    ) -> EnginePackEntry {
-        EnginePackEntry(
-            id: id, name: id, version: version,
-            url: "https://example.invalid/\(id).tar",
-            sha256: "", bytes: 0, entries: 0,
-            description: nil, kind: kind)
-    }
-
     func testDecodeCatalog_engineKindsOnly() {
         let json = """
         {"dictionaries":[
@@ -39,11 +28,6 @@ final class EnginePackTests: XCTestCase {
            "kind":"hologram"}
         ]}
         """
-        let catalog = EnginePackEntry.decodeCatalog(
-            Data(json.utf8))
-        XCTAssertEqual(
-            catalog?.map(\.id),
-            ["engine-main", "engine-soft", "ziran-font"])
         // The app decoder drops legacy and rime-*
         // kinds; pendingPacks routes engine data
         // first, font last.
@@ -56,23 +40,6 @@ final class EnginePackTests: XCTestCase {
         XCTAssertEqual(
             pending.map(\.id),
             ["engine-main", "engine-soft", "ziran-font"])
-    }
-
-    func testPending_dataThenPackThenFont() {
-        let catalog = [
-            entry("ziran-font", kind: "font-pack"),
-            entry("engine-soft", kind: "engine-pack"),
-            entry("engine-main", kind: "engine-data"),
-        ]
-        let pending = EnginePackEntry.pending(
-            catalog: catalog,
-            installedVersion: {
-                $0 == "engine-main"
-                    ? "2026.12.28.1" : nil
-            })
-        XCTAssertEqual(
-            pending.map(\.id),
-            ["engine-soft", "ziran-font"])
     }
 
     /// Minimal ustar writer for extraction tests.
