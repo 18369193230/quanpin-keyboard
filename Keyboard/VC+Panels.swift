@@ -1336,20 +1336,18 @@ extension KeyboardViewController {
         return verticalStack([row1, row2, row3, bottom])
     }
 
-    /// Nine-grid （九宫格） home panel. Native iOS
-    /// proportions (user reference 2026-12-29) with
-    /// the left column replaced by a scrollable
-    /// punctuation strip, like the number pad's
-    /// left column (user 2026-12-29: 左侧1/重输/表情
-    /// 换成标点符号可上下滑动）:
-    ///   标点列 ABC DEF GHI 删除
-    ///   标点列 JKL MNO PQRS 符号
-    ///   标点列 TUV WXYZ 选拼音 换行（两行高）
-    ///   123    空格（两列宽） 拼  ↑
-    /// The strip's first key ， doubles as the 分词
-    /// separator while composing. 重输 is the
-    /// delete key's swipe-up (clears composition);
-    /// emoji lives in the top bar. Same total
+    /// Nine-grid （九宫格） home panel, user-fixed
+    /// layout (2026-12-29):
+    ///   ， #?!  ABC  DEF  删除
+    ///   。 GHI  JKL  MNO  符号
+    ///   ？ PQRS TUV  WXYZ 0
+    ///   123 空格（两列） 拼音 换行
+    /// Left column is a scrollable punctuation
+    /// strip (， 。 ？ first, more below), like the
+    /// number pad's left column; its first key ，
+    /// doubles as the 分词 separator while
+    /// composing. #?! taps # and long-press picks
+    /// # ? !. 拼音 is the 中英 toggle. Same total
     /// height as the full keyboard.
     private func buildNineGrid() -> UIView {
         func sideKey(_ title: String, fontSize: CGFloat = 17,
@@ -1358,7 +1356,6 @@ extension KeyboardViewController {
             functionKey(title, fontSize: fontSize,
                         action: action)
         }
-        // Scrollable punctuation column, rows 1-3.
         let punctuations = ["，", "。", "？", "！", "、",
                             "；", "：", "…", "—", "·",
                             "“", "”", "‘", "’", "（",
@@ -1378,8 +1375,6 @@ extension KeyboardViewController {
             key.onTap = { [weak self] in
                 guard let self else { return }
                 self.feedback()
-                // ， while composing is the syllable
-                // separator (native 1-key behaviour).
                 if index == 0, !self.buffer.isEmpty {
                     guard !self.buffer.hasSuffix("'"),
                           self.buffer.count < 36
@@ -1410,6 +1405,21 @@ extension KeyboardViewController {
         leftStack.widthAnchor.constraint(
             equalToConstant: 68).isActive = true
 
+        let hashKey = sideKey("#?!", fontSize: 16) {
+            [weak self] in
+            guard let self else { return }
+            self.commitBuffer()
+            self.textDocumentProxy.insertText("#")
+            self.refreshTopBar()
+        }
+        hashKey.longPressOptions = ["#", "?", "!"]
+        hashKey.onPickOption = { [weak self] option in
+            guard let self else { return }
+            self.feedback()
+            self.commitBuffer()
+            self.textDocumentProxy.insertText(option)
+            self.refreshTopBar()
+        }
         let symbols = sideKey("符号", fontSize: 16) {
             [weak self] in
             guard let self else { return }
@@ -1417,56 +1427,47 @@ extension KeyboardViewController {
             self.showPanel(.symbols)
         }
         symbols.firesOnTouchDown = true
-        let selectPinyin = sideKey("选拼音", fontSize: 16) {
+        let zero = sideKey("0", fontSize: 20) {
             [weak self] in
-            self?.expandZoneTapped()
+            guard let self else { return }
+            self.commitBuffer()
+            self.textDocumentProxy.insertText("0")
+            self.refreshTopBar()
         }
-        let row1 = rowStack([nineKey("ABC", digit: "2"),
+        let row1 = rowStack([hashKey,
+                             nineKey("ABC", digit: "2"),
                              nineKey("DEF", digit: "3"),
-                             nineKey("GHI", digit: "4"),
                              makeDeleteKey()])
         row1.distribution = .fillEqually
-        let row2 = rowStack([nineKey("JKL", digit: "5"),
+        let row2 = rowStack([nineKey("GHI", digit: "4"),
+                             nineKey("JKL", digit: "5"),
                              nineKey("MNO", digit: "6"),
-                             nineKey("PQRS", digit: "7"),
                              symbols])
         row2.distribution = .fillEqually
-        let row3 = rowStack([nineKey("TUV", digit: "8"),
+        let row3 = rowStack([nineKey("PQRS", digit: "7"),
+                             nineKey("TUV", digit: "8"),
                              nineKey("WXYZ", digit: "9"),
-                             selectPinyin])
+                             zero])
         row3.distribution = .fillEqually
         let space = makeSpaceKey(title: "空格")
-        let toggle = makeToggleKey(width: nil)
-        let row4 = rowStack([space, toggle])
+        let toggle = makeToggleKey(
+            width: nil, titleOverride: "拼音")
+        let returnKey = makeReturnKey(width: nil)
+        let row4 = rowStack([space, toggle, returnKey])
+        toggle.widthAnchor.constraint(
+            equalTo: returnKey.widthAnchor).isActive = true
         // Space spans two columns plus the gap.
         space.widthAnchor.constraint(
             equalTo: toggle.widthAnchor,
             multiplier: 2, constant: 5).isActive = true
-        let bottomLeft = UIStackView(
-            arrangedSubviews: [row3, row4])
-        bottomLeft.axis = .vertical
-        bottomLeft.spacing = 10
-        bottomLeft.distribution = .fillEqually
-        let returnKey = makeReturnKey(width: nil)
-        let bottom = rowStack([bottomLeft, returnKey])
-        // Return is one column: left block is three
-        // columns plus two 5pt gaps.
-        returnKey.widthAnchor.constraint(
-            equalTo: bottomLeft.widthAnchor,
-            multiplier: 1.0 / 3.0, constant: -10.0 / 3.0)
-            .isActive = true
         let rightStack = UIStackView(
-            arrangedSubviews: [row1, row2, bottom])
+            arrangedSubviews: [row1, row2, row3, row4])
         rightStack.axis = .vertical
         rightStack.spacing = 10
-        row2.heightAnchor.constraint(
-            equalTo: row1.heightAnchor).isActive = true
-        bottom.heightAnchor.constraint(
-            equalTo: row1.heightAnchor,
-            multiplier: 2, constant: 10).isActive = true
+        rightStack.distribution = .fillEqually
         // 123 lines up with the bottom row.
         numbers.heightAnchor.constraint(
-            equalTo: row1.heightAnchor).isActive = true
+            equalTo: row4.heightAnchor).isActive = true
         let outer = rowStack([leftStack, rightStack])
         outer.isLayoutMarginsRelativeArrangement = true
         outer.layoutMargins = UIEdgeInsets(
