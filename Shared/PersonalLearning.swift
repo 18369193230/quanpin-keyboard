@@ -66,8 +66,8 @@ enum PersonalLearning {
     {
         let text = String(line)
         let ns = text as NSString
-        let locale = CFLocaleCreate(
-            nil, "zh_CN" as CFString)
+        let locale = Locale(
+            identifier: "zh_CN") as CFLocale
         guard let tokenizer =
             CFStringTokenizerCreate(
                 nil, text as CFString,
