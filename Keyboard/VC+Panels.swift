@@ -1339,9 +1339,9 @@ extension KeyboardViewController {
     /// Nine-grid （九宫格） home panel, user-fixed
     /// layout (2026-12-29):
     ///   ， #?!  ABC  DEF  删除
-    ///   。 GHI  JKL  MNO  换行（两行高）
-    ///   ？ PQRS TUV  WXYZ  ↑
-    ///   123 空格（两列） 拼音 0
+    ///   。 GHI  JKL  MNO  0
+    ///   ？ PQRS TUV  WXYZ 换行┐
+    ///   123 空格 拼音 换行（L形大键，右侧+底栏右）
     /// Left column is a scrollable punctuation
     /// strip (， 。 ？ first, more below), like the
     /// number pad's left column; its first key ，
@@ -1427,54 +1427,85 @@ extension KeyboardViewController {
         row1.distribution = .fillEqually
         let row2 = rowStack([nineKey("GHI", digit: "4"),
                              nineKey("JKL", digit: "5"),
-                             nineKey("MNO", digit: "6")])
+                             nineKey("MNO", digit: "6"),
+                             zero])
         row2.distribution = .fillEqually
         let row3 = rowStack([nineKey("PQRS", digit: "7"),
                              nineKey("TUV", digit: "8"),
                              nineKey("WXYZ", digit: "9")])
         row3.distribution = .fillEqually
+        // L-shaped return: vertical segment at row 3
+        // right, horizontal segment spanning the
+        // bottom row's right two columns, joined by
+        // a filler over the row gap so it reads as
+        // one key. Title lives on the bottom segment
+        // (makeReturnKey, so 发送/搜索 still update).
+        let returnVertical = sideKey("", fontSize: 17) {
+            [weak self] in self?.returnTapped()
+        }
+        returnVertical.onLongPress = { [weak self] in
+            self?.newlineTapped()
+        }
+        returnVertical.layer.maskedCorners = [
+            .layerMinXMinYCorner, .layerMaxXMinYCorner]
+        let lower = rowStack([row3, returnVertical])
+        returnVertical.widthAnchor.constraint(
+            equalTo: row3.widthAnchor,
+            multiplier: 1.0 / 3.0, constant: -10.0 / 3.0)
+            .isActive = true
         let space = makeSpaceKey(title: "空格")
         let toggle = makeToggleKey(
             width: nil, titleOverride: "拼音")
-        let row4 = rowStack([space, toggle])
-        // Space spans two columns plus the gap.
-        space.widthAnchor.constraint(
+        let returnKey = makeReturnKey(width: nil)
+        returnKey.layer.maskedCorners = [
+            .layerMinXMinYCorner, .layerMinXMaxYCorner,
+            .layerMaxXMaxYCorner]
+        let row4 = rowStack([space, toggle, returnKey])
+        toggle.widthAnchor.constraint(
+            equalTo: space.widthAnchor).isActive = true
+        // Bottom segment spans two columns plus gap.
+        returnKey.widthAnchor.constraint(
             equalTo: toggle.widthAnchor,
             multiplier: 2, constant: 5).isActive = true
-        let lowerLeft = UIStackView(
-            arrangedSubviews: [row2, row3, row4])
-        lowerLeft.axis = .vertical
-        lowerLeft.spacing = 10
-        lowerLeft.distribution = .fillEqually
-        // Tall return over rows 2-3, 0 bottom right.
-        let returnKey = makeReturnKey(width: nil)
-        let rightColumn = UIStackView(
-            arrangedSubviews: [returnKey, zero])
-        rightColumn.axis = .vertical
-        rightColumn.spacing = 10
-        zero.heightAnchor.constraint(
-            equalTo: row4.heightAnchor).isActive = true
-        returnKey.heightAnchor.constraint(
-            equalTo: row4.heightAnchor,
-            multiplier: 2, constant: 10).isActive = true
-        let lower = rowStack([lowerLeft, rightColumn])
-        // Right column is one column: left block is
-        // three columns plus two 5pt gaps.
-        rightColumn.widthAnchor.constraint(
-            equalTo: lowerLeft.widthAnchor,
-            multiplier: 1.0 / 3.0, constant: -10.0 / 3.0)
-            .isActive = true
         let rightStack = UIStackView(
-            arrangedSubviews: [row1, lower])
+            arrangedSubviews: [row1, row2, lower, row4])
         rightStack.axis = .vertical
         rightStack.spacing = 10
-        lower.heightAnchor.constraint(
-            equalTo: row1.heightAnchor,
-            multiplier: 3, constant: 20).isActive = true
+        rightStack.distribution = .fillEqually
         // 123 lines up with the bottom row.
         numbers.heightAnchor.constraint(
             equalTo: row4.heightAnchor).isActive = true
-        let outer = rowStack([leftStack, rightStack])
+        let rightBlock = UIView()
+        rightStack.translatesAutoresizingMaskIntoConstraints
+            = false
+        rightBlock.addSubview(rightStack)
+        NSLayoutConstraint.activate([
+            rightStack.topAnchor.constraint(
+                equalTo: rightBlock.topAnchor),
+            rightStack.bottomAnchor.constraint(
+                equalTo: rightBlock.bottomAnchor),
+            rightStack.leadingAnchor.constraint(
+                equalTo: rightBlock.leadingAnchor),
+            rightStack.trailingAnchor.constraint(
+                equalTo: rightBlock.trailingAnchor),
+        ])
+        let returnFiller = UIView()
+        returnFiller.backgroundColor = functionKeyColor
+        returnFiller.isUserInteractionEnabled = false
+        returnFiller.translatesAutoresizingMaskIntoConstraints
+            = false
+        rightBlock.addSubview(returnFiller)
+        NSLayoutConstraint.activate([
+            returnFiller.leadingAnchor.constraint(
+                equalTo: returnVertical.leadingAnchor),
+            returnFiller.trailingAnchor.constraint(
+                equalTo: returnVertical.trailingAnchor),
+            returnFiller.topAnchor.constraint(
+                equalTo: returnVertical.bottomAnchor),
+            returnFiller.bottomAnchor.constraint(
+                equalTo: returnKey.topAnchor),
+        ])
+        let outer = rowStack([leftStack, rightBlock])
         outer.isLayoutMarginsRelativeArrangement = true
         outer.layoutMargins = UIEdgeInsets(
             top: 4, left: 6, bottom: 6, right: 6)

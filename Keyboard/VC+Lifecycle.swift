@@ -853,6 +853,8 @@ extension KeyboardViewController {
         candidatesBuffer = nil
         candidateExpanded = false
         expandFilterConsumed = 0
+        expandFilterSyllable = ""
+        expandFilterSyllableIndex = -1
         composingHostContext = nil
         assocSuggestions = []
         llmMarkedWords = []

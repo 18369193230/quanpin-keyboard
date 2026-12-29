@@ -326,6 +326,12 @@ var rerankWork: DispatchWorkItem?
     var candidateExpanded = false
     var expandSingleOnly = false
     var expandFilterConsumed = 0  // 0 = all
+    /// Nine-grid sidebar syllable filter: which
+    /// reading of the boundary at this index
+    /// (wang vs yang vs zang for 9264); "" = any.
+    var expandFilterSyllable = ""
+    var expandFilterSyllableIndex = -1
+    var expandLastFilterSyllable = ""
     var expandSignature = ""
     /// Lazy grid materialisation continuation: cells
     /// beyond the initial budget are built only when

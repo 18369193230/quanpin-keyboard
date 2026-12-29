@@ -6,6 +6,17 @@ extension KeyboardViewController {
 
     @objc private func expandSidebarTapped(_ sender: UIButton) {
         expandFilterConsumed = sender.tag
+        // "index|syllable" for a nine-grid reading
+        // filter; empty for 全部 / plain boundaries.
+        let parts = (sender.accessibilityValue ?? "")
+            .split(separator: "|", maxSplits: 1)
+        if parts.count == 2, let index = Int(parts[0]) {
+            expandFilterSyllableIndex = index
+            expandFilterSyllable = String(parts[1])
+        } else {
+            expandFilterSyllableIndex = -1
+            expandFilterSyllable = ""
+        }
         refreshTopBar()
     }
 
@@ -332,7 +343,7 @@ extension KeyboardViewController {
         // do not reflow on rotation/resize by
         // themselves (the stack did); a width change
         // must rebuild the packing.
-        let signature = "\(buffer)|\(expandSingleOnly)|\(expandFilterConsumed)|\(candidates.count)|\(headSignature)|\(expandFullCacheKey)|\(Int(view.bounds.width))"
+        let signature = "\(buffer)|\(expandSingleOnly)|\(expandFilterConsumed)|\(expandFilterSyllableIndex):\(expandFilterSyllable)|\(candidates.count)|\(headSignature)|\(expandFullCacheKey)|\(Int(view.bounds.width))"
         guard signature != expandSignature else { return }
         // Scroll policy for the rebuild below: a fresh expansion
         // (signature was cleared while hidden), a syllable-filter
@@ -343,12 +354,14 @@ extension KeyboardViewController {
         // resetting on every keystroke threw them back to row one.
         let resetExpandScroll = expandSignature.isEmpty
             || expandFilterConsumed != expandLastFilterConsumed
+            || expandFilterSyllable != expandLastFilterSyllable
             || expandSingleOnly != expandLastSingleOnly
             || expandResetPending
         expandResetPending = false
         let previousExpandOffsetY = expandScroll.contentOffset.y
         expandSignature = signature
         expandLastFilterConsumed = expandFilterConsumed
+        expandLastFilterSyllable = expandFilterSyllable
         expandLastSingleOnly = expandSingleOnly
         view.bringSubviewToFront(expandOverlay)
         // Sub-stage accounting (teardown/prep/cells):
@@ -418,20 +431,53 @@ extension KeyboardViewController {
         } else {
             boundaries = []
         }
-        let syllables = isQuanpin
-            ? boundaries.map(\.title)
-            : pairs.map { PinyinDisplay.fullPinyin(for: $0) }
-        let sidebarItems = ["全部"] + syllables
+        // Sidebar entries: 全部, then per boundary.
+        // Nine-grid boundaries expand to every
+        // reading of that digit segment (9264 shows
+        // wang/yang/zang, not just the top wang),
+        // each filtering by syllable identity --
+        // same consumed length, different reading.
+        var sidebarEntries: [(title: String, consumed: Int,
+                              syllable: String, index: Int)]
+            = [("全部", 0, "", -1)]
+        if isQuanpin && isNineGrid && !boundaries.isEmpty {
+            let alternatives = LibimeBridge.nineAlternatives(
+                boundaries: boundaries, buffer: buffer,
+                intendedCodes: (candidates + expandFullCache)
+                    .map(\.intendedCode))
+            for (index, boundary) in boundaries.enumerated() {
+                for syllable in alternatives[index] {
+                    sidebarEntries.append(
+                        (syllable, boundary.consumed,
+                         syllable, index))
+                }
+            }
+        } else if isQuanpin {
+            for (index, boundary) in boundaries.enumerated() {
+                sidebarEntries.append(
+                    (boundary.title, boundary.consumed, "", index))
+            }
+        } else {
+            for (index, pair) in pairs.enumerated() {
+                sidebarEntries.append(
+                    (PinyinDisplay.fullPinyin(for: pair),
+                     (index + 1) * 2, "", index))
+            }
+        }
         let sidebarItemHeight: CGFloat = 42
-        for (itemIndex, title) in sidebarItems.enumerated() {
-            let consumed = isQuanpin
-                ? (itemIndex == 0 ? 0
-                   : boundaries[itemIndex - 1].consumed)
-                : itemIndex * 2
+        for (itemIndex, entry) in sidebarEntries.enumerated() {
+            let title = entry.title
+            let consumed = entry.consumed
             let button = nextExpandSidebarButton()
             button.setTitle(title, for: .normal)
             button.tag = consumed
-            button.backgroundColor = expandFilterConsumed == consumed
+            button.accessibilityValue = entry.syllable.isEmpty
+                ? "" : "\(entry.index)|\(entry.syllable)"
+            let selected = expandFilterConsumed == consumed
+                && expandFilterSyllable == entry.syllable
+                && (entry.syllable.isEmpty
+                    || expandFilterSyllableIndex == entry.index)
+            button.backgroundColor = selected
                 ? UIColor.systemGray4
                 : UIColor(white: 0, alpha: 0.01)
             button.frame = CGRect(
@@ -441,7 +487,7 @@ extension KeyboardViewController {
         }
         expandSidebar.contentSize = CGSize(
             width: 64,
-            height: CGFloat(sidebarItems.count) * sidebarItemHeight)
+            height: CGFloat(sidebarEntries.count) * sidebarItemHeight)
         // Keep the scroll position across rebuilds (e.g. after
         // tapping a syllable filter), clamped to the new content.
         let maxSidebarOffset = max(
@@ -488,6 +534,19 @@ extension KeyboardViewController {
                 }
             prepareExpandFullAsync(
                 key: fullKey, filterBuffer: filterBuffer)
+        }
+        // Nine-grid reading filter: keep only
+        // candidates whose syllable at the filtered
+        // boundary is the picked reading.
+        if !expandFilterSyllable.isEmpty,
+           expandFilterSyllableIndex >= 0 {
+            baseCandidates = baseCandidates.filter { candidate in
+                let syllables = candidate.intendedCode
+                    .split(separator: " ").map(String.init)
+                return syllables.count > expandFilterSyllableIndex
+                    && syllables[expandFilterSyllableIndex]
+                        == expandFilterSyllable
+            }
         }
         // Same cloud merge as the strip (unfiltered grid
         // only): the full set is engine-only, so without

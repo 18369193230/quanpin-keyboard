@@ -454,6 +454,8 @@ extension KeyboardViewController {
         feedback()
         candidateExpanded.toggle()
         expandFilterConsumed = 0
+        expandFilterSyllable = ""
+        expandFilterSyllableIndex = -1
         refreshTopBar()
     }
 

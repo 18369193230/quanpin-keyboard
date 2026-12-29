@@ -55,6 +55,25 @@ final class NineGridTests: XCTestCase {
             intendedCode: "", buffer: "64").isEmpty)
     }
 
+    func testNineAlternatives_ambiguousSyllable_allReadings() {
+        // 9264: wang/yang/zang all read the digits;
+        // sidebar must list every reading, top first.
+        let alternatives = LibimeBridge.nineAlternatives(
+            boundaries: [("wang", 4)], buffer: "9264",
+            intendedCodes: ["wang", "yang", "zang",
+                            "wang", "xian"])
+        XCTAssertEqual(alternatives, [["wang", "yang", "zang"]])
+    }
+
+    func testNineAlternatives_multiSyllable_perBoundary() {
+        let alternatives = LibimeBridge.nineAlternatives(
+            boundaries: [("ni", 2), ("hao", 5)],
+            buffer: "64426",
+            intendedCodes: ["ni hao", "mi hao", "ni gao"])
+        XCTAssertEqual(alternatives,
+                       [["ni", "mi"], ["hao", "gao"]])
+    }
+
     func testQuanpinLayout_roundtrip_normalised() {
         let before = Settings.quanpinLayout
         defer { Settings.quanpinLayout = before }

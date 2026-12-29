@@ -548,6 +548,40 @@ final class LibimeBridge {
         return out
     }
 
+    /// All syllables that can read each boundary
+    /// segment of a nine-grid buffer, from candidate
+    /// intended codes: 9264 -> [wang, yang, zang...],
+    /// not just the top candidate's wang. Boundary
+    /// title first, then candidate order, capped.
+    static func nineAlternatives(
+        boundaries: [(title: String, consumed: Int)],
+        buffer: String,
+        intendedCodes: [String]
+    ) -> [[String]] {
+        let chars = Array(buffer)
+        return boundaries.enumerated().map { index, boundary in
+            let start = index == 0
+                ? 0 : boundaries[index - 1].consumed
+            let segment = String(
+                chars[start..<min(boundary.consumed,
+                                  chars.count)])
+                .replacingOccurrences(of: "'", with: "")
+            var out = [boundary.title]
+            for code in intendedCodes {
+                let syllables = code.split(separator: " ")
+                    .map(String.init)
+                guard syllables.count > index else { continue }
+                let syllable = syllables[index]
+                guard ninePattern(syllable) == segment,
+                      !out.contains(syllable)
+                else { continue }
+                out.append(syllable)
+                if out.count >= 16 { break }
+            }
+            return out
+        }
+    }
+
     func segmentBoundaries(
         for buffer: String,
         nineGrid: Bool = false
