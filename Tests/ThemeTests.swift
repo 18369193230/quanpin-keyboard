@@ -83,9 +83,9 @@ final class ThemeTests: XCTestCase {
         XCTAssertTrue(ThemeStore.isCurrent(
             pack("typewriter-blue", "1")))
         XCTAssertTrue(ThemeStore.isVersion(
-            "2026.12.30.11", atLeast: "2026.12.30.9"))
+            "2026.12.30.13", atLeast: "2026.12.30.9"))
         XCTAssertFalse(ThemeStore.isVersion(
-            "2026.12.30.9", atLeast: "2026.12.30.11"))
+            "2026.12.30.9", atLeast: "2026.12.30.13"))
     }
 
     func testDecodeManifest_themeRowsOnly() {

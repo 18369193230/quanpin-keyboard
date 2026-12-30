@@ -64,18 +64,24 @@ enum KeyStyle {
     /// System dark mode, set by the controller in
     /// applyAppearanceSetting (and on trait change).
     /// The typewriter skin follows it: light grey
-    /// body by day, dark body at night, black caps
-    /// both ways (reference 2026-12-30), chrome rings
+    /// body by day, dark body at night, white caps
+    /// by day and black caps at night (user
+    /// 2026-12-30), chrome rings
     /// and bright steel rods at night.
     static var darkMode = false
     static var capColor: UIColor {
-        themed("cap", UIColor(
-            red: 0.105, green: 0.11,
-            blue: 0.115, alpha: 1))
+        themed("cap", darkMode
+            ? UIColor(red: 0.105, green: 0.11,
+                      blue: 0.115, alpha: 1)
+            : UIColor(red: 0.95, green: 0.94,
+                      blue: 0.905, alpha: 1))
     }
     static var capPressedColor: UIColor {
-        UIColor(red: 0.20, green: 0.20,
-                blue: 0.21, alpha: 1)
+        darkMode
+            ? UIColor(red: 0.20, green: 0.20,
+                      blue: 0.21, alpha: 1)
+            : UIColor(red: 0.85, green: 0.84,
+                      blue: 0.80, alpha: 1)
     }
     static var metalColor: UIColor {
         themed("metal", darkMode
@@ -97,8 +103,8 @@ enum KeyStyle {
         themed("rod", darkMode
             ? UIColor(red: 0.62, green: 0.64,
                       blue: 0.66, alpha: 1)
-            : UIColor(red: 0.14, green: 0.145,
-                      blue: 0.15, alpha: 1))
+            : UIColor(red: 0.27, green: 0.28,
+                      blue: 0.30, alpha: 1))
     }
     /// Typewriter rod hook: the mechanism underlay
     /// registers here to lift the pressed letter's
@@ -167,9 +173,11 @@ enum KeyStyle {
                       blue: 0.82, alpha: 1))
     }
     static var glyphColor: UIColor {
-        themed("glyph", UIColor(
-            red: 0.91, green: 0.875,
-            blue: 0.785, alpha: 1))
+        themed("glyph", darkMode
+            ? UIColor(red: 0.91, green: 0.875,
+                      blue: 0.785, alpha: 1)
+            : UIColor(red: 0.13, green: 0.13,
+                      blue: 0.14, alpha: 1))
     }
     /// Paper-texture body: one 160pt tile generated
     /// once and tiled as a pattern colour; no image
@@ -433,11 +441,9 @@ final class TypewriterCapLayer: CAShapeLayer {
 /// little. One thin steel rod behind every key
 /// cap, continuous through the row gaps, never
 /// over the cap face (no fork/axle on the cap:
-/// that covered the shuangpin hint). Horizontal
-/// link pins sit in the gaps between caps
-/// (clearest beside M in the reference), ends
-/// hidden behind the caps, rod through the pin
-/// centre. Space bar gets two spring hinges.
+/// that covered the shuangpin hint). Hinge
+/// knuckles sit on the rods in the middle-row
+/// cap gaps (barrel + grooves + rivet). Space bar gets two spring hinges.
 /// Drawn behind the caps; static except the
 /// pressed rod overlay. No touch.
 final class TypewriterMechanismView: UIView {
@@ -657,45 +663,52 @@ final class TypewriterMechanismView: UIView {
                 ? f.maxY - 2 : f.maxY + 20
             vRod(x: f.midX, y0: f.midY, y1: end)
         }
-        // Link pins in every gap between caps
-        // (clearest beside M / between C-V in the
-        // reference), ends hidden behind the caps,
-        // rivet in the middle. Top row has none
-        // visible in the preview. Removing these
-        // to row ends only (1.0.118) was one of
-        // the device/preview gaps.
+        // Hinge knuckles on the rods in the cap
+        // gaps of the middle rows (reference zoom
+        // 2026-12-30, user correction): a short
+        // vertical barrel with segment grooves and
+        // a centre rivet, clearest left of A/Z and
+        // between C-V. Top and bottom rows have
+        // none visible.
         let rows = Dictionary(grouping: frames) {
             Int(($0.midY / 10).rounded())
         }
         let topMidY = frames.map(\.midY).min() ?? 0
-        let pinW = KeyStyle.param("pinWidth", 8)
-        let pinDrop = KeyStyle.param("pinDrop", 4)
         for (_, row) in rows {
             let sorted = row.sorted { $0.midX < $1.midX }
             guard sorted.count > 2,
                   sorted[0].midY - topMidY > 10,
                   sorted[0].midY < bottomMidY - 10
             else { continue }
-            let y = sorted[0].midY + pinDrop
-            // Preview link traces: a small pin in
-            // every cap gap (clearest beside M and
-            // between C/V), ends hidden behind the
-            // caps. Big row-end-only pins (pinWidth
-            // 16) read as horizontal bars on device.
-            let pinX = [sorted[0].minX - 2,
-                        sorted[sorted.count - 1].maxX + 2]
-            for x in pinX {
-                let pin = UIBezierPath(
+            let y = sorted[0].midY
+            var hingeX = [sorted[0].minX - 3,
+                          sorted[sorted.count - 1].maxX + 3]
+            for i in 0..<(sorted.count - 1) {
+                hingeX.append(
+                    (sorted[i].maxX
+                        + sorted[i + 1].minX) / 2)
+            }
+            for x in hingeX {
+                let barrel = UIBezierPath(
                     roundedRect: CGRect(
-                        x: x - pinW / 2, y: y - 1.3,
-                        width: pinW, height: 2.6),
-                    cornerRadius: 1.3)
-                KeyStyle.metalColor.setFill()
-                pin.fill()
+                        x: x - 2.6, y: y - 7,
+                        width: 5.2, height: 14),
+                    cornerRadius: 2.6)
+                rod.withAlphaComponent(0.95).setFill()
+                barrel.fill()
+                for gy in [y - 2.4, y + 2.4] {
+                    let groove = UIBezierPath()
+                    groove.move(to: CGPoint(
+                        x: x - 2.6, y: gy))
+                    groove.addLine(to: CGPoint(
+                        x: x + 2.6, y: gy))
+                    stroke(groove,
+                           KeyStyle.paperColor, 1)
+                }
                 let rivet = UIBezierPath(ovalIn: CGRect(
-                    x: x - 0.9, y: y - 0.9,
-                    width: 1.8, height: 1.8))
-                rod.setFill()
+                    x: x - 1.1, y: y - 1.1,
+                    width: 2.2, height: 2.2))
+                KeyStyle.holeRodColor.setFill()
                 rivet.fill()
             }
         }
@@ -717,17 +730,26 @@ final class TypewriterMechanismView: UIView {
             }
             let holeTop = KeyStyle.param("holeTop", 4)
             for x in hairpinX {
-                vRod(x: x, y0: holeTop + 2,
-                     y1: bottomMidY - 16)
-                // Slot in the rod head.
+                // Slot recessed in the body behind
+                // the rod (reference zoom
+                // 2026-12-30): black long slot,
+                // wider than the rod and offset
+                // right; the rod slides in front
+                // of it, head inside the slot.
                 let slot = UIBezierPath(
                     roundedRect: CGRect(
-                        x: x - 0.9, y: holeTop + 3,
-                        width: 1.8, height: 8),
-                    cornerRadius: 0.9)
-                UIColor(white: 0, alpha: dark ? 0.55 : 0.85)
+                        x: x - 2.5, y: holeTop,
+                        width: 5, height: 23),
+                    cornerRadius: 2.5)
+                UIColor(white: dark ? 0.20 : 0.16,
+                        alpha: 0.95)
                     .setFill()
                 slot.fill()
+                // Metal rim so the slot reads on
+                // the dark night body too.
+                stroke(slot, KeyStyle.metalColor, 1)
+                vRod(x: x, y0: holeTop + 11,
+                     y1: bottomMidY - 16)
             }
         }
         // Under-space spring hinges (reference zoom
