@@ -112,7 +112,7 @@ final class NineGridReturnBlock: UIView {
                 : fillColor)
                 .resolvedColor(with: traitCollection)
                 .cgColor
-        shape.lineWidth = KeyStyle.typewriter ? 1.5 : 0.5
+        shape.lineWidth = KeyStyle.typewriter ? 3 : 0.5
         shape.strokeColor = KeyStyle.typewriter
             ? KeyStyle.metalColor.cgColor
             : UIColor(white: 1,
@@ -1498,7 +1498,39 @@ extension KeyboardViewController {
             self.commitBuffer()
             self.showPanel(.numbers)
         }
-        return verticalStack([row1, row2, row3, bottom])
+        // Typewriter rod underlay behind the caps
+        // (hidden under the default theme); refresh
+        // reserves the rod-tip strip above row 1.
+        let stack = verticalStack([row1, row2, row3, bottom])
+        let container = UIView()
+        let mechanism = TypewriterMechanismView()
+        mechanism.refresh()
+        container.addSubview(mechanism)
+        container.addSubview(stack)
+        mechanism.translatesAutoresizingMaskIntoConstraints = false
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let stackTop = stack.topAnchor.constraint(
+            equalTo: container.topAnchor)
+        mechanism.stackTopConstraint = stackTop
+        NSLayoutConstraint.activate([
+            mechanism.topAnchor.constraint(
+                equalTo: container.topAnchor),
+            mechanism.bottomAnchor.constraint(
+                equalTo: container.bottomAnchor),
+            mechanism.leadingAnchor.constraint(
+                equalTo: container.leadingAnchor),
+            mechanism.trailingAnchor.constraint(
+                equalTo: container.trailingAnchor),
+            stackTop,
+            stack.bottomAnchor.constraint(
+                equalTo: container.bottomAnchor),
+            stack.leadingAnchor.constraint(
+                equalTo: container.leadingAnchor),
+            stack.trailingAnchor.constraint(
+                equalTo: container.trailingAnchor),
+        ])
+        mechanism.refresh()
+        return container
     }
 
     /// Nine-grid （九宫格） home panel, user-fixed

@@ -1056,6 +1056,9 @@ extension KeyboardViewController {
         guard viewTreeBuilt else { return }
         if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle {
             updateSettingsLogo()
+            // Day/night typewriter palette (signature
+            // carries the style, so this re-applies).
+            applyAppearanceSetting()
         }
     }
 

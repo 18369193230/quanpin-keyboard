@@ -1086,16 +1086,21 @@ private struct HomeView: View {
     private var themePage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                themeCard(id: "default", title: "默认",
-                          subtitle: "液态玻璃键帽")
-                themeCard(id: "typewriter",
-                          title: "复古打字机",
-                          subtitle: "圆键帽 · 金属圈 · 键杆联动 · 红色删除键")
+                LazyVGrid(columns: [
+                    GridItem(.flexible(), spacing: 12),
+                    GridItem(.flexible(), spacing: 12),
+                ], spacing: 12) {
+                    themeCard(id: "default", title: "默认",
+                              subtitle: "液态玻璃键帽")
+                    themeCard(id: "typewriter",
+                              title: "复古打字机",
+                              subtitle: "圆键帽 · 连杆 · 日夜跟随系统")
+                }
                 Text("切换后重新弹出键盘生效。背景图开启时背景图仍覆盖主题底色。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
-            .padding(20)
+            .padding(16)
         }
         .background(pageBackground.ignoresSafeArea())
         .navigationTitle("主题")
@@ -1113,15 +1118,15 @@ private struct HomeView: View {
             keyboardTheme = id
             Settings.keyboardTheme = id
         } label: {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
                 themePreview(typewriter: id == "typewriter")
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title)
-                            .font(.headline)
+                            .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.primary)
                         Text(subtitle)
-                            .font(.subheadline)
+                            .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -1132,7 +1137,7 @@ private struct HomeView: View {
                     }
                 }
             }
-            .padding(16)
+            .padding(10)
             .background(cardBackground,
                         in: RoundedRectangle(cornerRadius: 20))
             .overlay(
@@ -1152,24 +1157,24 @@ private struct HomeView: View {
         let rows = [["Q", "W", "E", "R", "T", "Y"],
                     ["A", "S", "D", "F", "G", "H"],
                     ["Z", "X", "C", "V", "B", "⌫"]]
-        return VStack(spacing: typewriter ? 10 : 7) {
+        return VStack(spacing: typewriter ? 6 : 4) {
             ForEach(rows, id: \.self) { row in
-                HStack(spacing: 7) {
+                HStack(spacing: 4) {
                     ForEach(row, id: \.self) { key in
                         previewKey(key, typewriter: typewriter)
                     }
                 }
             }
         }
-        .padding(14)
+        .padding(8)
         .frame(maxWidth: .infinity)
         .background(
             typewriter
                 ? (colorScheme == .dark
-                    ? Color(red: 0.08, green: 0.07,
-                            blue: 0.06)
-                    : Color(red: 0.87, green: 0.80,
-                            blue: 0.68))
+                    ? Color(red: 0.115, green: 0.093,
+                            blue: 0.075)
+                    : Color(red: 0.914, green: 0.867,
+                            blue: 0.769))
                 : (colorScheme == .dark
                     ? Color(white: 0.12)
                     : Color(white: 0.92)),
@@ -1180,30 +1185,38 @@ private struct HomeView: View {
                             typewriter: Bool) -> some View {
         let isDelete = key == "⌫"
         return VStack(spacing: 1) {
+            if typewriter {
+                Rectangle()
+                    .fill(colorScheme == .dark
+                        ? Color(red: 0.76, green: 0.68,
+                                blue: 0.53)
+                        : Color(red: 0.20, green: 0.19,
+                                blue: 0.18))
+                    .frame(width: 2, height: 6)
+            }
             Text(key)
                 .font(typewriter
-                    ? .system(size: 15, design: .serif)
-                    : .system(size: 15))
+                    ? .system(size: 11, design: .serif)
+                    : .system(size: 11))
                 .foregroundStyle(
                     typewriter && isDelete ? .white
                     : typewriter
                         ? (colorScheme == .dark
-                            ? Color(red: 0.93, green: 0.88,
-                                    blue: 0.76)
-                            : Color(red: 0.23, green: 0.16,
-                                    blue: 0.10))
+                            ? Color.white
+                            : Color(white: 0.10))
                         : .primary)
-                .frame(width: 38, height: 38)
+                .frame(width: 21, height: 21)
                 .background(
                     typewriter
                         ? (isDelete
-                            ? Color(red: 0.72, green: 0.16,
-                                    blue: 0.13)
-                            : colorScheme == .dark
-                                ? Color(red: 0.17, green: 0.15,
-                                        blue: 0.13)
-                                : Color(red: 0.96, green: 0.92,
-                                        blue: 0.82))
+                            ? (colorScheme == .dark
+                                ? Color(red: 0.63, green: 0.145,
+                                        blue: 0.12)
+                                : Color(red: 0.72, green: 0.16,
+                                        blue: 0.13))
+                            : (colorScheme == .dark
+                                ? Color(white: 0.06)
+                                : Color(white: 0.985)))
                         : (colorScheme == .dark
                             ? Color(white: 0.25)
                             : .white),
@@ -1214,16 +1227,11 @@ private struct HomeView: View {
                 .overlay(
                     typewriter
                         ? AnyView(Circle().stroke(
-                            Color(white: colorScheme == .dark
-                                ? 0.72 : 0.42),
-                            lineWidth: 1.5))
+                            colorScheme == .dark
+                                ? Color(white: 0.62)
+                                : Color(white: 0.42),
+                            lineWidth: 1.8))
                         : AnyView(EmptyView()))
-            if typewriter {
-                Rectangle()
-                    .fill(Color(white: colorScheme == .dark
-                        ? 0.72 : 0.42))
-                    .frame(width: 3, height: 7)
-            }
         }
     }
 

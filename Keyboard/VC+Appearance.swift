@@ -126,6 +126,40 @@ extension KeyboardViewController {
             } else if let block = view
                 as? NineGridReturnBlock {
                 block.applyStyle()
+            } else if let mechanism = view
+                as? TypewriterMechanismView {
+                mechanism.refresh()
+            }
+            // Top five function buttons: metal round
+            // caps under the theme, same positions,
+            // no rods (user 2026-12-30).
+            if let button = view as? UIButton,
+               button.superview === toolbarStack {
+                if KeyStyle.typewriter {
+                    button.backgroundColor = KeyStyle.capColor
+                    button.layer.borderWidth = 2
+                    button.layer.borderColor =
+                        KeyStyle.metalColor.cgColor
+                    button.layer.shadowColor =
+                        UIColor.black.cgColor
+                    button.layer.shadowOffset =
+                        CGSize(width: 0, height: 3)
+                    button.layer.shadowOpacity =
+                        KeyStyle.darkMode ? 0.6 : 0.35
+                    button.layer.shadowRadius = 4
+                    button.tintColor = KeyStyle.glyphColor
+                } else {
+                    button.backgroundColor = UIColor {
+                        $0.userInterfaceStyle == .dark
+                            ? UIColor(white: 1, alpha: 0.14)
+                            : UIColor(white: 1, alpha: 0.55)
+                    }
+                    button.layer.borderWidth = 0.5
+                    button.layer.borderColor =
+                        UIColor(white: 1, alpha: 0.18).cgColor
+                    button.layer.shadowOpacity = 0
+                    button.tintColor = KeyStyle.keyColor ?? .label
+                }
             }
             for subview in view.subviews { walk(subview) }
         }
@@ -169,6 +203,8 @@ extension KeyboardViewController {
             Settings.keyboardBackgroundEnabled ? "bg" : "nobg",
             String(Settings.keyboardBackgroundDim),
             Settings.keyboardTheme,
+            traitCollection.userInterfaceStyle == .dark
+                ? "dark" : "light",
             stamp,
         ].joined(separator: "|")
         guard signature != appearanceSignature else { return }
@@ -180,16 +216,21 @@ extension KeyboardViewController {
         KeyStyle.keyColor = KeyboardColorHex.color(
             Settings.colorKeyHex)
         KeyStyle.theme = Settings.keyboardTheme
-        // Typewriter body: warm paper in light, dark
-        // metal in dark. A background image, when on,
-        // still covers it.
+        KeyStyle.darkMode =
+            traitCollection.userInterfaceStyle == .dark
+        // Typewriter body: light paper by day, dark
+        // walnut at night. A background image, when
+        // on, still covers it. Appearance is never
+        // forced: candidate/toolbar .label colours
+        // follow the system and stay readable on
+        // both bodies.
         view.backgroundColor = KeyStyle.typewriter
-            ? UIColor { $0.userInterfaceStyle == .dark
-                ? UIColor(red: 0.08, green: 0.07,
-                          blue: 0.06, alpha: 1)
-                : UIColor(red: 0.87, green: 0.80,
-                          blue: 0.68, alpha: 1) }
+            ? KeyStyle.paperColor
             : UIColor(white: 0, alpha: 0.01)
+        if view.overrideUserInterfaceStyle != .unspecified {
+            view.overrideUserInterfaceStyle = .unspecified
+            view.setNeedsLayout()
+        }
         previewLabel.textColor = primaryTextColor
         cloudTitleCache.removeAll()
         let showBackground = Settings.keyboardBackgroundEnabled
