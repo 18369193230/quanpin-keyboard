@@ -752,7 +752,7 @@ final class CatPawView: UIView {
     /// Hat sits tilted over the ears; visible only
     /// when the theme declares catHat decor.
     private func layoutHat() {
-        let show = KeyStyle.decor("catHat") != nil
+        let show = ThemeStore.load(id: Settings.keyboardTheme)?.decorElement("catHat") != nil
         hatLayer.isHidden = !show
         hatTrimLayer.isHidden = !show
         guard show else { return }
