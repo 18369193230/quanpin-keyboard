@@ -423,7 +423,7 @@ final class TypewriterCapLayer: CAShapeLayer {
 
 /// Typewriter mechanism, final preview
 /// (2026-12-30, user-approved link-trace version):
-/// 17 hairpin rods across the middle top
+/// 17 single top rods across the middle top
 /// (W-O band, measured on the reference:
 /// first rod 1.46 pitches right of Q centre,
 /// spacing 0.38 pitch, rod ~3.2pt), each rod
@@ -437,7 +437,7 @@ final class TypewriterCapLayer: CAShapeLayer {
 /// link pins sit in the gaps between caps
 /// (clearest beside M in the reference), ends
 /// hidden behind the caps, rod through the pin
-/// centre. Space bar gets its two hook feet.
+/// centre. Space bar gets two spring hinges.
 /// Drawn behind the caps; static except the
 /// pressed rod overlay. No touch.
 final class TypewriterMechanismView: UIView {
@@ -540,7 +540,7 @@ final class TypewriterMechanismView: UIView {
                 x: rodX, y: bounds.height - 30))
             activeRod.path = body.cgPath
             activeTip.strokeColor =
-                KeyStyle.holeRodColor.cgColor
+                KeyStyle.metalDarkColor.cgColor
             activeTip.lineWidth =
                 KeyStyle.param("liftWidth", 2.6)
             activeTip.shadowColor =
@@ -555,12 +555,11 @@ final class TypewriterMechanismView: UIView {
             tip.addLine(to: CGPoint(
                 x: rodX, y: top + holeH))
             activeTip.path = tip.cgPath
-            // Cover the static rod in the slot so
-            // the lifted rod does not duplicate it.
-            let holeW = KeyStyle.param("holeWidth", 8)
-            activeHole.fillColor = UIColor(
-                white: KeyStyle.darkMode ? 0.02 : 0.05,
-                alpha: 1).cgColor
+            // Cover the static rod head so the
+            // lifted rod does not duplicate it.
+            let holeW: CGFloat = 5
+            activeHole.fillColor =
+                KeyStyle.paperColor.cgColor
             activeHole.path = UIBezierPath(
                 roundedRect: CGRect(
                     x: rodX - holeW / 2, y: top,
@@ -636,12 +635,12 @@ final class TypewriterMechanismView: UIView {
             path.move(to: CGPoint(x: x, y: y0))
             path.addLine(to: CGPoint(x: x, y: y1))
             stroke(path, rod, w)
-            // Steel highlight down the left edge
+            // Steel highlight down the right edge
             // (preview rods are round bar, not flat
             // lines).
             let hi = UIBezierPath()
-            hi.move(to: CGPoint(x: x - w * 0.22, y: y0))
-            hi.addLine(to: CGPoint(x: x - w * 0.22, y: y1))
+            hi.move(to: CGPoint(x: x + w * 0.22, y: y0))
+            hi.addLine(to: CGPoint(x: x + w * 0.22, y: y1))
             stroke(hi, KeyStyle.holeRodColor
                 .withAlphaComponent(0.35), 0.6)
         }
@@ -700,7 +699,10 @@ final class TypewriterMechanismView: UIView {
                 rivet.fill()
             }
         }
-        // 17 hairpin rods, W-O band (reference).
+        // 17 top rods, W-O band (reference zoom
+        // 2026-12-30): each is ONE thick rod with a
+        // rounded head and a small dark slot near
+        // the top -- not a double-leg hairpin loop.
         let topY = frames.map(\.midY).min() ?? 0
         let topRow = frames.filter { abs($0.midY - topY) < 10 }
             .sorted { $0.midX < $1.midX }
@@ -713,53 +715,62 @@ final class TypewriterMechanismView: UIView {
                     * KeyStyle.param(
                         "hairpinSpacing", 0.38)
             }
-            let holeW = KeyStyle.param("holeWidth", 8)
-            let holeH = KeyStyle.param("holeHeight", 24)
             let holeTop = KeyStyle.param("holeTop", 4)
             for x in hairpinX {
-                let loop = UIBezierPath()
-                loop.move(to: CGPoint(x: x - holeW / 2,
-                                      y: topY))
-                loop.addLine(to: CGPoint(
-                    x: x - holeW / 2,
-                    y: holeTop + holeW / 2))
-                loop.addArc(
-                    withCenter: CGPoint(
-                        x: x, y: holeTop + holeW / 2),
-                    radius: holeW / 2,
-                    startAngle: .pi, endAngle: 0,
-                    clockwise: true)
-                loop.addLine(to: CGPoint(
-                    x: x + holeW / 2,
-                    y: bottomMidY - 16))
-                stroke(loop, rod, rodW)
+                vRod(x: x, y0: holeTop + 2,
+                     y1: bottomMidY - 16)
+                // Slot in the rod head.
+                let slot = UIBezierPath(
+                    roundedRect: CGRect(
+                        x: x - 0.9, y: holeTop + 3,
+                        width: 1.8, height: 8),
+                    cornerRadius: 0.9)
+                UIColor(white: 0, alpha: dark ? 0.55 : 0.85)
+                    .setFill()
+                slot.fill()
             }
         }
-        // Space-bar hook feet + comb (clear ref).
+        // Under-space spring hinges (reference zoom
+        // 2026-12-30): two bracket plates with a
+        // coiled spring barrel between rivets, and
+        // a hanging rod each side -- not hook feet.
         if let space = frames.max(by: { $0.width < $1.width }),
            space.width > 100 {
             for fx in [space.midX - space.width * 0.28,
                        space.midX + space.width * 0.28] {
                 let top = space.maxY - 2
                 let bottom = bounds.height - 5
-                guard bottom > top + 8 else { continue }
-                let comb = UIBezierPath()
-                comb.move(to: CGPoint(x: fx - 13, y: top + 5))
-                comb.addLine(to: CGPoint(x: fx + 13, y: top + 5))
-                for i in 0...6 {
-                    let tx = fx - 12 + CGFloat(i) * 4
-                    comb.move(to: CGPoint(x: tx, y: top + 5))
-                    comb.addLine(to: CGPoint(x: tx, y: top + 9))
+                guard bottom > top + 14 else { continue }
+                // Hanging rods either side.
+                for hx in [fx - 17, fx + 17] {
+                    vRod(x: hx, y0: top, y1: bottom - 2,
+                         width: 2.6)
                 }
-                stroke(comb, rod, 1.6)
-                for hx in [fx - 9, fx + 9] {
-                    let hook = UIBezierPath()
-                    hook.move(to: CGPoint(x: hx, y: top))
-                    hook.addLine(to: CGPoint(x: hx, y: bottom - 4))
-                    hook.addQuadCurve(
-                        to: CGPoint(x: hx + 5, y: bottom - 4),
-                        controlPoint: CGPoint(x: hx, y: bottom + 1))
-                    stroke(hook, rod, 1.7)
+                // Bracket plate.
+                let plate = UIBezierPath(
+                    roundedRect: CGRect(
+                        x: fx - 14, y: top,
+                        width: 28, height: 13),
+                    cornerRadius: 3)
+                rod.withAlphaComponent(0.92).setFill()
+                plate.fill()
+                // Spring coil: vertical loops across
+                // the barrel.
+                for i in 0..<5 {
+                    let cx = fx - 8 + CGFloat(i) * 4
+                    let loop = UIBezierPath(
+                        ovalIn: CGRect(
+                            x: cx - 2.5, y: top + 1.5,
+                            width: 5, height: 10))
+                    stroke(loop, KeyStyle.holeRodColor, 1.4)
+                }
+                // Rivets at both ends of the barrel.
+                for rx in [fx - 11.5, fx + 11.5] {
+                    let rivet = UIBezierPath(ovalIn: CGRect(
+                        x: rx - 1.4, y: top + 5.1,
+                        width: 2.8, height: 2.8))
+                    KeyStyle.holeRodColor.setFill()
+                    rivet.fill()
                 }
             }
         }
