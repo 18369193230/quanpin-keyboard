@@ -1,0 +1,154 @@
+import CryptoKit
+import Foundation
+
+/// Pushable theme packs (user 2026-12-30: themes
+/// must ship without an app update). A theme pack
+/// is one small JSON file listed in the same
+/// manifest as the dictionary packs, kind
+/// "theme-pack" (the dictionary catalog drops
+/// unknown kinds, so it never shows as a dict).
+/// The host app downloads it into the App Group
+/// themes/ directory after sha256 verification;
+/// the keyboard only reads the installed file.
+/// A pack carries data only -- palette + which
+/// built-in mechanism renders it -- never code,
+/// so a new colourway needs only a manifest
+/// entry + JSON on the server. New mechanisms
+/// (new shapes/motion) still need an app build.
+struct ThemePack: Codable, Equatable {
+    let id: String
+    let name: String
+    let version: String
+    let subtitle: String?
+    /// Built-in renderer: "typewriter" (round caps
+    /// + rods) or "glass" (default caps, recoloured).
+    let mechanism: String
+    var palette: [String: String]
+
+    var isValid: Bool {
+        ThemeStore.isValidID(id)
+            && (mechanism == "typewriter"
+                || mechanism == "glass")
+            && palette.values.allSatisfy {
+                ThemePack.rgb($0) != nil
+            }
+    }
+
+    /// "#RRGGBB" -> components, nil when malformed.
+    static func rgb(
+        _ hex: String
+    ) -> (Double, Double, Double)? {
+        var text = hex
+        if text.hasPrefix("#") { text.removeFirst() }
+        guard text.count == 6,
+              let value = UInt32(text, radix: 16)
+        else { return nil }
+        return (Double((value >> 16) & 0xFF) / 255,
+                Double((value >> 8) & 0xFF) / 255,
+                Double(value & 0xFF) / 255)
+    }
+}
+
+/// One manifest row for a theme pack. Extra fields
+/// (entries etc.) match the dictionary rows so
+/// both parsers read the same manifest file.
+struct ThemeManifestEntry: Codable, Equatable,
+    Identifiable {
+    let id: String
+    let name: String
+    let version: String
+    let url: String
+    let sha256: String
+    let bytes: Int
+    let description: String?
+    let kind: String?
+    let previewBody: String?
+    let previewCap: String?
+}
+
+enum ThemeStore {
+    static func isValidID(_ id: String) -> Bool {
+        !id.isEmpty && id.count <= 40 && id.allSatisfy {
+            $0.isASCII && ($0.isLowercase || $0.isNumber
+                || $0 == "-" || $0 == "_")
+        }
+    }
+
+    static var directory: URL {
+        let root = SharedContainer.rootURL
+            ?? FileManager.default.urls(
+                for: .documentDirectory,
+                in: .userDomainMask)[0]
+        return root.appendingPathComponent(
+            "themes", isDirectory: true)
+    }
+
+    static func fileURL(id: String) -> URL {
+        directory.appendingPathComponent("\(id).json")
+    }
+
+    static func load(id: String) -> ThemePack? {
+        guard isValidID(id),
+              let data = try? Data(
+                contentsOf: fileURL(id: id)),
+              let pack = try? JSONDecoder().decode(
+                ThemePack.self, from: data),
+              pack.id == id, pack.isValid
+        else { return nil }
+        return pack
+    }
+
+    /// Size+mtime stamp so a re-pushed pack under
+    /// the same id invalidates the appearance cache.
+    static func stamp(id: String) -> String {
+        guard let attrs = try? FileManager.default
+            .attributesOfItem(
+                atPath: fileURL(id: id).path),
+              let size = attrs[.size] as? NSNumber,
+              let modified = attrs[.modificationDate]
+                as? Date
+        else { return "none" }
+        return "\(size.intValue)-\(modified.timeIntervalSince1970)"
+    }
+
+    /// Verify sha256 + decode + id, then install
+    /// atomically. A bad pack never replaces a
+    /// working one.
+    @discardableResult
+    static func install(
+        data: Data, entry: ThemeManifestEntry
+    ) -> ThemePack? {
+        let digest = SHA256.hash(data: data)
+            .map { String(format: "%02x", $0) }.joined()
+        guard digest == entry.sha256.lowercased(),
+              let pack = try? JSONDecoder().decode(
+                ThemePack.self, from: data),
+              pack.id == entry.id, pack.isValid
+        else { return nil }
+        do {
+            try FileManager.default.createDirectory(
+                at: directory,
+                withIntermediateDirectories: true)
+            try data.write(
+                to: fileURL(id: pack.id),
+                options: .atomic)
+            return pack
+        } catch { return nil }
+    }
+
+    /// Theme rows out of the shared manifest.
+    static func decodeManifest(
+        _ data: Data
+    ) -> [ThemeManifestEntry] {
+        struct Manifest: Codable {
+            let dictionaries: [ThemeManifestEntry]
+        }
+        guard let manifest = try? JSONDecoder()
+            .decode(Manifest.self, from: data)
+        else { return [] }
+        return manifest.dictionaries.filter {
+            $0.kind == "theme-pack"
+                && isValidID($0.id)
+        }
+    }
+}

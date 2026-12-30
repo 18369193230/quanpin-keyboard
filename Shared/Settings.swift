@@ -342,7 +342,13 @@ enum Settings {
     /// fall back to default so a future theme id
     /// never leaves an old build unstyled.
     static func normalizedTheme(_ raw: String?) -> String {
-        raw == "typewriter" ? "typewriter" : "default"
+        // Any well-formed id sticks: downloaded theme
+        // packs (manifest kind theme-pack) add ids
+        // without an app update. A missing/invalid
+        // pack falls back at render time, not here.
+        guard let raw, ThemeStore.isValidID(raw)
+        else { return "default" }
+        return raw
     }
 
     static var keyboardTheme: String {

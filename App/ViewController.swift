@@ -100,6 +100,9 @@ private struct HomeView: View {
     @State private var colorTarget: ColorTarget = .primary
     @State private var colorPickerShown = false
     @State private var keyboardTheme = Settings.keyboardTheme
+    @State private var remoteThemes: [ThemeManifestEntry] = []
+    @State private var downloadingTheme = ""
+    @State private var themeMessage = ""
 
     private enum ColorTarget: String, Identifiable {
         case primary, candidate, key
@@ -1095,8 +1098,23 @@ private struct HomeView: View {
                     themeCard(id: "typewriter",
                               title: "复古打字机",
                               subtitle: "圆键帽 · 连杆 · 日夜跟随系统")
+                    ForEach(remoteThemes.filter {
+                        $0.id != "default"
+                            && $0.id != "typewriter"
+                    }) { entry in
+                        themeCard(
+                            id: entry.id, title: entry.name,
+                            subtitle: entry.description
+                                ?? "云端主题 · 点选下载",
+                            entry: entry)
+                    }
                 }
-                Text("切换后重新弹出键盘生效。背景图开启时背景图仍覆盖主题底色。")
+                if !themeMessage.isEmpty {
+                    Text(themeMessage)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                Text("切换后重新弹出键盘生效。云端主题从清单下载，不用更新 App；新配色推送后在这里出现。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -1108,18 +1126,72 @@ private struct HomeView: View {
         .onAppear {
             Settings.refresh()
             keyboardTheme = Settings.keyboardTheme
+            fetchRemoteThemes()
         }
     }
 
+    /// Theme packs ride the dictionary manifest
+    /// (kind theme-pack): listing + download here,
+    /// keyboard reads the installed JSON.
+    private func fetchRemoteThemes() {
+        let url = URL(string:
+            "https://jtcdm.xyz/shuangpin/manifest.json")!
+        URLSession.shared.dataTask(with: url) {
+            data, _, _ in
+            guard let data else { return }
+            let entries = ThemeStore.decodeManifest(data)
+            DispatchQueue.main.async {
+                remoteThemes = entries
+            }
+        }.resume()
+    }
+
+    private func selectTheme(
+        id: String, entry: ThemeManifestEntry?
+    ) {
+        // Download (or refresh a re-pushed pack)
+        // before selecting, so the keyboard never
+        // points at a missing theme.
+        if let entry,
+           ThemeStore.load(id: id)?.version
+               != entry.version {
+            downloadingTheme = id
+            themeMessage = "正在下载\(entry.name)…"
+            guard let url = URL(string: entry.url)
+            else { return }
+            URLSession.shared.dataTask(with: url) {
+                data, _, _ in
+                DispatchQueue.main.async {
+                    downloadingTheme = ""
+                    if let data,
+                       ThemeStore.install(
+                           data: data, entry: entry)
+                           != nil {
+                        keyboardTheme = id
+                        Settings.keyboardTheme = id
+                        themeMessage = ""
+                    } else {
+                        themeMessage =
+                            "主题下载失败，检查网络后重试。"
+                    }
+                }
+            }.resume()
+            return
+        }
+        keyboardTheme = id
+        Settings.keyboardTheme = id
+    }
+
     private func themeCard(id: String, title: String,
-                           subtitle: String) -> some View {
+                           subtitle: String,
+                           entry: ThemeManifestEntry? = nil)
+        -> some View {
         let selected = keyboardTheme == id
         return Button {
-            keyboardTheme = id
-            Settings.keyboardTheme = id
+            selectTheme(id: id, entry: entry)
         } label: {
             VStack(alignment: .leading, spacing: 8) {
-                themePreview(typewriter: id == "typewriter")
+                themePreview(typewriter: id != "default", entry: entry)
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(title)
@@ -1152,8 +1224,10 @@ private struct HomeView: View {
     /// Mini keyboard preview drawn per theme: glass
     /// rounded rects vs cream round caps with metal
     /// rings, levers and a red delete key.
-    private func themePreview(typewriter: Bool)
-        -> some View {
+    private func themePreview(
+        typewriter: Bool,
+        entry: ThemeManifestEntry? = nil
+    ) -> some View {
         let rows = [["Q", "W", "E", "R", "T", "Y"],
                     ["A", "S", "D", "F", "G", "H"],
                     ["Z", "X", "C", "V", "B", "⌫"]]
@@ -1170,11 +1244,16 @@ private struct HomeView: View {
         .frame(maxWidth: .infinity)
         .background(
             typewriter
-                ? (colorScheme == .dark
+                ? (entry?.previewBody.flatMap {
+                        ThemePack.rgb($0)
+                    }.map {
+                        Color(red: $0.0, green: $0.1,
+                              blue: $0.2)
+                    } ?? (colorScheme == .dark
                     ? Color(red: 0.115, green: 0.093,
                             blue: 0.075)
                     : Color(red: 0.914, green: 0.867,
-                            blue: 0.769))
+                            blue: 0.769)))
                 : (colorScheme == .dark
                     ? Color(white: 0.12)
                     : Color(white: 0.92)),

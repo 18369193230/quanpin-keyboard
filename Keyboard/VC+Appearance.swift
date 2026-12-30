@@ -203,6 +203,8 @@ extension KeyboardViewController {
             Settings.keyboardBackgroundEnabled ? "bg" : "nobg",
             String(Settings.keyboardBackgroundDim),
             Settings.keyboardTheme,
+            ThemeStore.stamp(
+                id: Settings.keyboardTheme),
             traitCollection.userInterfaceStyle == .dark
                 ? "dark" : "light",
             stamp,
@@ -216,6 +218,8 @@ extension KeyboardViewController {
         KeyStyle.keyColor = KeyboardColorHex.color(
             Settings.colorKeyHex)
         KeyStyle.theme = Settings.keyboardTheme
+        KeyStyle.palette = ThemeStore.load(
+            id: Settings.keyboardTheme)
         KeyStyle.darkMode =
             traitCollection.userInterfaceStyle == .dark
         // Typewriter body: light paper by day, dark
@@ -233,7 +237,11 @@ extension KeyboardViewController {
         }
         previewLabel.textColor = primaryTextColor
         cloudTitleCache.removeAll()
-        let showBackground = Settings.keyboardBackgroundEnabled
+        // A theme owns the body: the background
+        // image must not show through it (device
+        // screenshot: image bands over the preview).
+        let showBackground = !KeyStyle.typewriter
+            && Settings.keyboardBackgroundEnabled
             && KeyboardBackground.exists
         let imageSignature = showBackground
             ? "bg|" + stamp : "nobg"

@@ -41,7 +41,26 @@ enum KeyStyle {
     /// serif glyphs, red delete capsule, one vertical
     /// rod per letter key). Touch geometry never changes with theme.
     static var theme = "default"
-    static var typewriter: Bool { theme == "typewriter" }
+    /// Downloaded theme pack for the current id,
+    /// loaded by the controller on appear. Palette
+    /// entries override the built-in colours below;
+    /// mechanism picks the renderer.
+    static var palette: ThemePack?
+    static var typewriter: Bool {
+        theme == "typewriter"
+            || palette?.mechanism == "typewriter"
+    }
+    private static func themed(
+        _ key: String, _ fallback: UIColor
+    ) -> UIColor {
+        let name = darkMode ? key + "Dark" : key
+        guard let hex = palette?.palette[name]
+                ?? palette?.palette[key],
+              let (r, g, b) = ThemePack.rgb(hex)
+        else { return fallback }
+        return UIColor(red: r, green: g, blue: b,
+                       alpha: 1)
+    }
     /// System dark mode, set by the controller in
     /// applyAppearanceSetting (and on trait change).
     /// The typewriter skin follows it: light grey
@@ -50,11 +69,11 @@ enum KeyStyle {
     /// and bright steel rods at night.
     static var darkMode = false
     static var capColor: UIColor {
-        darkMode
+        themed("cap", darkMode
             ? UIColor(red: 0.055, green: 0.055,
                       blue: 0.06, alpha: 1)
             : UIColor(red: 0.985, green: 0.985,
-                      blue: 0.98, alpha: 1)
+                      blue: 0.98, alpha: 1))
     }
     static var capPressedColor: UIColor {
         darkMode
@@ -64,11 +83,11 @@ enum KeyStyle {
                       blue: 0.84, alpha: 1)
     }
     static var metalColor: UIColor {
-        darkMode
+        themed("metal", darkMode
             ? UIColor(red: 0.62, green: 0.64,
                       blue: 0.66, alpha: 1)
-            : UIColor(red: 0.42, green: 0.43,
-                      blue: 0.44, alpha: 1)
+            : UIColor(red: 0.52, green: 0.53,
+                      blue: 0.54, alpha: 1))
     }
     static var metalLightColor: UIColor {
         darkMode
@@ -80,92 +99,42 @@ enum KeyStyle {
     /// Rod colour: dark steel by day, bright steel
     /// at night.
     static var metalDarkColor: UIColor {
-        darkMode
+        themed("rod", darkMode
             ? UIColor(red: 0.78, green: 0.80,
                       blue: 0.82, alpha: 1)
-            : UIColor(red: 0.16, green: 0.16,
-                      blue: 0.17, alpha: 1)
+            : UIColor(red: 0.36, green: 0.37,
+                      blue: 0.38, alpha: 1))
     }
     /// Typewriter rod hook: the mechanism underlay
     /// registers here to lift the pressed letter's
     /// vertical rod. Set/cleared by the underlay.
     static var leverPressed: ((UIView, Bool) -> Void)?
     static var glyphColor: UIColor {
-        darkMode
+        themed("glyph", darkMode
             ? UIColor(red: 0.96, green: 0.96,
                       blue: 0.95, alpha: 1)
             : UIColor(red: 0.10, green: 0.10,
-                      blue: 0.10, alpha: 1)
+                      blue: 0.10, alpha: 1))
     }
     /// Paper-texture body: one 160pt tile generated
     /// once and tiled as a pattern colour; no image
     /// asset, no per-key cost.
     static var paperColor: UIColor {
-        // Light paper by day, dark walnut at night;
-        // candidate/toolbar labels follow the system
-        // appearance, so they stay readable either way.
-        UIColor(patternImage: paperTile(dark: darkMode))
-    }
-    private static var paperTiles: [Bool: UIImage] = [:]
-    private static func paperTile(dark: Bool) -> UIImage {
-        if let cached = paperTiles[dark] { return cached }
-        let size = CGSize(width: 160, height: 160)
-        let base = dark
+        // Preview body is a clean flat grey (dark at
+        // night); the old speckled paper tile read as
+        // dirty rectangular patches on device.
+        themed("body", darkMode
             ? UIColor(red: 0.085, green: 0.085,
                       blue: 0.09, alpha: 1)
             : UIColor(red: 0.905, green: 0.91,
-                      blue: 0.915, alpha: 1)
-        let image = UIGraphicsImageRenderer(size: size)
-            .image { ctx in
-                base.setFill()
-                ctx.fill(CGRect(origin: .zero, size: size))
-                // Deterministic speckle + short fibres.
-                var seed: UInt64 = dark ? 0x9E3779B9 : 0x85EBCA6B
-                func next() -> CGFloat {
-                    seed = seed &* 6364136223846793005
-                        &+ 1442695040888963407
-                    return CGFloat(seed >> 33)
-                        / CGFloat(UInt32.max)
-                }
-                for _ in 0..<2600 {
-                    let x = next() * size.width
-                    let y = next() * size.height
-                    let light = next() > 0.5
-                    (light
-                        ? UIColor(white: 1, alpha: 0.05)
-                        : UIColor(white: 0, alpha: 0.06))
-                        .setFill()
-                    ctx.fill(CGRect(x: x, y: y,
-                                    width: 1.2, height: 1.2))
-                }
-                ctx.cgContext.setLineWidth(0.6)
-                for _ in 0..<420 {
-                    let x = next() * size.width
-                    let y = next() * size.height
-                    let len = 3 + next() * 6
-                    let ang = next() * .pi
-                    (dark
-                        ? UIColor(red: 1, green: 0.96,
-                                  blue: 0.86, alpha: 0.05)
-                        : UIColor(red: 0.47, green: 0.37,
-                                  blue: 0.24, alpha: 0.06))
-                        .setStroke()
-                    ctx.cgContext.move(to: CGPoint(x: x, y: y))
-                    ctx.cgContext.addLine(to: CGPoint(
-                        x: x + len * cos(ang),
-                        y: y + len * sin(ang)))
-                    ctx.cgContext.strokePath()
-                }
-            }
-        paperTiles[dark] = image
-        return image
+                      blue: 0.915, alpha: 1))
     }
     static var deleteCapColor: UIColor {
-        darkMode
+        themed("delete", darkMode
             ? UIColor(red: 0.63, green: 0.145,
                       blue: 0.12, alpha: 1)
             : UIColor(red: 0.72, green: 0.16,
-                      blue: 0.13, alpha: 1)
+                      blue: 0.13, alpha: 1))
     }
     static var deletePressedColor: UIColor {
         darkMode
@@ -216,9 +185,9 @@ final class TypewriterCapLayer: CAShapeLayer {
         super.init()
         fillColor = KeyStyle.metalColor.cgColor
         shadowColor = UIColor.black.cgColor
-        shadowOffset = CGSize(width: 0, height: 5)
-        shadowOpacity = 0.38
-        shadowRadius = 5
+        shadowOffset = CGSize(width: 0, height: 3)
+        shadowOpacity = 0.25
+        shadowRadius = 3
         wall.fillColor = UIColor(white: 0.28, alpha: 1).cgColor
         addSublayer(wall)
         ring.fillColor = UIColor.white.cgColor
@@ -275,8 +244,8 @@ final class TypewriterCapLayer: CAShapeLayer {
         face.strokeColor = UIColor(
             white: KeyStyle.darkMode ? 1 : 0,
             alpha: 0.15).cgColor
-        shadowOpacity = KeyStyle.darkMode ? 0.60 : 0.38
-        wall.fillColor = UIColor(white: KeyStyle.darkMode ? 0.18 : 0.30, alpha: 1).cgColor
+        shadowOpacity = KeyStyle.darkMode ? 0.50 : 0.25
+        wall.fillColor = UIColor(white: KeyStyle.darkMode ? 0.18 : 0.45, alpha: 1).cgColor
     }
 
     @discardableResult
@@ -284,11 +253,11 @@ final class TypewriterCapLayer: CAShapeLayer {
                 forceCapsule: Bool = false) -> CGRect {
         refreshColors()
         frame = bounds
-        let height = min(bounds.height - 12, 44)
+        let height = min(bounds.height - 4, 46)
         let rect: CGRect
         if !forceCapsule,
            bounds.width <= bounds.height * 1.15 {
-            let d = min(height, bounds.width + 3)
+            let d = min(height, bounds.width + 6)
             rect = CGRect(x: bounds.midX - d / 2,
                           y: bounds.midY - d / 2,
                           width: d, height: d)
@@ -299,17 +268,17 @@ final class TypewriterCapLayer: CAShapeLayer {
         }
         capRect = rect
         wall.frame = bounds
-        wall.path = UIBezierPath(roundedRect: rect.offsetBy(dx: 0, dy: 3), cornerRadius: rect.height / 2).cgPath
+        wall.path = UIBezierPath(roundedRect: rect.offsetBy(dx: 0, dy: 1.5), cornerRadius: rect.height / 2).cgPath
         path = UIBezierPath(roundedRect: rect,
                             cornerRadius: rect.height / 2).cgPath
         shadowPath = path
-        let ringRect = rect.insetBy(dx: 1.6, dy: 1.6)
+        let ringRect = rect.insetBy(dx: 1, dy: 1)
         ringGrad.frame = bounds
         ring.frame = bounds
         ring.path = UIBezierPath(
             roundedRect: ringRect,
             cornerRadius: ringRect.height / 2).cgPath
-        let faceRect = rect.insetBy(dx: 3.4, dy: 3.4)
+        let faceRect = rect.insetBy(dx: 2.2, dy: 2.2)
         faceGrad.frame = bounds
         face.frame = bounds
         face.path = UIBezierPath(
@@ -347,7 +316,7 @@ final class TypewriterMechanismView: UIView {
         backgroundColor = .clear
         contentMode = .redraw
         activeRod.fillColor = UIColor.clear.cgColor
-        activeRod.lineWidth = 3.2
+        activeRod.lineWidth = 2.6
         activeRod.lineCap = .round
         activeRod.opacity = 0
         layer.addSublayer(activeRod)
@@ -385,19 +354,33 @@ final class TypewriterMechanismView: UIView {
                   abs($0 - x) < abs($1 - x)
               }) else { return }
         if pressed {
+            // Lifted rod: dark, thicker, and shifted
+            // up so its tip rises out of the fixed
+            // hole. The old overlay redrew the static
+            // rod in place -- pressing showed nothing.
             activeRod.strokeColor =
-                KeyStyle.metalDarkColor.cgColor
+                KeyStyle.glyphColor.cgColor
             let path = UIBezierPath()
-            path.move(to: CGPoint(x: rodX, y: 6))
-            path.addLine(to: CGPoint(
-                x: rodX, y: bounds.height - 56))
+            path.move(to: CGPoint(x: rodX, y: 10))
+            path.addLine(to: CGPoint(x: rodX, y: 52))
             activeRod.path = path.cgPath
         }
+        let lift: CGFloat = pressed ? -7 : 0
+        let move = CABasicAnimation(
+            keyPath: "transform.translation.y")
+        move.fromValue = activeRod.presentation()?
+            .value(forKeyPath: "transform.translation.y")
+            ?? (pressed ? 0 : -7)
+        move.toValue = lift
+        move.duration = pressed ? 0.07 : 0.12
+        activeRod.add(move, forKey: "activeLift")
+        activeRod.transform = CATransform3DMakeTranslation(
+            0, lift, 0)
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = activeRod.presentation()?.opacity
             ?? activeRod.opacity
         fade.toValue = pressed ? 1 : 0
-        fade.duration = pressed ? 0.08 : 0.12
+        fade.duration = pressed ? 0.07 : 0.12
         activeRod.add(fade, forKey: "activeFade")
         activeRod.opacity = pressed ? 1 : 0
     }
@@ -437,24 +420,16 @@ final class TypewriterMechanismView: UIView {
             path.stroke()
         }
         func vRod(x: CGFloat, y0: CGFloat, y1: CGFloat,
-                  width: CGFloat = 2.2) {
-            let shadow = UIBezierPath()
-            shadow.move(to: CGPoint(x: x + 1.2, y: y0))
-            shadow.addLine(to: CGPoint(x: x + 1.2, y: y1))
-            stroke(shadow, UIColor(white: 0, alpha: 0.25), width)
+                  width: CGFloat = 1.3) {
             let path = UIBezierPath()
             path.move(to: CGPoint(x: x, y: y0))
             path.addLine(to: CGPoint(x: x, y: y1))
             stroke(path, rod, width)
-            let hi = UIBezierPath()
-            hi.move(to: CGPoint(x: x - width / 3, y: y0))
-            hi.addLine(to: CGPoint(x: x - width / 3, y: y1))
-            stroke(hi, UIColor(white: 1, alpha: dark ? 0.35 : 0.45), 0.7)
         }
         // Per-key rods behind caps, through gaps.
         for f in frames {
-            vRod(x: f.midX, y0: f.minY + 4,
-                 y1: min(bounds.height - 2, f.maxY + 16))
+            vRod(x: f.midX, y0: f.midY + f.height * 0.30,
+                 y1: min(bounds.height - 2, f.maxY + 12))
         }
         // Link pins in gaps between caps, by row.
         let rows = Dictionary(grouping: frames) {
@@ -463,21 +438,19 @@ final class TypewriterMechanismView: UIView {
         for (_, row) in rows {
             let sorted = row.sorted { $0.midX < $1.midX }
             guard sorted.count > 2 else { continue }
-            var pinX = zip(sorted, sorted.dropFirst())
-                .map { ($0.0.maxX + $0.1.minX) / 2 }
-            pinX.append(sorted[0].minX - 3)
-            pinX.append(sorted[sorted.count - 1].maxX + 3)
+            let pinX = [sorted[0].minX - 2,
+                        sorted[sorted.count - 1].maxX + 2]
             let y = sorted[0].midY + 8
             for x in pinX {
                 let pin = UIBezierPath(
-                    roundedRect: CGRect(x: x - 7, y: y - 2.5,
-                                        width: 14, height: 5),
+                    roundedRect: CGRect(x: x - 5, y: y - 2,
+                                        width: 10, height: 4),
                     cornerRadius: 2.5)
                 KeyStyle.metalColor.setFill()
                 pin.fill()
                 let rivet = UIBezierPath(ovalIn: CGRect(
-                    x: x - 1.6, y: y - 1.6,
-                    width: 3.2, height: 3.2))
+                    x: x - 1.2, y: y - 1.2,
+                    width: 2.4, height: 2.4))
                 rod.setFill()
                 rivet.fill()
             }
@@ -494,16 +467,16 @@ final class TypewriterMechanismView: UIView {
             }
             for x in hairpinX {
                 let hole = UIBezierPath(
-                    roundedRect: CGRect(x: x - 3.5, y: 1,
-                                        width: 7, height: 32),
+                    roundedRect: CGRect(x: x - 2.5, y: 3,
+                                        width: 5, height: 28),
                     cornerRadius: 3.5)
                 UIColor(white: dark ? 0.02 : 0.05,
                         alpha: 1).setFill()
                 hole.fill()
                 // Rod centred in the hole, tip below
                 // the hole top, down behind the caps.
-                vRod(x: x, y0: 9,
-                     y1: bounds.height - 54, width: 2.4)
+                vRod(x: x, y0: 10,
+                     y1: bounds.height - 54, width: 1.3)
             }
         }
         // Space-bar hook feet.
@@ -522,14 +495,14 @@ final class TypewriterMechanismView: UIView {
                                     y: bounds.height - 3),
                         controlPoint: CGPoint(
                             x: fx + dx, y: bounds.height))
-                    stroke(foot, rod, 2)
+                    stroke(foot, rod, 1.4)
                 }
                 let bar = UIBezierPath()
                 bar.move(to: CGPoint(x: fx - 10,
                                      y: space.maxY - 5))
                 bar.addLine(to: CGPoint(x: fx + 10,
                                         y: space.maxY - 5))
-                stroke(bar, rod, 2.4)
+                stroke(bar, rod, 1.6)
             }
         }
     }
@@ -816,7 +789,8 @@ final class KeyButton: UIControl {
         // Shadow stays constant: toggling shadow opacity/offset per
         // press forced the glass key to recomposite offscreen.
         transform = highlighted
-            ? CGAffineTransform(scaleX: 0.96, y: 0.94) : .identity
+            ? CGAffineTransform(scaleX: 0.94, y: 0.92)
+                .translatedBy(x: 0, y: 2) : .identity
     }
 
     private func showOptions() {
