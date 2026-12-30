@@ -160,7 +160,7 @@ enum ThemeStore {
     /// pushed packs still win, so push updates keep
     /// working without an app update.
     static let builtInTypewriterVersion =
-        "2026.12.30.14"
+        "2026.12.30.15"
 
     static func isVersion(
         _ version: String, atLeast floor: String

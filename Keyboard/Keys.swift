@@ -504,7 +504,7 @@ final class TypewriterMechanismView: UIView {
         let inset: CGFloat = themed
             ? KeyStyle.param("topInset", 34) : 0
         let bottom: CGFloat = themed
-            ? -KeyStyle.param("bottomInset", 44) : 0
+            ? -KeyStyle.param("bottomInset", 24) : 0
         let spacing: CGFloat = themed
             ? KeyStyle.param("rowSpacing", 8) : 10
         var dirty = false
@@ -594,18 +594,8 @@ final class TypewriterMechanismView: UIView {
             keyRod.addLine(to: CGPoint(
                 x: frame.midX, y: frame.maxY + 20))
             activeKeyRod.path = keyRod.cgPath
-            activeKeyCover.fillColor =
-                KeyStyle.paperColor.cgColor
-            activeKeyCover.path = UIBezierPath(
-                rect: CGRect(
-                    x: frame.midX - rodW,
-                    y: frame.midY,
-                    width: rodW * 2,
-                    height: frame.height / 2 + 22)
-            ).cgPath
         }
         activeHole.opacity = pressed ? 1 : 0
-        activeKeyCover.opacity = pressed ? 1 : 0
         let lift = KeyStyle.param("lift", 12)
         let moves: [(CAShapeLayer, CGFloat)] = [
             (activeRod, pressed ? -lift : 0),
@@ -619,7 +609,8 @@ final class TypewriterMechanismView: UIView {
                     "transform.translation.y")
                 ?? 0
             move.toValue = target
-            move.duration = pressed ? 0.12 : 0.18
+            move.duration = pressed ? 0.06 : 0.22
+            move.beginTime = pressed ? 0 : CACurrentMediaTime() + 0.06
             move.timingFunction =
                 CAMediaTimingFunction(
                     name: pressed ? .easeOut : .easeInEaseOut)

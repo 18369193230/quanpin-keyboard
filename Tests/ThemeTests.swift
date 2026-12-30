@@ -84,9 +84,9 @@ final class ThemeTests: XCTestCase {
         XCTAssertTrue(ThemeStore.isCurrent(
             pack("typewriter-blue", "1")))
         XCTAssertTrue(ThemeStore.isVersion(
-            "2026.12.30.14", atLeast: "2026.12.30.9"))
+            "2026.12.30.15", atLeast: "2026.12.30.9"))
         XCTAssertFalse(ThemeStore.isVersion(
-            "2026.12.30.9", atLeast: "2026.12.30.14"))
+            "2026.12.30.9", atLeast: "2026.12.30.15"))
     }
 
     func testThemePack_decorDecodeAndValidate() throws {
@@ -172,7 +172,7 @@ final class ThemeTests: XCTestCase {
     func testThemePack_oldPackWithoutDecor_compatible() throws {
         let json = """
         {"id":"typewriter","name":"打字机",
-         "version":"2026.12.30.14",
+         "version":"2026.12.30.15",
          "mechanism":"typewriter","palette":{}}
         """
         let pack = try JSONDecoder().decode(
