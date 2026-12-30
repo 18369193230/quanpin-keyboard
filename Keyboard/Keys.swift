@@ -371,6 +371,8 @@ final class TypewriterCapLayer: CAShapeLayer {
 /// pressed rod overlay. No touch.
 final class TypewriterMechanismView: UIView {
     private let activeRod = CAShapeLayer()
+    private let activeTip = CAShapeLayer()
+    private let activeHole = CAShapeLayer()
     private var hairpinX: [CGFloat] = []
     private var letterX: [ObjectIdentifier: CGFloat] = [:]
     weak var stackTopConstraint: NSLayoutConstraint?
@@ -387,6 +389,12 @@ final class TypewriterMechanismView: UIView {
         activeRod.lineCap = .round
         activeRod.opacity = 0
         layer.addSublayer(activeRod)
+        activeTip.fillColor = UIColor.clear.cgColor
+        activeTip.lineCap = .round
+        activeTip.opacity = 0
+        activeHole.opacity = 0
+        layer.addSublayer(activeHole)
+        layer.addSublayer(activeTip)
         KeyStyle.leverPressed = { [weak self] key, pressed in
             self?.setActive(key: key, pressed: pressed)
         }
@@ -432,6 +440,8 @@ final class TypewriterMechanismView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         activeRod.frame = bounds
+        activeTip.frame = bounds
+        activeHole.frame = bounds
         setNeedsDisplay()
     }
 
@@ -442,50 +452,75 @@ final class TypewriterMechanismView: UIView {
                   abs($0 - x) < abs($1 - x)
               }) else { return }
         if pressed {
-            // Lifted rod: light steel, thicker, tip
-            // rises above the fixed hole. A dark rod
-            // on the black hole was invisible on
-            // device (user 2026-12-30: no lift seen).
+            // Whole rod lifts, tip clear above the
+            // fixed hole (preview G). Lifting only
+            // the in-hole segment by 6pt read as no
+            // lift at all on device (2026-12-30).
+            let top = KeyStyle.param("holeTop", 8)
+            let holeH = KeyStyle.param("holeHeight", 28)
             activeRod.strokeColor =
-                KeyStyle.holeRodColor.cgColor
+                KeyStyle.metalDarkColor.cgColor
             activeRod.lineWidth =
                 KeyStyle.param("liftWidth", 2.6)
-            activeRod.shadowColor =
+            let body = UIBezierPath()
+            body.move(to: CGPoint(
+                x: rodX, y: top + holeH - 2))
+            body.addLine(to: CGPoint(
+                x: rodX, y: bounds.height - 30))
+            activeRod.path = body.cgPath
+            activeTip.strokeColor =
+                KeyStyle.holeRodColor.cgColor
+            activeTip.lineWidth =
+                KeyStyle.param("liftWidth", 2.6)
+            activeTip.shadowColor =
                 UIColor.black.cgColor
-            activeRod.shadowOpacity = 0.35
-            activeRod.shadowOffset =
+            activeTip.shadowOpacity = 0.35
+            activeTip.shadowOffset =
                 CGSize(width: 0, height: 1)
-            activeRod.shadowRadius = 1
-            let path = UIBezierPath()
-            let top = KeyStyle.param("holeTop", 8)
-            path.move(to: CGPoint(
-                x: rodX, y: top + 3))
-            path.addLine(to: CGPoint(
-                x: rodX,
-                y: top + KeyStyle.param(
-                    "holeHeight", 28) + 14))
-            activeRod.path = path.cgPath
+            activeTip.shadowRadius = 1
+            let tip = UIBezierPath()
+            tip.move(to: CGPoint(
+                x: rodX, y: top + 6))
+            tip.addLine(to: CGPoint(
+                x: rodX, y: top + holeH))
+            activeTip.path = tip.cgPath
+            // Cover the static rod in the slot so
+            // the lifted rod does not duplicate it.
+            let holeW = KeyStyle.param("holeWidth", 7)
+            activeHole.fillColor = UIColor(
+                white: KeyStyle.darkMode ? 0.02 : 0.05,
+                alpha: 1).cgColor
+            activeHole.path = UIBezierPath(
+                roundedRect: CGRect(
+                    x: rodX - holeW / 2, y: top,
+                    width: holeW, height: holeH),
+                cornerRadius: holeW / 2).cgPath
         }
+        activeHole.opacity = pressed ? 1 : 0
         let lift: CGFloat = pressed
-            ? -KeyStyle.param("lift", 6) : 0
-        let move = CABasicAnimation(
-            keyPath: "transform.translation.y")
-        move.fromValue = activeRod.presentation()?
-            .value(forKeyPath: "transform.translation.y")
-            ?? (pressed ? 0
-                : -KeyStyle.param("lift", 6))
-        move.toValue = lift
-        move.duration = pressed ? 0.07 : 0.12
-        activeRod.add(move, forKey: "activeLift")
-        activeRod.transform = CATransform3DMakeTranslation(
-            0, lift, 0)
-        let fade = CABasicAnimation(keyPath: "opacity")
-        fade.fromValue = activeRod.presentation()?.opacity
-            ?? activeRod.opacity
-        fade.toValue = pressed ? 1 : 0
-        fade.duration = pressed ? 0.07 : 0.12
-        activeRod.add(fade, forKey: "activeFade")
-        activeRod.opacity = pressed ? 1 : 0
+            ? -KeyStyle.param("lift", 12) : 0
+        for layer in [activeRod, activeTip] {
+            let move = CABasicAnimation(
+                keyPath: "transform.translation.y")
+            move.fromValue = layer.presentation()?
+                .value(forKeyPath:
+                    "transform.translation.y")
+                ?? (pressed ? 0
+                    : -KeyStyle.param("lift", 12))
+            move.toValue = lift
+            move.duration = pressed ? 0.07 : 0.12
+            layer.add(move, forKey: "activeLift")
+            layer.transform =
+                CATransform3DMakeTranslation(0, lift, 0)
+            let fade = CABasicAnimation(
+                keyPath: "opacity")
+            fade.fromValue = layer.presentation()?
+                .opacity ?? layer.opacity
+            fade.toValue = pressed ? 1 : 0
+            fade.duration = pressed ? 0.07 : 0.12
+            layer.add(fade, forKey: "activeFade")
+            layer.opacity = pressed ? 1 : 0
+        }
     }
 
     override func draw(_ rect: CGRect) {
@@ -541,9 +576,16 @@ final class TypewriterMechanismView: UIView {
         }
         // Per-key rods behind caps, continuous
         // through the row gaps to the next row.
+        let bottomMidY = frames.map(\.midY).max() ?? 0
         for f in frames {
-            vRod(x: f.midX, y0: f.midY,
-                 y1: min(bounds.height - 4, f.maxY + 20))
+            // Bottom-row rods end behind their cap:
+            // extending past it left a row of loose
+            // line ends under the keyboard (device
+            // 2026-12-30); preview rods hide behind
+            // the next row's caps.
+            let end = f.midY > bottomMidY - 10
+                ? f.maxY - 2 : f.maxY + 20
+            vRod(x: f.midX, y0: f.midY, y1: end)
         }
         // Link pins in every gap between caps
         // (clearest beside M / between C-V in the
@@ -564,10 +606,12 @@ final class TypewriterMechanismView: UIView {
                   sorted[0].midY - topMidY > 10
             else { continue }
             let y = sorted[0].midY + pinDrop
-            var pinX = zip(sorted, sorted.dropFirst())
-                .map { ($0.midX + $1.midX) / 2 }
-            pinX.append(sorted[0].minX - 2)
-            pinX.append(sorted[sorted.count - 1].maxX + 2)
+            // Preview pins sit at row ends only
+            // (A left, L/M right); a pin in every
+            // gap read as messy horizontal lines
+            // on device (2026-12-30).
+            let pinX = [sorted[0].minX - 2,
+                        sorted[sorted.count - 1].maxX + 2]
             for x in pinX {
                 let pin = UIBezierPath(
                     roundedRect: CGRect(
@@ -612,7 +656,7 @@ final class TypewriterMechanismView: UIView {
                 // inside the slot, dark steel below it,
                 // tip below the hole top.
                 vRod(x: x, y0: holeTop + holeH,
-                     y1: bounds.height - 16)
+                     y1: bottomMidY - 6)
                 let inHole = UIBezierPath()
                 inHole.move(to: CGPoint(
                     x: x, y: holeTop + 3))
@@ -622,40 +666,27 @@ final class TypewriterMechanismView: UIView {
                        rodW * 0.9)
             }
         }
-        // Space-bar hook feet.
+        // Space-bar springs (user 2026-12-30:
+        // spring under the space bar, not hooks).
         if let space = frames.max(by: { $0.width < $1.width }),
            space.width > 100 {
             for fx in [space.midX - space.width * 0.28,
                        space.midX + space.width * 0.28] {
-                for dx in [-7.0, 7.0] as [CGFloat] {
-                    let foot = UIBezierPath()
-                    foot.move(to: CGPoint(
-                        x: fx + dx, y: space.maxY - 4))
-                    foot.addLine(to: CGPoint(
-                        x: fx + dx, y: bounds.height - 5))
-                    foot.addQuadCurve(
-                        to: CGPoint(x: fx + dx - 5,
-                                    y: bounds.height - 5),
-                        controlPoint: CGPoint(
-                            x: fx + dx,
-                            y: bounds.height - 1))
-                    stroke(foot, rod, 1.8)
+                let top = space.maxY - 3
+                let bottom = bounds.height - 4
+                guard bottom > top + 6 else { continue }
+                let coil = UIBezierPath()
+                coil.move(to: CGPoint(x: fx, y: top))
+                let turns = 4
+                for i in 1...turns * 2 {
+                    let y = top + (bottom - top)
+                        * CGFloat(i) / CGFloat(turns * 2)
+                    let dx: CGFloat = i % 2 == 1 ? -6 : 6
+                    coil.addLine(to: CGPoint(
+                        x: fx + dx, y: y))
                 }
-                let bar = UIBezierPath()
-                bar.move(to: CGPoint(x: fx - 11,
-                                     y: space.maxY - 3))
-                bar.addLine(to: CGPoint(x: fx + 11,
-                                        y: space.maxY - 3))
-                stroke(bar, rod, 2.2)
-                for tx in stride(from: fx - 9,
-                                 through: fx + 9, by: 3) {
-                    let tick = UIBezierPath()
-                    tick.move(to: CGPoint(
-                        x: tx, y: space.maxY - 5))
-                    tick.addLine(to: CGPoint(
-                        x: tx, y: space.maxY - 1))
-                    stroke(tick, rod, 1)
-                }
+                coil.addLine(to: CGPoint(x: fx, y: bottom))
+                stroke(coil, rod, 1.7)
             }
         }
     }
