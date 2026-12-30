@@ -163,6 +163,12 @@ final class CatPawView: UIView {
     /// flip carry it with the cat.
     private let hatLayer = CAShapeLayer()
     private let hatTrimLayer = CAShapeLayer()
+    /// Cached catHat visibility: layoutHat runs on
+    /// every layout, ThemeStore.load reads+decodes
+    /// the pack file -- only re-read when the
+    /// selected theme id changes.
+    private var hatThemeID: String?
+    private var hatVisible = false
     /// Pupils + highlights on tiny layers inside the
     /// head layer, so the head tilt carries them; a
     /// pat translates the group toward the pressed
@@ -752,7 +758,13 @@ final class CatPawView: UIView {
     /// Hat sits tilted over the ears; visible only
     /// when the theme declares catHat decor.
     private func layoutHat() {
-        let show = ThemeStore.load(id: Settings.keyboardTheme)?.decorElement("catHat") != nil
+        let themeID = Settings.keyboardTheme
+        if themeID != hatThemeID {
+            hatThemeID = themeID
+            hatVisible = ThemeStore.load(id: themeID)?
+                .decorElement("catHat") != nil
+        }
+        let show = hatVisible
         hatLayer.isHidden = !show
         hatTrimLayer.isHidden = !show
         guard show else { return }

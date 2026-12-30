@@ -457,7 +457,6 @@ final class TypewriterCapLayer: CAShapeLayer {
 /// pressed rod overlay. No touch.
 final class TypewriterMechanismView: UIView {
     private let activeRod = CAShapeLayer()
-    private let activeTip = CAShapeLayer()
     private let activeHole = CAShapeLayer()
     private let activeKeyRod = CAShapeLayer()
     private let activeKeyCover = CAShapeLayer()
@@ -477,12 +476,8 @@ final class TypewriterMechanismView: UIView {
         activeRod.lineCap = .round
         activeRod.opacity = 0
         layer.addSublayer(activeRod)
-        activeTip.fillColor = UIColor.clear.cgColor
-        activeTip.lineCap = .round
-        activeTip.opacity = 0
         activeHole.opacity = 0
         layer.addSublayer(activeHole)
-        layer.addSublayer(activeTip)
         activeKeyRod.fillColor = UIColor.clear.cgColor
         activeKeyRod.lineCap = .round
         activeKeyRod.opacity = 0
@@ -534,7 +529,6 @@ final class TypewriterMechanismView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         activeRod.frame = bounds
-        activeTip.frame = bounds
         activeHole.frame = bounds
         activeKeyRod.frame = bounds
         activeKeyCover.frame = bounds
@@ -561,10 +555,9 @@ final class TypewriterMechanismView: UIView {
         if pressed {
             let top = KeyStyle.param("holeTop", 4)
             let holeH = KeyStyle.param(
-                "holeHeight", 24)
+                "holeHeight", 23)
             let color = KeyStyle.metalDarkColor
-            for layer in [activeRod, activeTip,
-                          activeKeyRod] {
+            for layer in [activeRod, activeKeyRod] {
                 layer.strokeColor = color.cgColor
                 layer.lineWidth = rodW
             }
@@ -576,7 +569,6 @@ final class TypewriterMechanismView: UIView {
             body.addLine(to: CGPoint(
                 x: rodX, y: bounds.height - 44))
             activeRod.path = body.cgPath
-            activeTip.path = nil
             // Cover the static slot+head so the
             // rising rod does not duplicate it;
             // slot colour keeps the slot reading.
@@ -590,7 +582,7 @@ final class TypewriterMechanismView: UIView {
             activeHole.path = UIBezierPath(
                 roundedRect: CGRect(
                     x: rodX - 2.5, y: top,
-                    width: 5, height: 23),
+                    width: 5, height: holeH),
                 cornerRadius: 2.5).cgPath
             // Rod under the pressed key: from cap
             // centre down past the row gap, sinking
@@ -617,7 +609,6 @@ final class TypewriterMechanismView: UIView {
         let lift = KeyStyle.param("lift", 12)
         let moves: [(CAShapeLayer, CGFloat)] = [
             (activeRod, pressed ? -lift : 0),
-            (activeTip, pressed ? -lift : 0),
             (activeKeyRod, pressed ? 5 : 0),
         ]
         for (layer, target) in moves {
@@ -807,6 +798,8 @@ final class TypewriterMechanismView: UIView {
                         "hairpinSpacing", 0.38)
             }
             let holeTop = KeyStyle.param("holeTop", 4)
+            let holeH = KeyStyle.param(
+                "holeHeight", 23)
             for x in hairpinX {
                 // Slot recessed in the body behind
                 // the rod (reference zoom
@@ -817,7 +810,7 @@ final class TypewriterMechanismView: UIView {
                 let slot = UIBezierPath(
                     roundedRect: CGRect(
                         x: x - 2.5, y: holeTop,
-                        width: 5, height: 23),
+                        width: 5, height: holeH),
                     cornerRadius: 2.5)
                 UIColor(white: dark ? 0.20 : 0.16,
                         alpha: 0.95)
@@ -947,14 +940,7 @@ final class KeyButton: UIControl {
 
     private let glassView = makeGlassView()
     private let cap = TypewriterCapLayer()
-    /// Generic theme decoration (snow/leaves/bulb)
-    /// drawn by ThemeDecorRenderer; rebuilt only
-    /// when theme/bounds/seed signature changes,
-    /// never per press (bulb glow is opacity only).
-    private let decorLayer = CAShapeLayer()
-    private let bulbGlow = CAShapeLayer()
-    private let bulbLayer = CAShapeLayer()
-    private var decorSignature = ""
+    private var decor = KeyDecorLayers()
 
     private let mainLabel = UILabel()
     private let altLabel = UILabel()
@@ -1003,14 +989,7 @@ final class KeyButton: UIControl {
         backgroundColor = keyBackground
         if let glassView { addSubview(glassView) }
         layer.addSublayer(cap)
-        decorLayer.fillColor = UIColor.white.cgColor
-        decorLayer.isHidden = true
-        layer.addSublayer(decorLayer)
-        bulbGlow.opacity = 0
-        bulbGlow.isHidden = true
-        layer.addSublayer(bulbGlow)
-        bulbLayer.isHidden = true
-        layer.addSublayer(bulbLayer)
+        decor.install(in: layer)
         faceFontSize = fontSize
         faceBold = bold
 
@@ -1115,31 +1094,11 @@ final class KeyButton: UIControl {
         setNeedsLayout()
     }
 
-    /// Stable per-key seed: same key, same snow
-    /// every redraw (title + width bucket).
-    private var decorSeed: UInt64 {
-        var hash: UInt64 = 1469598103934665603
-        for byte in (mainLabel.text ?? "").utf8 {
-            hash = (hash ^ UInt64(byte))
-                &* 1099511628211
-        }
-        hash ^= UInt64(bounds.width.rounded())
-            &* 2654435761
-        return hash
-    }
-
     func refreshDecor() {
-        let signature = KeyStyle.hasDecor
-            ? "\(KeyStyle.theme)|\(KeyStyle.palette?.version ?? "")|\(KeyStyle.darkMode)|\(bounds.width)|\(bounds.height)|\(decorSeed)"
-            : ""
-        guard signature != decorSignature else {
-            return
-        }
-        decorSignature = signature
-        ThemeDecorRenderer.apply(
-            to: decorLayer, bulb: bulbLayer,
-            glow: bulbGlow, bounds: bounds,
-            seed: decorSeed, chromeHidden: chromeHidden)
+        decor.refresh(
+            bounds: bounds,
+            seedText: mainLabel.text ?? "",
+            chromeHidden: chromeHidden)
     }
 
     private var shadowPathSize: CGSize = .zero
@@ -1162,9 +1121,7 @@ final class KeyButton: UIControl {
                 roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
         }
         glassView?.frame = bounds
-        decorLayer.frame = bounds
-        bulbLayer.frame = bounds
-        bulbGlow.frame = bounds
+        decor.layout(bounds)
         refreshDecor()
         glassView?.layer.cornerRadius = 11
         let capRect = cap.layout(in: bounds)
@@ -1215,17 +1172,7 @@ final class KeyButton: UIControl {
                    : KeyStyle.capColor))
         }
         KeyStyle.leverPressed?(self, highlighted)
-        if !bulbGlow.isHidden {
-            let fade = CABasicAnimation(
-                keyPath: "opacity")
-            fade.fromValue = bulbGlow.presentation()?
-                .opacity ?? bulbGlow.opacity
-            fade.toValue = highlighted ? 1 : 0
-            fade.duration = highlighted ? 0.08 : 0.25
-            bulbGlow.add(fade, forKey: "bulbGlow")
-            bulbGlow.opacity = highlighted ? 1 : 0
-            bulbLayer.opacity = highlighted ? 1 : 0.55
-        }
+        decor.setLit(highlighted, animated: true)
         // Physical key travel: sink slightly and lose the drop shadow.
         // Shadow stays constant: toggling shadow opacity/offset per
         // press forced the glass key to recomposite offscreen.
@@ -1642,14 +1589,7 @@ final class DeleteKey: UIControl {
     private let step: CGFloat = 28
     private let glassView = makeGlassView()
     private let cap = TypewriterCapLayer()
-    /// Generic theme decoration (snow/leaves/bulb)
-    /// drawn by ThemeDecorRenderer; rebuilt only
-    /// when theme/bounds/seed signature changes,
-    /// never per press (bulb glow is opacity only).
-    private let decorLayer = CAShapeLayer()
-    private let bulbGlow = CAShapeLayer()
-    private let bulbLayer = CAShapeLayer()
-    private var decorSignature = ""
+    private var decor = KeyDecorLayers()
 
 
     init() {
@@ -1667,14 +1607,7 @@ final class DeleteKey: UIControl {
         isMultipleTouchEnabled = true
         if let glassView { addSubview(glassView) }
         layer.addSublayer(cap)
-        decorLayer.fillColor = UIColor.white.cgColor
-        decorLayer.isHidden = true
-        layer.addSublayer(decorLayer)
-        bulbGlow.opacity = 0
-        bulbGlow.isHidden = true
-        layer.addSublayer(bulbGlow)
-        bulbLayer.isHidden = true
-        layer.addSublayer(bulbLayer)
+        decor.install(in: layer)
         label.text = "⌫"
         label.font = .systemFont(ofSize: 22)
         label.textAlignment = .center
@@ -1716,31 +1649,10 @@ final class DeleteKey: UIControl {
         setNeedsLayout()
     }
 
-    /// Stable per-key seed: same key, same snow
-    /// every redraw (title + width bucket).
-    private var decorSeed: UInt64 {
-        var hash: UInt64 = 1469598103934665603
-        for byte in "delete".utf8 {
-            hash = (hash ^ UInt64(byte))
-                &* 1099511628211
-        }
-        hash ^= UInt64(bounds.width.rounded())
-            &* 2654435761
-        return hash
-    }
-
     func refreshDecor() {
-        let signature = KeyStyle.hasDecor
-            ? "\(KeyStyle.theme)|\(KeyStyle.palette?.version ?? "")|\(KeyStyle.darkMode)|\(bounds.width)|\(bounds.height)|\(decorSeed)"
-            : ""
-        guard signature != decorSignature else {
-            return
-        }
-        decorSignature = signature
-        ThemeDecorRenderer.apply(
-            to: decorLayer, bulb: bulbLayer,
-            glow: bulbGlow, bounds: bounds,
-            seed: decorSeed, chromeHidden: false)
+        decor.refresh(
+            bounds: bounds, seedText: "delete",
+            chromeHidden: false)
     }
 
     private var restingBackground: UIColor {
@@ -1773,9 +1685,7 @@ final class DeleteKey: UIControl {
             shadowPathSize = .zero
         }
         glassView?.frame = bounds
-        decorLayer.frame = bounds
-        bulbLayer.frame = bounds
-        bulbGlow.frame = bounds
+        decor.layout(bounds)
         refreshDecor()
         glassView?.layer.cornerRadius = 11
         // Delete is a red capsule, not a circle.
@@ -1796,10 +1706,7 @@ final class DeleteKey: UIControl {
                 ? KeyStyle.deletePressedColor
                 : KeyStyle.deleteCapColor)
         }
-        if !bulbGlow.isHidden {
-            bulbGlow.opacity = highlighted ? 1 : 0
-            bulbLayer.opacity = highlighted ? 1 : 0.55
-        }
+        decor.setLit(highlighted, animated: false)
         KeyStyle.swing(self, pressed: highlighted)
     }
 
@@ -1919,6 +1826,82 @@ final class DeleteKey: UIControl {
     }
 }
 
+/// Per-key generic theme decoration layers
+/// (snow/leaves/bulb), shared by KeyButton and
+/// DeleteKey. Rebuilt only when the
+/// theme/bounds/seed signature changes, never
+/// per press (bulb glow is opacity only).
+/// Seed is stable per key (seed text + width
+/// bucket): same key, same snow every redraw.
+struct KeyDecorLayers {
+    private let decorLayer = CAShapeLayer()
+    private let leavesLayer = CAShapeLayer()
+    private let bulbGlow = CAShapeLayer()
+    private let bulbLayer = CAShapeLayer()
+    private var signature = ""
+
+    func install(in layer: CALayer) {
+        decorLayer.fillColor = UIColor.white.cgColor
+        decorLayer.isHidden = true
+        layer.addSublayer(decorLayer)
+        leavesLayer.isHidden = true
+        layer.addSublayer(leavesLayer)
+        bulbGlow.opacity = 0
+        bulbGlow.isHidden = true
+        layer.addSublayer(bulbGlow)
+        bulbLayer.isHidden = true
+        layer.addSublayer(bulbLayer)
+    }
+
+    func layout(_ bounds: CGRect) {
+        decorLayer.frame = bounds
+        leavesLayer.frame = bounds
+        bulbLayer.frame = bounds
+        bulbGlow.frame = bounds
+    }
+
+    mutating func refresh(
+        bounds: CGRect, seedText: String,
+        chromeHidden: Bool
+    ) {
+        var hash: UInt64 = 1469598103934665603
+        for byte in seedText.utf8 {
+            hash = (hash ^ UInt64(byte))
+                &* 1099511628211
+        }
+        hash ^= UInt64(bounds.width.rounded())
+            &* 2654435761
+        let next = KeyStyle.hasDecor
+            ? "\(KeyStyle.theme)|\(KeyStyle.palette?.version ?? "")|\(KeyStyle.darkMode)|\(bounds.width)|\(bounds.height)|\(hash)"
+            : ""
+        guard next != signature else { return }
+        signature = next
+        ThemeDecorRenderer.apply(
+            to: decorLayer, leaves: leavesLayer,
+            bulb: bulbLayer, glow: bulbGlow,
+            bounds: bounds, seed: hash,
+            chromeHidden: chromeHidden)
+    }
+
+    /// Bulb lights on press. KeyButton fades the
+    /// glow; DeleteKey switches instantly
+    /// (pre-existing behaviour, kept as-is).
+    func setLit(_ lit: Bool, animated: Bool) {
+        guard !bulbGlow.isHidden else { return }
+        if animated {
+            let fade = CABasicAnimation(
+                keyPath: "opacity")
+            fade.fromValue = bulbGlow.presentation()?
+                .opacity ?? bulbGlow.opacity
+            fade.toValue = lit ? 1 : 0
+            fade.duration = lit ? 0.08 : 0.25
+            bulbGlow.add(fade, forKey: "bulbGlow")
+        }
+        bulbGlow.opacity = lit ? 1 : 0
+        bulbLayer.opacity = lit ? 1 : 0.55
+    }
+}
+
 /// Generic theme decoration interpreter
 /// (2026-12-30): packs declare decor elements,
 /// this renders them on any key -- snow by day,
@@ -1945,11 +1928,13 @@ enum ThemeDecorRenderer {
 
     static func apply(
         to decor: CAShapeLayer,
+        leaves: CAShapeLayer,
         bulb: CAShapeLayer, glow: CAShapeLayer,
         bounds: CGRect, seed: UInt64,
         chromeHidden: Bool
     ) {
         decor.isHidden = true
+        leaves.isHidden = true
         bulb.isHidden = true
         glow.isHidden = true
         guard KeyStyle.hasDecor, !chromeHidden,
@@ -1957,36 +1942,41 @@ enum ThemeDecorRenderer {
         else { return }
         var rng = RNG(state: seed | 1)
         let dark = KeyStyle.darkMode
-        if !dark, let snow = KeyStyle.decor("snow"),
+        if let snow = KeyStyle.decor("snow"),
+           snow.showsIn(dark: dark, defaultMode: 0),
            rng.next() < snow.param("density", 0.62) {
             decor.path = snowPath(
                 bounds: bounds, rng: &rng,
                 thickness: CGFloat(
                     snow.param("thickness", 6)))
-            decor.fillColor = UIColor(
-                white: 1, alpha: 0.96).cgColor
+            decor.fillColor = color(
+                snow.colors?.first,
+                fallback: UIColor(
+                    white: 1, alpha: 0.96)).cgColor
             decor.strokeColor = UIColor(
                 red: 0.67, green: 0.75,
                 blue: 0.84, alpha: 0.5).cgColor
             decor.lineWidth = 0.7
             decor.isHidden = false
         }
-        if dark, let leaves = KeyStyle.decor("leaves"),
-           rng.next() < leaves.param("density", 0.55) {
-            decor.path = leavesPath(
+        if let element = KeyStyle.decor("leaves"),
+           element.showsIn(dark: dark, defaultMode: 1),
+           rng.next() < element.param("density", 0.55) {
+            leaves.path = leavesPath(
                 bounds: bounds, rng: &rng,
-                size: CGFloat(leaves.param("size", 11)))
-            decor.fillColor = UIColor.clear.cgColor
-            decor.strokeColor = color(
-                leaves.colors?.first,
+                size: CGFloat(element.param("size", 11)))
+            leaves.fillColor = UIColor.clear.cgColor
+            leaves.strokeColor = color(
+                element.colors?.first,
                 fallback: UIColor(
                     red: 0.15, green: 0.45,
                     blue: 0.25, alpha: 1)).cgColor
-            decor.lineWidth = 1.7
-            decor.lineCap = .round
-            decor.isHidden = false
+            leaves.lineWidth = 1.7
+            leaves.lineCap = .round
+            leaves.isHidden = false
         }
-        if dark, let element = KeyStyle.decor("bulb") {
+        if let element = KeyStyle.decor("bulb"),
+           element.showsIn(dark: dark, defaultMode: 1) {
             let colors = (element.colors ?? []).compactMap {
                 ThemePack.rgb($0)
             }

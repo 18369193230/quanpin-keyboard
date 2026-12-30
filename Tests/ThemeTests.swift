@@ -125,6 +125,50 @@ final class ThemeTests: XCTestCase {
         }
     }
 
+    func testThemeDecor_modeParsing() throws {
+        let json = """
+        {"id":"christmas","name":"圣诞",
+         "version":"2026.12.30.1","mechanism":"glass",
+         "palette":{"cap":"#E8EEF6"},
+         "decor":[
+           {"type":"snow",
+            "params":{"density":0.62,"mode":2},
+            "colors":["#FFFFFF"]},
+           {"type":"leaves","params":{"mode":0}},
+           {"type":"bulb"}]}
+        """
+        let pack = try JSONDecoder().decode(
+            ThemePack.self, from: Data(json.utf8))
+        XCTAssertTrue(pack.isValid)
+        let snow = pack.decorElement("snow")
+        XCTAssertEqual(snow?.param("mode", -1), 2)
+        // mode 2 shows day and night.
+        XCTAssertTrue(snow?.showsIn(
+            dark: false, defaultMode: 0) ?? false)
+        XCTAssertTrue(snow?.showsIn(
+            dark: true, defaultMode: 0) ?? false)
+        // mode 0 is day only.
+        let leaves = pack.decorElement("leaves")
+        XCTAssertTrue(leaves?.showsIn(
+            dark: false, defaultMode: 1) ?? false)
+        XCTAssertFalse(leaves?.showsIn(
+            dark: true, defaultMode: 1) ?? true)
+        // Missing mode keeps the element default
+        // (bulb: night), so old packs render as
+        // before.
+        let bulb = pack.decorElement("bulb")
+        XCTAssertFalse(bulb?.showsIn(
+            dark: false, defaultMode: 1) ?? true)
+        XCTAssertTrue(bulb?.showsIn(
+            dark: true, defaultMode: 1) ?? false)
+        // Out-of-range mode is rejected.
+        let bad = json.replacingOccurrences(
+            of: "\"mode\":2", with: "\"mode\":3")
+        let badPack = try JSONDecoder().decode(
+            ThemePack.self, from: Data(bad.utf8))
+        XCTAssertFalse(badPack.isValid)
+    }
+
     func testThemePack_oldPackWithoutDecor_compatible() throws {
         let json = """
         {"id":"typewriter","name":"打字机",

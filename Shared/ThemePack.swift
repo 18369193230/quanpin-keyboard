@@ -75,7 +75,8 @@ struct ThemePack: Codable, Equatable {
 
 /// One declarative decoration element. `type`
 /// picks the generic renderer, `params` tunes it
-/// (density 0-1, sizes in pt), `colors` overrides
+/// (density 0-1, sizes in pt, mode 0 day / 1
+/// night / 2 both), `colors` overrides
 /// its palette (#RRGGBB), `style` names a variant
 /// (expandIcon: "christmasTree"). Unknown types
 /// are rejected at install so a typo'd pack never
@@ -97,6 +98,9 @@ struct ThemeDecor: Codable, Equatable {
                 $0.value.isFinite
                     && $0.value >= 0 && $0.value <= 100
             }
+            && (params?["mode"].map {
+                $0 == 0 || $0 == 1 || $0 == 2
+            } ?? true)
             && (colors ?? []).allSatisfy {
                 ThemePack.rgb($0) != nil
             }
@@ -111,6 +115,21 @@ struct ThemeDecor: Codable, Equatable {
         guard let v = params?[name], v.isFinite,
               v >= 0, v <= 100 else { return fallback }
         return v
+    }
+
+    /// Day/night visibility from params["mode"]:
+    /// 0 = day only, 1 = night only, 2 = both.
+    /// Missing mode keeps the element's built-in
+    /// default (snow day, leaves/bulb night), so
+    /// packs pushed before mode existed render
+    /// unchanged.
+    func showsIn(dark: Bool,
+                 defaultMode: Double) -> Bool {
+        switch param("mode", defaultMode) {
+        case 0: return !dark
+        case 1: return dark
+        default: return true
+        }
     }
 }
 
@@ -200,16 +219,19 @@ enum ThemeStore {
                 ThemeDecor(
                     type: "snow",
                     params: ["density": 0.62,
-                             "thickness": 6],
-                    colors: nil, style: nil),
+                             "thickness": 6,
+                             "mode": 0],
+                    colors: ["#FFFFFF"], style: nil),
                 ThemeDecor(
                     type: "leaves",
                     params: ["density": 0.55,
-                             "size": 11],
+                             "size": 11,
+                             "mode": 1],
                     colors: ["#267342"],
                     style: nil),
                 ThemeDecor(
-                    type: "bulb", params: nil,
+                    type: "bulb",
+                    params: ["mode": 1],
                     colors: ["#DC3C3C", "#F0B432",
                              "#46A0DC", "#5AC86E",
                              "#E678C8"],
