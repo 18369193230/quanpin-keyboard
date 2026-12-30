@@ -137,7 +137,7 @@ enum KeyStyle {
             let w = view.superview?.bounds.width ?? 390
             let side: CGFloat =
                 view.center.x < w / 2 ? -1 : 1
-            let angle = param("swingAngle", 5)
+            let angle = max(param("swingAngle", 7), 7)
                 * .pi / 180 * side
             UIView.animate(
                 withDuration: 0.08, delay: 0,
@@ -145,10 +145,10 @@ enum KeyStyle {
                           .curveEaseOut]) {
                 view.transform = CGAffineTransform(
                     rotationAngle: angle)
-                    .scaledBy(x: 0.93, y: 0.93)
+                    .scaledBy(x: 0.90, y: 0.90)
                     .translatedBy(
                         x: 0,
-                        y: param("swingDrop", 3))
+                        y: max(param("swingDrop", 5), 5))
             }
         } else {
             UIView.animate(
@@ -430,7 +430,7 @@ final class TypewriterCapLayer: CAShapeLayer {
 /// hole slot in the back plate -- the hole never
 /// moves, pressing a letter lifts only its rod a
 /// little. One thin steel rod behind every key
-/// cap, continuous through the row gaps, never
+/// cap, short row-gap segments only, never
 /// over the cap face (no fork/axle on the cap:
 /// that covered the shuangpin hint). Hinge
 /// knuckles sit on the rods in the middle-row
@@ -522,9 +522,9 @@ final class TypewriterMechanismView: UIView {
     /// vertical rod under that key travels DOWN
     /// with it, and the matching top rod rises in
     /// its slot -- vertical only, timed to the
-    /// cap swing so the press visibly drives it. Same
-    /// rod colour/width as the static rods; the
-    /// motion is the effect, not a recolour.
+    /// cap swing so the press visibly drives it.
+    /// Pressed rod runs thicker/brighter so the
+    /// driven motion reads (user 2026-12-30).
     private func setActive(key: UIView, pressed: Bool) {
         guard KeyStyle.typewriter,
               let frame = letterFrame[
@@ -538,10 +538,10 @@ final class TypewriterMechanismView: UIView {
             let top = KeyStyle.param("holeTop", 4)
             let holeH = KeyStyle.param(
                 "holeHeight", 23)
-            let color = KeyStyle.metalDarkColor
+            let color = KeyStyle.holeRodColor
             for layer in [activeRod, activeKeyRod] {
                 layer.strokeColor = color.cgColor
-                layer.lineWidth = rodW
+                layer.lineWidth = rodW + 1.6
                 layer.lineCap = .round
             }
             // Top rod: head mid-slot down through
@@ -550,7 +550,7 @@ final class TypewriterMechanismView: UIView {
             body.move(to: CGPoint(
                 x: rodX, y: top + 11))
             body.addLine(to: CGPoint(
-                x: rodX, y: top + holeH + 20))
+                x: rodX, y: top + holeH + 9))
             activeRod.path = body.cgPath
             // Cover the static slot+head so the
             // rising rod does not duplicate it;
@@ -573,9 +573,9 @@ final class TypewriterMechanismView: UIView {
             // segment behind it.
             let keyRod = UIBezierPath()
             keyRod.move(to: CGPoint(
-                x: frame.midX, y: frame.midY))
+                x: frame.midX, y: frame.maxY - 7))
             keyRod.addLine(to: CGPoint(
-                x: frame.midX, y: frame.maxY + 8))
+                x: frame.midX, y: frame.maxY + 9))
             activeKeyRod.path = keyRod.cgPath
         }
         activeHole.opacity = pressed ? 1 : 0
@@ -585,8 +585,8 @@ final class TypewriterMechanismView: UIView {
         // exactly like KeyStyle.swing, with a small
         // overshoot before settling; release springs
         // back on the same 0.42s spring as the cap.
-        let lift = KeyStyle.param("lift", 12)
-        let sink = KeyStyle.param("swingDrop", 3) + 2
+        let lift = max(KeyStyle.param("lift", 18), 18)
+        let sink = max(KeyStyle.param("swingDrop", 5), 5) + 2
         let moves: [(CAShapeLayer, CGFloat)] = [
             (activeRod, pressed ? -lift : 0),
             (activeKeyRod, pressed ? sink : 0),
@@ -718,67 +718,53 @@ final class TypewriterMechanismView: UIView {
             stroke(hi, KeyStyle.holeRodColor
                 .withAlphaComponent(0.35), 0.6)
         }
-        // Per-key rods behind caps, continuous
-        // through the row gaps to the next row.
-        let bottomMidY = frames.map(\.midY).max() ?? 0
-        for f in frames {
-            // Bottom-row rods end behind their cap:
-            // extending past it left a row of loose
-            // line ends under the keyboard (device
-            // 2026-12-30); preview rods hide behind
-            // the next row's caps.
-            let end = f.midY > bottomMidY - 10
-                ? f.maxY - 2 : f.maxY + 20
-            vRod(x: f.midX, y0: f.midY, y1: end)
-        }
-        // Hinge knuckles on the rods in the cap
-        // gaps of the middle rows (reference zoom
-        // 2026-12-30, user correction): a short
-        // vertical barrel with segment grooves and
-        // a centre rivet, clearest left of A/Z and
-        // between C-V. Top and bottom rows have
-        // none visible.
+        // Static rods: short segments in the row
+        // gaps only (user 2026-12-30 recording:
+        // full-length rods through every row were
+        // too long/conspicuous and hid the press
+        // motion). Nothing crosses a cap row.
         let rows = Dictionary(grouping: frames) {
             Int(($0.midY / 10).rounded())
         }
-        let topMidY = frames.map(\.midY).min() ?? 0
-        for (_, row) in rows {
-            let sorted = row.sorted { $0.midX < $1.midX }
-            guard sorted.count > 2,
-                  sorted[0].midY - topMidY > 10,
-                  sorted[0].midY < bottomMidY - 10
+        let rowMidYs = rows.values
+            .compactMap { $0.first?.midY }.sorted()
+        func pitchBelow(_ midY: CGFloat) -> CGFloat? {
+            rowMidYs.first { $0 > midY + 10 }
+                .map { $0 - midY }
+        }
+        for f in frames {
+            guard let pitch = pitchBelow(f.midY)
             else { continue }
-            let y = sorted[0].midY
-            var hingeX = [sorted[0].minX - 3,
-                          sorted[sorted.count - 1].maxX + 3]
-            for i in 0..<(sorted.count - 1) {
-                hingeX.append(
-                    (sorted[i].maxX
-                        + sorted[i + 1].minX) / 2)
-            }
-            for x in hingeX {
-                let barrel = UIBezierPath(
-                    roundedRect: CGRect(
-                        x: x - 2.6, y: y - 7,
-                        width: 5.2, height: 14),
-                    cornerRadius: 2.6)
-                rod.withAlphaComponent(0.95).setFill()
-                barrel.fill()
-                for gy in [y - 2.4, y + 2.4] {
-                    let groove = UIBezierPath()
-                    groove.move(to: CGPoint(
-                        x: x - 2.6, y: gy))
-                    groove.addLine(to: CGPoint(
-                        x: x + 2.6, y: gy))
-                    stroke(groove,
-                           KeyStyle.paperColor, 1)
-                }
-                let rivet = UIBezierPath(ovalIn: CGRect(
-                    x: x - 1.1, y: y - 1.1,
-                    width: 2.2, height: 2.2))
-                KeyStyle.holeRodColor.setFill()
-                rivet.fill()
-            }
+            vRod(x: f.midX, y0: f.midY + 14,
+                 y1: f.midY + pitch - 14)
+        }
+        // Hinge knuckles at the rod joints in the
+        // row gaps (reference zoom, user
+        // 2026-12-30: small and refined, on the
+        // connection, no big blocks): a slim
+        // barrel, one groove, a tiny rivet.
+        for f in frames {
+            guard let pitch = pitchBelow(f.midY)
+            else { continue }
+            let y = f.midY + pitch / 2
+            let barrel = UIBezierPath(
+                roundedRect: CGRect(
+                    x: f.midX - 2.1, y: y - 3.5,
+                    width: 4.2, height: 7),
+                cornerRadius: 2.1)
+            rod.withAlphaComponent(0.95).setFill()
+            barrel.fill()
+            let groove = UIBezierPath()
+            groove.move(to: CGPoint(
+                x: f.midX - 2.1, y: y))
+            groove.addLine(to: CGPoint(
+                x: f.midX + 2.1, y: y))
+            stroke(groove, KeyStyle.paperColor, 0.8)
+            let rivet = UIBezierPath(ovalIn: CGRect(
+                x: f.midX - 0.8, y: y - 0.8,
+                width: 1.6, height: 1.6))
+            KeyStyle.holeRodColor.setFill()
+            rivet.fill()
         }
         // 17 top rods, W-O band (reference zoom
         // 2026-12-30): each is ONE thick rod with a
@@ -819,7 +805,7 @@ final class TypewriterMechanismView: UIView {
                 // the dark night body too.
                 stroke(slot, KeyStyle.metalColor, 1)
                 vRod(x: x, y0: holeTop + 11,
-                     y1: bottomMidY - 16)
+                     y1: holeTop + holeH + 9)
             }
         }
         // Under-space spring hinges (reference zoom
@@ -992,6 +978,10 @@ final class KeyButton: UIControl {
         if let glassView { addSubview(glassView) }
         layer.addSublayer(cap)
         decor.install(in: layer)
+        decor.onBulbPress = { [weak self] in
+            guard let self else { return }
+            BulbWave.fire(from: self)
+        }
         faceFontSize = fontSize
         faceBold = bold
 
@@ -1183,6 +1173,11 @@ final class KeyButton: UIControl {
         // Shadow stays constant: toggling shadow opacity/offset per
         // press forced the glass key to recomposite offscreen.
         KeyStyle.swing(self, pressed: highlighted)
+    }
+
+    func waveLight(delay: Double,
+                   strength: Float) {
+        decor.wave(delay: delay, strength: strength)
     }
 
     private func showOptions() {
@@ -1614,6 +1609,10 @@ final class DeleteKey: UIControl {
         if let glassView { addSubview(glassView) }
         layer.addSublayer(cap)
         decor.install(in: layer)
+        decor.onBulbPress = { [weak self] in
+            guard let self else { return }
+            BulbWave.fire(from: self)
+        }
         label.text = "⌫"
         label.font = .systemFont(ofSize: 22)
         label.textAlignment = .center
@@ -1715,6 +1714,11 @@ final class DeleteKey: UIControl {
         }
         decor.setLit(highlighted, animated: false)
         KeyStyle.swing(self, pressed: highlighted)
+    }
+
+    func waveLight(delay: Double,
+                   strength: Float) {
+        decor.wave(delay: delay, strength: strength)
     }
 
     @discardableResult
@@ -1833,6 +1837,58 @@ final class DeleteKey: UIControl {
     }
 }
 
+
+/// Keyboard-wide bulb wave (user 2026-12-30):
+/// pressing a key lights its bulb brightest,
+/// then the light ripples ring by ring across
+/// the whole keyboard -- each key delays by
+/// distance and peaks dimmer -- and fades in
+/// the same order. Walks the live key tree;
+/// no registry to keep in sync.
+enum BulbWave {
+    static func fire(from source: UIView) {
+        guard KeyStyle.darkMode,
+              KeyStyle.decor("bulb") != nil
+        else { return }
+        var root: UIView = source
+        while let parent = root.superview {
+            root = parent
+        }
+        let origin = source.convert(
+            CGPoint(x: source.bounds.midX,
+                    y: source.bounds.midY),
+            to: root)
+        var keys: [UIView] = []
+        func walk(_ view: UIView) {
+            if view is KeyButton
+                || view is DeleteKey {
+                keys.append(view)
+            }
+            for sub in view.subviews { walk(sub) }
+        }
+        walk(root)
+        for key in keys {
+            let centre = key.convert(
+                CGPoint(x: key.bounds.midX,
+                        y: key.bounds.midY),
+                to: root)
+            let dist = hypot(centre.x - origin.x,
+                             centre.y - origin.y)
+            // ~45ms per key pitch of travel.
+            let delay = Double(dist) / 900
+            let strength = Float(max(
+                0.22, 1 - dist / 460))
+            if let button = key as? KeyButton {
+                button.waveLight(
+                    delay: delay, strength: strength)
+            } else if let delete = key as? DeleteKey {
+                delete.waveLight(
+                    delay: delay, strength: strength)
+            }
+        }
+    }
+}
+
 /// Per-key generic theme decoration layers
 /// (snow/leaves/bulb), shared by KeyButton and
 /// DeleteKey. Rebuilt only when the
@@ -1859,6 +1915,7 @@ struct KeyDecorLayers {
         CAShapeLayer(),
     ]
     private var signature = ""
+    var onBulbPress: (() -> Void)?
 
     func install(in layer: CALayer) {
         decorLayer.fillColor = UIColor.white.cgColor
@@ -1959,38 +2016,11 @@ struct KeyDecorLayers {
     /// interruptible for fast typing.
     func setLit(_ lit: Bool, animated: Bool) {
         if !bulbGlow.isHidden {
-            bulbGlow.removeAnimation(forKey: "ripple")
-            bulbGlow.removeAnimation(forKey: "bulbFade")
-            if lit {
-                bulbGlow.opacity = 1
-                let ripple = CABasicAnimation(
-                    keyPath: "transform.scale")
-                ripple.fromValue = 0.12
-                ripple.toValue = 1
-                ripple.duration = 0.35
-                ripple.timingFunction =
-                    CAMediaTimingFunction(
-                        name: .easeOut)
-                bulbGlow.add(ripple, forKey: "ripple")
-                bulbGlow.transform =
-                    CATransform3DIdentity
-            } else {
-                let fade = CABasicAnimation(
-                    keyPath: "opacity")
-                fade.fromValue = bulbGlow
-                    .presentation()?.opacity
-                    ?? bulbGlow.opacity
-                fade.toValue = 0
-                fade.duration = 0.5
-                fade.timingFunction =
-                    CAMediaTimingFunction(
-                        name: .easeOut)
-                bulbGlow.add(fade, forKey: "bulbFade")
-                bulbGlow.opacity = 0
-            }
-            bulbLayer.opacity = lit ? 1 : 0.55
-            bulbDetailLayer.opacity =
-                lit ? 1 : 0.7
+            // Night bulb: the press fires a
+            // keyboard-wide wave (BulbWave);
+            // release does nothing, the wave
+            // fades ring by ring on its own.
+            if lit { onBulbPress?() }
             return
         }
         guard lit, !snowSplashLayer.isHidden
@@ -2036,6 +2066,54 @@ struct KeyDecorLayers {
             layer.add(sink, forKey: "sink")
         }
     }
+    /// One ring of the keyboard-wide wave
+    /// (user 2026-12-30): light after `delay`,
+    /// peak at `strength`, then fade. The
+    /// pressed key fires with delay 0 /
+    /// strength 1; neighbours follow by
+    /// distance, dimmer each ring.
+    func wave(delay: Double, strength: Float) {
+        guard !bulbGlow.isHidden else { return }
+        let now = CACurrentMediaTime()
+        bulbGlow.removeAnimation(forKey: "ripple")
+        bulbGlow.removeAnimation(forKey: "bulbFade")
+        bulbGlow.removeAnimation(forKey: "wave")
+        let glowAnim = CAKeyframeAnimation(
+            keyPath: "opacity")
+        glowAnim.values = [0, strength, strength, 0]
+        glowAnim.keyTimes = [0, 0.16, 0.42, 1]
+        glowAnim.duration = 1.0
+        glowAnim.beginTime = now + delay
+        glowAnim.fillMode = .backwards
+        bulbGlow.add(glowAnim, forKey: "wave")
+        bulbGlow.opacity = 0
+        let scale = CABasicAnimation(
+            keyPath: "transform.scale")
+        scale.fromValue = 0.15
+        scale.toValue = 1
+        scale.duration = 0.3
+        scale.beginTime = now + delay
+        scale.fillMode = .backwards
+        scale.timingFunction =
+            CAMediaTimingFunction(name: .easeOut)
+        bulbGlow.add(scale, forKey: "ripple")
+        bulbGlow.transform = CATransform3DIdentity
+        for layer in [bulbLayer, bulbDetailLayer] {
+            layer.removeAnimation(forKey: "waveLit")
+            let lit = CAKeyframeAnimation(
+                keyPath: "opacity")
+            let rest: Float =
+                layer === bulbLayer ? 0.55 : 0.7
+            lit.values = [rest, 1, 1, rest]
+            lit.keyTimes = [0, 0.16, 0.42, 1]
+            lit.duration = 1.0
+            lit.beginTime = now + delay
+            lit.fillMode = .backwards
+            layer.add(lit, forKey: "waveLit")
+            layer.opacity = rest
+        }
+    }
+
 }
 
 /// Generic theme decoration interpreter
@@ -2192,8 +2270,7 @@ enum ThemeDecorRenderer {
                     x: cx + 3.6, y: cy - 1))
             body.close()
             bulb.path = body.cgPath
-            bulb.fillColor = bulbColor
-                .withAlphaComponent(0.92).cgColor
+            bulb.fillColor = bulbColor.cgColor
             bulb.strokeColor = bulbColor
                 .withAlphaComponent(0.55).cgColor
             bulb.lineWidth = 0.8
@@ -2233,15 +2310,16 @@ enum ThemeDecorRenderer {
             // Press lights the whole glass key:
             // radial wash from the bulb across
             // the full cap (user 2026-12-30).
+            // White-hot core, saturated colour
+            // wash: the lit key must read bright,
+            // not dim (user 2026-12-30).
             glow.colors = [
-                bulbColor.withAlphaComponent(1.0)
-                    .cgColor,
-                bulbColor.withAlphaComponent(0.8)
-                    .cgColor,
-                bulbColor.withAlphaComponent(0.38)
+                UIColor.white.cgColor,
+                bulbColor.cgColor,
+                bulbColor.withAlphaComponent(0.55)
                     .cgColor,
             ]
-            glow.locations = [0, 0.45, 1]
+            glow.locations = [0, 0.28, 1]
             glow.startPoint = CGPoint(
                 x: cx / bounds.width,
                 y: cy / bounds.height)
