@@ -947,11 +947,6 @@ final class CatPawView: UIView {
         headLayer.removeAnimation(forKey: "patTilt")
         headLayer.add(headAngleAnimation, forKey: "patTilt")
 
-        highlightLayer.path = UIBezierPath(
-            roundedRect: keyFrame.insetBy(dx: 1, dy: 1),
-            cornerRadius: 11).cgPath
-        highlightLayer.removeAnimation(forKey: "flash")
-        highlightLayer.add(flashAnimation, forKey: "flash")
 
 
         let work = DispatchWorkItem { [weak self] in

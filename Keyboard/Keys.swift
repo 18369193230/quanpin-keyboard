@@ -2005,7 +2005,7 @@ enum ThemeDecorRenderer {
             shade.path = pile.shade
             shade.fillColor = UIColor(
                 red: 0.62, green: 0.72,
-                blue: 0.86, alpha: 0.38).cgColor
+                blue: 0.84, alpha: 0.52).cgColor
             shade.isHidden = pile.shade == nil
             decor.path = pile.main
             decor.fillColor = snowColor
@@ -2014,7 +2014,7 @@ enum ThemeDecorRenderer {
             decor.isHidden = pile.main == nil
             grains.path = pile.grains
             grains.fillColor = snowColor
-                .withAlphaComponent(0.55).cgColor
+                .withAlphaComponent(0.9).cgColor
             grains.isHidden = pile.grains == nil
         }
         if let element = KeyStyle.decor("leaves"),
@@ -2065,11 +2065,11 @@ enum ThemeDecorRenderer {
             // radial wash from the bulb across
             // the full cap (user 2026-12-30).
             glow.colors = [
-                bulbColor.withAlphaComponent(0.95)
+                bulbColor.withAlphaComponent(1.0)
                     .cgColor,
-                bulbColor.withAlphaComponent(0.55)
+                bulbColor.withAlphaComponent(0.8)
                     .cgColor,
-                bulbColor.withAlphaComponent(0.18)
+                bulbColor.withAlphaComponent(0.38)
                     .cgColor,
             ]
             glow.locations = [0, 0.45, 1]
@@ -2110,7 +2110,7 @@ enum ThemeDecorRenderer {
         let grains = UIBezierPath()
         let grainCount = 3 + Int(rng.next() * 12)
         for _ in 0..<grainCount {
-            let r = CGFloat(rng.range(0.6, 1.7))
+            let r = CGFloat(rng.range(0.5, 1.3))
             let cx = bounds.minX + bounds.width
                 * CGFloat(rng.range(0.06, 0.94))
             let cy = CGFloat(rng.range(
@@ -2119,12 +2119,37 @@ enum ThemeDecorRenderer {
                 CGRect(x: cx - r, y: cy - r,
                        width: r * 2, height: r * 2)))
         }
+        // Sparkle glints: tiny 4-point stars
+        // catching light on the pile/face.
+        let glints = 1 + Int(rng.next() * 4)
+        for _ in 0..<glints {
+            let cx = bounds.minX + bounds.width
+                * CGFloat(rng.range(0.08, 0.92))
+            let cy = CGFloat(rng.range(
+                -1, Double(bounds.height) * 0.3))
+            let r = CGFloat(rng.range(1.6, 3.2))
+            let star = UIBezierPath()
+            star.move(to: CGPoint(x: cx, y: cy - r))
+            star.addQuadCurve(
+                to: CGPoint(x: cx + r, y: cy),
+                controlPoint: CGPoint(x: cx, y: cy))
+            star.addQuadCurve(
+                to: CGPoint(x: cx, y: cy + r),
+                controlPoint: CGPoint(x: cx, y: cy))
+            star.addQuadCurve(
+                to: CGPoint(x: cx - r, y: cy),
+                controlPoint: CGPoint(x: cx, y: cy))
+            star.addQuadCurve(
+                to: CGPoint(x: cx, y: cy - r),
+                controlPoint: CGPoint(x: cx, y: cy))
+            grains.append(star)
+        }
         // Almost bare: grains only.
         guard amount > 0.18 else {
             return (nil, nil, grains.cgPath)
         }
         let scale = thickness
-            * CGFloat(rng.range(0.35, 1.6)) / 6
+            * CGFloat(rng.range(0.18, 2.1)) / 6
         let main = UIBezierPath()
         let shade = UIBezierPath()
         let baseline: CGFloat = 4
@@ -2144,8 +2169,15 @@ enum ThemeDecorRenderer {
                 x: cx - rx, y: baseline - ry,
                 width: rx * 2, height: ry * 2)))
             shade.append(UIBezierPath(ovalIn: CGRect(
-                x: cx - rx, y: baseline - ry + 2.2,
+                x: cx - rx, y: baseline - ry + 3,
                 width: rx * 2, height: ry * 2)))
+            // Bright cap on the mound top:
+            // sunlit crest above the shade.
+            grains.append(UIBezierPath(ovalIn:
+                CGRect(x: cx - rx * 0.62,
+                       y: baseline - ry - 0.6,
+                       width: rx * 1.24,
+                       height: ry * 0.85)))
         }
         // Fill gaps between mounds with a low
         // connecting drift so the pile reads as
@@ -2165,6 +2197,22 @@ enum ThemeDecorRenderer {
                     width: hi - lo,
                     height: driftH + 2),
                 cornerRadius: driftH))
+        }
+        // Translucent melt edge where snow
+        // meets glass: thin wide shade band.
+        shade.append(UIBezierPath(ovalIn: CGRect(
+            x: bounds.minX + 1, y: baseline - 1,
+            width: bounds.width - 2, height: 5)))
+        // Occasional overhang drooping past a
+        // side edge of the cap.
+        if rng.next() < 0.3 {
+            let left = rng.next() < 0.5
+            let ex = left ? bounds.minX + 1
+                : bounds.maxX - 1
+            let droop = CGFloat(rng.range(4, 10))
+            main.append(UIBezierPath(ovalIn:
+                CGRect(x: ex - 3.5, y: baseline - 3,
+                       width: 7, height: droop)))
         }
         // Melt drips: teardrops hanging below
         // the baseline at irregular spots.
@@ -2284,5 +2332,149 @@ enum ThemeDecorRenderer {
         }.withRenderingMode(.alwaysOriginal)
         cachedTreeIcon = image
         return image
+    }
+
+    /// Christmas toolbar badge (user 2026-12-30):
+    /// the four top-right toolbar buttons each get
+    /// a small sweet in the icon's top-right corner
+    /// -- candy cane, wrapped candy, gingerbread,
+    /// bell (+ snowflake) -- composited over the
+    /// plain SF Symbol so the glyph stays centred
+    /// and readable. Nil unless the pack declares
+    /// the christmas-tree expand icon, so other
+    /// themes keep the untouched symbol.
+    static func toolbarIconImage(
+        systemName: String, kind: Int,
+        tint: UIColor
+    ) -> UIImage? {
+        guard KeyStyle.decor("expandIcon")?.style
+                == "christmas-tree",
+              let symbol = UIImage(
+                systemName: systemName,
+                withConfiguration:
+                    UIImage.SymbolConfiguration(
+                        pointSize: 11.2,
+                        weight: .regular))
+        else { return nil }
+        let size = CGSize(width: 30, height: 30)
+        let red = UIColor(red: 0.78, green: 0.16,
+                          blue: 0.20, alpha: 1)
+        let gold = UIColor(red: 0.94, green: 0.72,
+                           blue: 0.24, alpha: 1)
+        return UIGraphicsImageRenderer(
+            size: size).image { _ in
+            let glyph = symbol.withTintColor(
+                tint, renderingMode: .alwaysOriginal)
+            glyph.draw(at: CGPoint(
+                x: (30 - glyph.size.width) / 2,
+                y: (30 - glyph.size.height) / 2))
+            switch kind {
+            case 0: // Candy cane, top-right.
+                let cane = UIBezierPath()
+                cane.addArc(
+                    withCenter: CGPoint(x: 23.5, y: 5),
+                    radius: 3.2, startAngle: .pi,
+                    endAngle: 0, clockwise: true)
+                cane.addLine(to: CGPoint(
+                    x: 26.7, y: 12.5))
+                cane.lineWidth = 3.4
+                cane.lineCapStyle = .round
+                UIColor.white.setStroke()
+                cane.stroke()
+                red.setStroke()
+                cane.setLineDash([2.2, 2.6],
+                                 count: 2, phase: 1)
+                cane.stroke()
+            case 1: // Wrapped candy.
+                gold.setFill()
+                for flip in [CGFloat(-1), 1] {
+                    let wrap = UIBezierPath()
+                    wrap.move(to: CGPoint(
+                        x: 23.5 + flip * 3, y: 5.5))
+                    wrap.addLine(to: CGPoint(
+                        x: 23.5 + flip * 6.5, y: 2.8))
+                    wrap.addLine(to: CGPoint(
+                        x: 23.5 + flip * 6.5, y: 8.2))
+                    wrap.close()
+                    wrap.fill()
+                }
+                red.setFill()
+                UIBezierPath(ovalIn: CGRect(
+                    x: 19.8, y: 1.8, width: 7.4,
+                    height: 7.4)).fill()
+                UIColor.white.setFill()
+                UIBezierPath(ovalIn: CGRect(
+                    x: 21.6, y: 3.4, width: 2.4,
+                    height: 2.4)).fill()
+            case 2: // Gingerbread figure.
+                let brown = UIColor(
+                    red: 0.55, green: 0.34,
+                    blue: 0.18, alpha: 1)
+                brown.setStroke()
+                let limbs = UIBezierPath()
+                limbs.move(to: CGPoint(x: 19.5, y: 7))
+                limbs.addLine(to: CGPoint(
+                    x: 27.5, y: 7))
+                limbs.move(to: CGPoint(x: 23.5, y: 9))
+                limbs.addLine(to: CGPoint(
+                    x: 21.8, y: 13))
+                limbs.move(to: CGPoint(x: 23.5, y: 9))
+                limbs.addLine(to: CGPoint(
+                    x: 25.2, y: 13))
+                limbs.lineWidth = 2.6
+                limbs.lineCapStyle = .round
+                limbs.stroke()
+                brown.setFill()
+                UIBezierPath(ovalIn: CGRect(
+                    x: 20.7, y: 0.8, width: 5.6,
+                    height: 5.6)).fill()
+                UIBezierPath(roundedRect: CGRect(
+                    x: 21.4, y: 5.6, width: 4.2,
+                    height: 5), cornerRadius: 2).fill()
+                UIColor.white.setFill()
+                for y in [7.2, 9.2] {
+                    UIBezierPath(ovalIn: CGRect(
+                        x: 22.9, y: y, width: 1.2,
+                        height: 1.2)).fill()
+                }
+            default: // Bell + snowflake.
+                gold.setFill()
+                let bell = UIBezierPath()
+                bell.move(to: CGPoint(x: 20.5, y: 9.5))
+                bell.addQuadCurve(
+                    to: CGPoint(x: 23.5, y: 2.5),
+                    controlPoint: CGPoint(
+                        x: 20.8, y: 3.5))
+                bell.addQuadCurve(
+                    to: CGPoint(x: 26.5, y: 9.5),
+                    controlPoint: CGPoint(
+                        x: 26.2, y: 3.5))
+                bell.close()
+                bell.fill()
+                red.setFill()
+                UIBezierPath(ovalIn: CGRect(
+                    x: 22.2, y: 0.6, width: 2.6,
+                    height: 2.6)).fill()
+                UIBezierPath(ovalIn: CGRect(
+                    x: 22.4, y: 9.6, width: 2.2,
+                    height: 2.2)).fill()
+                UIColor(red: 0.62, green: 0.78,
+                        blue: 0.94, alpha: 1)
+                    .setStroke()
+                let flake = UIBezierPath()
+                for angle in [0.0, .pi / 3,
+                              2 * .pi / 3] {
+                    flake.move(to: CGPoint(
+                        x: 5.5 - CGFloat(cos(angle)) * 3,
+                        y: 5 - CGFloat(sin(angle)) * 3))
+                    flake.addLine(to: CGPoint(
+                        x: 5.5 + CGFloat(cos(angle)) * 3,
+                        y: 5 + CGFloat(sin(angle)) * 3))
+                }
+                flake.lineWidth = 1.1
+                flake.lineCapStyle = .round
+                flake.stroke()
+            }
+        }.withRenderingMode(.alwaysOriginal)
     }
 }

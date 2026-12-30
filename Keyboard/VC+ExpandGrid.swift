@@ -282,16 +282,8 @@ extension KeyboardViewController {
             chevronUpImage = UIImage(systemName: "chevron.up",
                                      withConfiguration: config)
         }
-        // Theme decor may replace the expand icon
-        // (Christmas tree); tapping still expands
-        // via expandTouchOverlay, icon is display.
-        let themedIcon = ThemeDecorRenderer
-            .expandIconImage(
-                style: KeyStyle.decor("expandIcon")?
-                    .style)
-        let chevron = themedIcon
-            ?? (candidateExpanded
-                ? chevronUpImage : chevronDownImage)
+        let chevron = candidateExpanded
+            ? chevronUpImage : chevronDownImage
         if expandButton.currentImage !== chevron {
             expandButton.setImage(chevron, for: .normal)
         }
@@ -1033,6 +1025,21 @@ extension KeyboardViewController {
 
     func updateSettingsLogo() {
         guard let settingsButton else { return }
+        // Christmas tree replaces the top-left
+        // settings logo (user 2026-12-30: the tree
+        // is the left-corner icon, not the expand
+        // chevron); tap still opens settings.
+        if let tree = ThemeDecorRenderer
+            .expandIconImage(
+                style: KeyStyle.decor("expandIcon")?
+                    .style) {
+            settingsButton.setImage(tree, for: .normal)
+            settingsButton.imageView?.contentMode =
+                .scaleAspectFit
+            settingsButton.clipsToBounds = false
+            settingsButton.imageEdgeInsets = .zero
+            return
+        }
         let dark = traitCollection.userInterfaceStyle == .dark
         if let cached = Self.settingsLogoCache[dark] {
             settingsButton.setImage(cached, for: .normal)

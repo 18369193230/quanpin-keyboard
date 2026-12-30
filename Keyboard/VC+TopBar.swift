@@ -53,9 +53,17 @@ extension KeyboardViewController {
         let correct = toolbarButton(systemImage: "wand.and.sparkles") {
             [weak self] in self?.correctTypedText()
         }
+        // Tags mark the four right-hand buttons for
+        // the Christmas toolbar badges (kind order:
+        // cane / candy / gingerbread / bell).
+        correct.tag = 9101
+        emoji.tag = 9102
+        clipboard.tag = 9103
+        dismiss.tag = 9104
         [settings, spacer, correct, emoji, clipboard, dismiss].forEach {
             toolbarStack.addArrangedSubview($0)
         }
+        updateToolbarDecor()
 
         candidateScroll.showsHorizontalScrollIndicator = false
         candidateScroll.backgroundColor = UIColor(white: 0, alpha: 0.01)
@@ -460,4 +468,39 @@ extension KeyboardViewController {
     }
 
 
+    /// Christmas badges on the four top-right
+    /// toolbar buttons; plain symbols otherwise.
+    /// Called from setup and from
+    /// applyAppearanceSetting (theme / dark-mode
+    /// signature change), never per keystroke.
+    func updateToolbarDecor() {
+        let names = [9101: "wand.and.sparkles",
+                     9102: "face.smiling.inverse",
+                     9103: "list.clipboard",
+                     9104: "chevron.down"]
+        let tint = (KeyStyle.keyColor ?? .label)
+            .resolvedColor(with: traitCollection)
+        for case let button as UIButton
+            in toolbarStack.arrangedSubviews {
+            guard let name = names[button.tag]
+            else { continue }
+            if let badge = ThemeDecorRenderer
+                .toolbarIconImage(
+                    systemName: name,
+                    kind: button.tag - 9101,
+                    tint: tint) {
+                button.setImage(badge, for: .normal)
+                button.clipsToBounds = false
+            } else {
+                button.setImage(
+                    UIImage(
+                        systemName: name,
+                        withConfiguration:
+                            UIImage.SymbolConfiguration(
+                                pointSize: 11.2,
+                                weight: .regular)),
+                    for: .normal)
+            }
+        }
+    }
 }

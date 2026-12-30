@@ -222,6 +222,8 @@ extension KeyboardViewController {
             id: Settings.keyboardTheme)
         KeyStyle.darkMode =
             traitCollection.userInterfaceStyle == .dark
+        updateSettingsLogo()
+        updateToolbarDecor()
         // Typewriter body: light paper by day, dark
         // walnut at night. A background image, when
         // on, still covers it. Appearance is never
