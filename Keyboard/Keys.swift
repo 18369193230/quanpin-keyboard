@@ -1876,10 +1876,12 @@ enum BulbWave {
                 to: root)
             let dist = hypot(centre.x - origin.x,
                              centre.y - origin.y)
-            // ~45ms per key pitch of travel.
-            let delay = Double(dist) / 900
+            // A soft ripple, not a colour wash:
+            // ~60ms per key pitch, glow peak low
+            // and falling off fast with distance.
+            let delay = Double(dist) / 650
             let strength = Float(max(
-                0.22, 1 - dist / 460))
+                0.03, 0.38 - dist / 320))
             if let button = key as? KeyButton {
                 button.waveLight(
                     delay: delay, strength: strength)
@@ -2114,8 +2116,8 @@ struct KeyDecorLayers {
         let glowAnim = CAKeyframeAnimation(
             keyPath: "opacity")
         glowAnim.values = [0, strength, strength, 0]
-        glowAnim.keyTimes = [0, 0.16, 0.42, 1]
-        glowAnim.duration = 1.0
+        glowAnim.keyTimes = [0, 0.2, 0.38, 1]
+        glowAnim.duration = 0.85
         glowAnim.beginTime = now + delay
         glowAnim.fillMode = .backwards
         bulbGlow.add(glowAnim, forKey: "wave")
@@ -2137,9 +2139,12 @@ struct KeyDecorLayers {
                 keyPath: "opacity")
             let rest: Float =
                 layer === bulbLayer ? 0.55 : 0.7
-            lit.values = [rest, 1, 1, rest]
-            lit.keyTimes = [0, 0.16, 0.42, 1]
-            lit.duration = 1.0
+            // Pressed bulb lights fully;
+            // neighbours only brighten slightly.
+            let peak = min(1, rest + strength * 1.4)
+            lit.values = [rest, peak, peak, rest]
+            lit.keyTimes = [0, 0.2, 0.38, 1]
+            lit.duration = 0.85
             lit.beginTime = now + delay
             lit.fillMode = .backwards
             layer.add(lit, forKey: "waveLit")
@@ -2374,23 +2379,26 @@ enum ThemeDecorRenderer {
             detail.opacity = 0.7
             detail.isHidden = false
 
-            // Press lights the whole glass key:
-            // radial wash from the bulb across
-            // the full cap (user 2026-12-30).
-            // White-hot core, saturated colour
-            // wash: the lit key must read bright,
-            // not dim (user 2026-12-30).
+            // Halo only (user 2026-12-30): a
+            // small soft ring of light around
+            // the bulb, fading to clear well
+            // inside the cap -- the key face
+            // itself is never filled with colour.
             glow.colors = [
-                UIColor.white.cgColor,
-                bulbColor.cgColor,
-                bulbColor.withAlphaComponent(0.55)
+                UIColor.white
+                    .withAlphaComponent(0.35).cgColor,
+                bulbColor.withAlphaComponent(0.28)
+                    .cgColor,
+                bulbColor.withAlphaComponent(0)
                     .cgColor,
             ]
-            glow.locations = [0, 0.28, 1]
+            glow.locations = [0, 0.35, 1]
             glow.startPoint = CGPoint(
                 x: cx / bounds.width,
                 y: cy / bounds.height)
-            glow.endPoint = CGPoint(x: 0, y: 1)
+            glow.endPoint = CGPoint(
+                x: cx / bounds.width - 0.55,
+                y: cy / bounds.height + 0.55)
             glow.anchorPoint = CGPoint(
                 x: cx / bounds.width,
                 y: cy / bounds.height)
@@ -2696,9 +2704,11 @@ enum ThemeDecorRenderer {
     /// Christmas toolbar icons (user
     /// 2026-12-30): the four top-right toolbar
     /// buttons swap their glyph entirely for a
-    /// big sweet -- candy cane, wrapped candy,
-    /// gingerbread figure, bell -- drawn large
-    /// and centred, no corner badge. Nil unless
+    /// sweet -- candy cane, wrapped candy,
+    /// gingerbread figure, bell -- drawn at
+    /// half glyph size, centred, no corner
+    /// badge (user 2026-12-30: full size was
+    /// far too big). Nil unless
     /// the pack declares the christmas-tree
     /// expand icon, so other themes keep the
     /// untouched SF Symbol.
@@ -2708,13 +2718,16 @@ enum ThemeDecorRenderer {
         guard KeyStyle.decor("expandIcon")?.style
                 == "christmas-tree"
         else { return nil }
-        let size = CGSize(width: 30, height: 30)
+        let size = CGSize(width: 15, height: 15)
         let red = UIColor(red: 0.78, green: 0.16,
                           blue: 0.20, alpha: 1)
         let gold = UIColor(red: 0.94, green: 0.72,
                            blue: 0.24, alpha: 1)
         return UIGraphicsImageRenderer(
-            size: size).image { _ in
+            size: size).image { ctx in
+            // Paths below are drawn on a 30pt
+            // canvas; render at half scale.
+            ctx.cgContext.scaleBy(x: 0.5, y: 0.5)
             switch kind {
             case 0: // Candy cane, full glyph.
                 let cane = UIBezierPath()
