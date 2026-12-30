@@ -229,6 +229,7 @@ extension KeyboardViewController {
         // follow the system and stay readable on
         // both bodies.
         view.backgroundColor = KeyStyle.typewriter
+            || KeyStyle.hasDecor
             ? KeyStyle.paperColor
             : UIColor(white: 0, alpha: 0.01)
         if view.overrideUserInterfaceStyle != .unspecified {
@@ -241,6 +242,7 @@ extension KeyboardViewController {
         // image must not show through it (device
         // screenshot: image bands over the preview).
         let showBackground = !KeyStyle.typewriter
+            && !KeyStyle.hasDecor
             && Settings.keyboardBackgroundEnabled
             && KeyboardBackground.exists
         let imageSignature = showBackground

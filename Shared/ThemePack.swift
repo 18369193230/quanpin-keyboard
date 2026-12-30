@@ -30,6 +30,14 @@ struct ThemePack: Codable, Equatable {
     /// keys use the renderer's built-in defaults;
     /// values are range-checked in isValid.
     var params: [String: Double]?
+    /// Declarative decoration elements rendered by
+    /// the generic interpreter (2026-12-30, Baidu-
+    /// style skin packs): a pack declares WHAT to
+    /// draw (snow/leaves/bulb/catHat/expandIcon)
+    /// with params, the app renders it -- new
+    /// themes ship by push, no app update. Old
+    /// packs without decor decode as nil.
+    var decor: [ThemeDecor]?
 
     var isValid: Bool {
         ThemeStore.isValidID(id)
@@ -42,6 +50,12 @@ struct ThemePack: Codable, Equatable {
                 $0.value.isFinite
                     && $0.value >= 0 && $0.value <= 100
             }
+            && (decor ?? []).allSatisfy(\.isValid)
+            && (decor?.count ?? 0) <= 16
+    }
+
+    func decorElement(_ type: String) -> ThemeDecor? {
+        decor?.first { $0.type == type }
     }
 
     /// "#RRGGBB" -> components, nil when malformed.
@@ -56,6 +70,47 @@ struct ThemePack: Codable, Equatable {
         return (Double((value >> 16) & 0xFF) / 255,
                 Double((value >> 8) & 0xFF) / 255,
                 Double(value & 0xFF) / 255)
+    }
+}
+
+/// One declarative decoration element. `type`
+/// picks the generic renderer, `params` tunes it
+/// (density 0-1, sizes in pt), `colors` overrides
+/// its palette (#RRGGBB), `style` names a variant
+/// (expandIcon: "christmasTree"). Unknown types
+/// are rejected at install so a typo'd pack never
+/// half-renders.
+struct ThemeDecor: Codable, Equatable {
+    let type: String
+    var params: [String: Double]?
+    var colors: [String]?
+    var style: String?
+
+    static let knownTypes: Set<String> = [
+        "snow", "leaves", "bulb", "catHat",
+        "expandIcon",
+    ]
+
+    var isValid: Bool {
+        Self.knownTypes.contains(type)
+            && (params ?? [:]).allSatisfy {
+                $0.value.isFinite
+                    && $0.value >= 0 && $0.value <= 100
+            }
+            && (colors ?? []).allSatisfy {
+                ThemePack.rgb($0) != nil
+            }
+            && (colors?.count ?? 0) <= 8
+            && (style.map {
+                ThemeStore.isValidID($0)
+            } ?? true)
+    }
+
+    func param(_ name: String,
+               _ fallback: Double) -> Double {
+        guard let v = params?[name], v.isFinite,
+              v >= 0, v <= 100 else { return fallback }
+        return v
     }
 }
 
@@ -104,9 +159,68 @@ enum ThemeStore {
     }
 
     static func isCurrent(_ pack: ThemePack) -> Bool {
-        pack.id != "typewriter"
-            || isVersion(pack.version,
-                         atLeast: builtInTypewriterVersion)
+        if pack.id == "typewriter" {
+            return isVersion(
+                pack.version,
+                atLeast: builtInTypewriterVersion)
+        }
+        if let builtIn = builtInPack(id: pack.id) {
+            return isVersion(pack.version,
+                             atLeast: builtIn.version)
+        }
+        return true
+    }
+
+    /// Built-in packs shipped in the app, declared
+    /// in the same format pushed packs use, so the
+    /// generic renderer treats them identically
+    /// and a newer pushed pack can replace them.
+    /// Christmas (user 2026-12-30): base glass
+    /// keys, per-key snow by day, pine leaves +
+    /// one bulb per key at night (press lights
+    /// it), cat wears a Santa hat, expand icon
+    /// becomes a Christmas tree.
+    static func builtInPack(id: String) -> ThemePack? {
+        guard id == "christmas" else { return nil }
+        return ThemePack(
+            id: "christmas", name: "圣诞",
+            version: "2026.12.30.1",
+            subtitle: "积雪 · 彩灯 · 圣诞帽",
+            mechanism: "glass",
+            palette: [
+                "body": "#DEE3EA",
+                "bodyDark": "#14161A",
+                "cap": "#E8EEF6",
+                "capDark": "#34373E",
+                "glyph": "#1E1E22",
+                "glyphDark": "#F0F0F2",
+            ],
+            params: nil,
+            decor: [
+                ThemeDecor(
+                    type: "snow",
+                    params: ["density": 0.62,
+                             "thickness": 6],
+                    colors: nil, style: nil),
+                ThemeDecor(
+                    type: "leaves",
+                    params: ["density": 0.55,
+                             "size": 11],
+                    colors: ["#267342"],
+                    style: nil),
+                ThemeDecor(
+                    type: "bulb", params: nil,
+                    colors: ["#DC3C3C", "#F0B432",
+                             "#46A0DC", "#5AC86E",
+                             "#E678C8"],
+                    style: nil),
+                ThemeDecor(type: "catHat",
+                           params: nil, colors: nil,
+                           style: nil),
+                ThemeDecor(type: "expandIcon",
+                           params: nil, colors: nil,
+                           style: "christmas-tree"),
+            ])
     }
 
     static func isValidID(_ id: String) -> Bool {
@@ -146,10 +260,11 @@ enum ThemeStore {
     /// typewriter pack falls back to the built-in
     /// palette instead of overriding it.
     static func load(id: String) -> ThemePack? {
-        guard let pack = loadInstalled(id: id),
-              isCurrent(pack)
-        else { return nil }
-        return pack
+        if let pack = loadInstalled(id: id),
+           isCurrent(pack) {
+            return pack
+        }
+        return builtInPack(id: id)
     }
 
     /// Size+mtime stamp so a re-pushed pack under

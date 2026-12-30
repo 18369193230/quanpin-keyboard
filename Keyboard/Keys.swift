@@ -219,6 +219,15 @@ enum KeyStyle {
             .withDesign(.serif) else { return base }
         return UIFont(descriptor: descriptor, size: size)
     }
+    /// Generic decoration interpreter entry: the
+    /// pack declares elements, renderers below draw
+    /// them. No decor = plain theme.
+    static func decor(_ type: String) -> ThemeDecor? {
+        palette?.decorElement(type)
+    }
+    static var hasDecor: Bool {
+        !(palette?.decor?.isEmpty ?? true)
+    }
     static var glassAlpha: CGFloat {
         backgroundActive ? 0.15 : 1.0
     }
@@ -226,7 +235,7 @@ enum KeyStyle {
         backgroundActive ? 0.04 : 0.22
     }
     static var shadowOpacity: Float {
-        backgroundActive ? 0.0 : 0.12
+        backgroundActive ? 0.0 : 0.18
     }
 }
 
@@ -296,8 +305,8 @@ final class TypewriterCapLayer: CAShapeLayer {
         }
         // Dished face: dark top inner shadow, light
         // lower rim.
-        faceGrad.colors = [shade(0.10), shade(0.02),
-                           shade(-0.25)]
+        faceGrad.colors = [shade(0.17), shade(0.03),
+                           shade(-0.40)]
         faceGrad.locations = [0, 0.4, 1]
     }
 
@@ -309,14 +318,14 @@ final class TypewriterCapLayer: CAShapeLayer {
     /// 55); pressed pulls it in by ratio.
     func applyShadow(animated: Bool) {
         let offsetY = KeyStyle.param(
-            "shadowOffsetY", 4)
+            "shadowOffsetY", 6)
         let radius = KeyStyle.param(
-            "shadowRadius", 6)
+            "shadowRadius", 9)
         let opacity = KeyStyle.param(
             KeyStyle.darkMode
                 ? "shadowOpacityDark"
                 : "shadowOpacity",
-            KeyStyle.darkMode ? 45 : 32) / 100
+            KeyStyle.darkMode ? 55 : 40) / 100
         CATransaction.begin()
         if animated {
             CATransaction.setAnimationDuration(
@@ -351,9 +360,9 @@ final class TypewriterCapLayer: CAShapeLayer {
             KeyStyle.metalLightColor.cgColor,
             KeyStyle.metalColor.cgColor,
             UIColor(white: KeyStyle.darkMode
-                        ? 0.30 : 0.42, alpha: 1).cgColor,
+                        ? 0.24 : 0.34, alpha: 1).cgColor,
             UIColor(white: KeyStyle.darkMode
-                        ? 0.16 : 0.26, alpha: 1).cgColor]
+                        ? 0.08 : 0.16, alpha: 1).cgColor]
         ringGrad.locations = [0, 0.35, 0.75, 1]
         rimArc.strokeColor = UIColor(
             white: KeyStyle.darkMode ? 1 : 0,
@@ -397,7 +406,7 @@ final class TypewriterCapLayer: CAShapeLayer {
         wall.path = UIBezierPath(
             roundedRect: rect.offsetBy(
                 dx: 0,
-                dy: KeyStyle.param("wallOffset", 1.8)),
+                dy: KeyStyle.param("wallOffset", 3.2)),
             cornerRadius: rect.height / 2).cgPath
         path = UIBezierPath(roundedRect: rect,
                             cornerRadius: rect.height / 2).cgPath
@@ -450,8 +459,10 @@ final class TypewriterMechanismView: UIView {
     private let activeRod = CAShapeLayer()
     private let activeTip = CAShapeLayer()
     private let activeHole = CAShapeLayer()
+    private let activeKeyRod = CAShapeLayer()
+    private let activeKeyCover = CAShapeLayer()
     private var hairpinX: [CGFloat] = []
-    private var letterX: [ObjectIdentifier: CGFloat] = [:]
+    private var letterFrame: [ObjectIdentifier: CGRect] = [:]
     weak var stackTopConstraint: NSLayoutConstraint?
     weak var stackBottomConstraint: NSLayoutConstraint?
     weak var keyStack: UIStackView?
@@ -472,6 +483,12 @@ final class TypewriterMechanismView: UIView {
         activeHole.opacity = 0
         layer.addSublayer(activeHole)
         layer.addSublayer(activeTip)
+        activeKeyRod.fillColor = UIColor.clear.cgColor
+        activeKeyRod.lineCap = .round
+        activeKeyRod.opacity = 0
+        activeKeyCover.opacity = 0
+        layer.addSublayer(activeKeyCover)
+        layer.addSublayer(activeKeyRod)
         KeyStyle.leverPressed = { [weak self] key, pressed in
             self?.setActive(key: key, pressed: pressed)
         }
@@ -519,82 +536,112 @@ final class TypewriterMechanismView: UIView {
         activeRod.frame = bounds
         activeTip.frame = bounds
         activeHole.frame = bounds
+        activeKeyRod.frame = bounds
+        activeKeyCover.frame = bounds
         setNeedsDisplay()
     }
 
+    /// Whole linkage moves (reference video, user
+    /// 2026-12-30): the cap sinks and swings, the
+    /// vertical rod under that key travels DOWN
+    /// with it, and the matching top rod rises in
+    /// its slot -- a visible lifting process over
+    /// ~0.12s, springing back over ~0.18s. Same
+    /// rod colour/width as the static rods; the
+    /// motion is the effect, not a recolour.
     private func setActive(key: UIView, pressed: Bool) {
         guard KeyStyle.typewriter,
-              let x = letterX[ObjectIdentifier(key)],
+              let frame = letterFrame[
+                ObjectIdentifier(key)],
               let rodX = hairpinX.min(by: {
-                  abs($0 - x) < abs($1 - x)
+                  abs($0 - frame.midX)
+                      < abs($1 - frame.midX)
               }) else { return }
+        let rodW = KeyStyle.param("rodWidth", 3.2)
         if pressed {
-            // Whole rod lifts, tip clear above the
-            // fixed hole (preview G). Lifting only
-            // the in-hole segment by 6pt read as no
-            // lift at all on device (2026-12-30).
             let top = KeyStyle.param("holeTop", 4)
-            let holeH = KeyStyle.param("holeHeight", 24)
-            activeRod.strokeColor = (KeyStyle.darkMode
-                ? UIColor.white : UIColor.black).cgColor
-            activeRod.lineWidth =
-                KeyStyle.param("liftWidth", 3.6)
+            let holeH = KeyStyle.param(
+                "holeHeight", 24)
+            let color = KeyStyle.metalDarkColor
+            for layer in [activeRod, activeTip,
+                          activeKeyRod] {
+                layer.strokeColor = color.cgColor
+                layer.lineWidth = rodW
+            }
+            // Top rod: head mid-slot down through
+            // the rows, one continuous bar.
             let body = UIBezierPath()
             body.move(to: CGPoint(
-                x: rodX, y: top + holeH - 2))
-            body.addLine(to: CGPoint(
-                x: rodX, y: bounds.height - 30))
-            activeRod.path = body.cgPath
-            activeTip.strokeColor = (KeyStyle.darkMode
-                ? UIColor.white : UIColor.black).cgColor
-            activeTip.lineWidth =
-                KeyStyle.param("liftWidth", 3.6)
-            activeTip.shadowColor =
-                UIColor.black.cgColor
-            activeTip.shadowOpacity = 0.35
-            activeTip.shadowOffset =
-                CGSize(width: 0, height: 1)
-            activeTip.shadowRadius = 1
-            let tip = UIBezierPath()
-            tip.move(to: CGPoint(
                 x: rodX, y: top + 11))
-            tip.addLine(to: CGPoint(
-                x: rodX, y: top + holeH))
-            activeTip.path = tip.cgPath
-            // Cover the static rod head so the
-            // lifted rod does not duplicate it.
-            let holeW: CGFloat = 5
+            body.addLine(to: CGPoint(
+                x: rodX, y: bounds.height - 44))
+            activeRod.path = body.cgPath
+            activeTip.path = nil
+            // Cover the static slot+head so the
+            // rising rod does not duplicate it;
+            // slot colour keeps the slot reading.
             activeHole.fillColor = UIColor(
-                white: KeyStyle.darkMode ? 0.20 : 0.16,
+                white: KeyStyle.darkMode
+                    ? 0.20 : 0.16,
                 alpha: 0.95).cgColor
+            activeHole.strokeColor =
+                KeyStyle.metalColor.cgColor
+            activeHole.lineWidth = 1
             activeHole.path = UIBezierPath(
                 roundedRect: CGRect(
-                    x: rodX - holeW / 2, y: top,
-                    width: holeW, height: holeH),
-                cornerRadius: holeW / 2).cgPath
+                    x: rodX - 2.5, y: top,
+                    width: 5, height: 23),
+                cornerRadius: 2.5).cgPath
+            // Rod under the pressed key: from cap
+            // centre down past the row gap, sinking
+            // with the cap. Cover hides the static
+            // segment behind it.
+            let keyRod = UIBezierPath()
+            keyRod.move(to: CGPoint(
+                x: frame.midX, y: frame.midY))
+            keyRod.addLine(to: CGPoint(
+                x: frame.midX, y: frame.maxY + 20))
+            activeKeyRod.path = keyRod.cgPath
+            activeKeyCover.fillColor =
+                KeyStyle.paperColor.cgColor
+            activeKeyCover.path = UIBezierPath(
+                rect: CGRect(
+                    x: frame.midX - rodW,
+                    y: frame.midY,
+                    width: rodW * 2,
+                    height: frame.height / 2 + 22)
+            ).cgPath
         }
         activeHole.opacity = pressed ? 1 : 0
-        let lift: CGFloat = pressed
-            ? -KeyStyle.param("lift", 14) : 0
-        for layer in [activeRod, activeTip] {
+        activeKeyCover.opacity = pressed ? 1 : 0
+        let lift = KeyStyle.param("lift", 12)
+        let moves: [(CAShapeLayer, CGFloat)] = [
+            (activeRod, pressed ? -lift : 0),
+            (activeTip, pressed ? -lift : 0),
+            (activeKeyRod, pressed ? 5 : 0),
+        ]
+        for (layer, target) in moves {
             let move = CABasicAnimation(
                 keyPath: "transform.translation.y")
             move.fromValue = layer.presentation()?
                 .value(forKeyPath:
                     "transform.translation.y")
-                ?? (pressed ? 0
-                    : -KeyStyle.param("lift", 14))
-            move.toValue = lift
-            move.duration = pressed ? 0.07 : 0.12
+                ?? 0
+            move.toValue = target
+            move.duration = pressed ? 0.12 : 0.18
+            move.timingFunction =
+                CAMediaTimingFunction(
+                    name: pressed ? .easeOut : .easeInOut)
             layer.add(move, forKey: "activeLift")
             layer.transform =
-                CATransform3DMakeTranslation(0, lift, 0)
+                CATransform3DMakeTranslation(
+                    0, target, 0)
             let fade = CABasicAnimation(
                 keyPath: "opacity")
             fade.fromValue = layer.presentation()?
                 .opacity ?? layer.opacity
             fade.toValue = pressed ? 1 : 0
-            fade.duration = pressed ? 0.07 : 0.12
+            fade.duration = pressed ? 0.03 : 0.18
             layer.add(fade, forKey: "activeFade")
             layer.opacity = pressed ? 1 : 0
         }
@@ -603,6 +650,36 @@ final class TypewriterMechanismView: UIView {
     override func draw(_ rect: CGRect) {
         guard KeyStyle.typewriter,
               let container = superview else { return }
+        // Body light falloff for depth (user
+        // 2026-12-30: overall 3D feel too flat):
+        // lighter at top, darker at bottom, one
+        // gradient in the static underlay draw.
+        if let ctx = UIGraphicsGetCurrentContext() {
+            let base = KeyStyle.paperColor
+            var r: CGFloat = 0, g: CGFloat = 0
+            var b: CGFloat = 0, a: CGFloat = 0
+            base.getRed(&r, green: &g, blue: &b,
+                        alpha: &a)
+            let light = UIColor(
+                red: min(1, r * 1.06),
+                green: min(1, g * 1.06),
+                blue: min(1, b * 1.06), alpha: 1)
+            let darkC = UIColor(
+                red: r * 0.88, green: g * 0.88,
+                blue: b * 0.88, alpha: 1)
+            if let grad = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [light.cgColor,
+                         darkC.cgColor] as CFArray,
+                locations: [0, 1]) {
+                ctx.drawLinearGradient(
+                    grad,
+                    start: CGPoint(x: 0, y: 0),
+                    end: CGPoint(x: 0,
+                                 y: bounds.height),
+                    options: [])
+            }
+        }
         var frames: [CGRect] = []
         var letters: [(ObjectIdentifier, CGRect)] = []
         func walk(_ view: UIView) {
@@ -623,8 +700,8 @@ final class TypewriterMechanismView: UIView {
         }
         walk(container)
         guard frames.count > 10 else { return }
-        letterX = Dictionary(uniqueKeysWithValues:
-            letters.map { ($0.0, $0.1.midX) })
+        letterFrame = Dictionary(
+            uniqueKeysWithValues: letters)
         let rod = KeyStyle.metalDarkColor
         let dark = KeyStyle.darkMode
         func stroke(_ path: UIBezierPath, _ color: UIColor,
@@ -855,6 +932,9 @@ final class KeyButton: UIControl {
         if chromeHidden || KeyStyle.typewriter {
             return .clear
         }
+        if KeyStyle.hasDecor, !solidBackground {
+            return KeyStyle.capColor
+        }
         if solidBackground { return keyBackground }
         if glassView == nil {
             return KeyStyle.backgroundActive
@@ -867,6 +947,15 @@ final class KeyButton: UIControl {
 
     private let glassView = makeGlassView()
     private let cap = TypewriterCapLayer()
+    /// Generic theme decoration (snow/leaves/bulb)
+    /// drawn by ThemeDecorRenderer; rebuilt only
+    /// when theme/bounds/seed signature changes,
+    /// never per press (bulb glow is opacity only).
+    private let decorLayer = CAShapeLayer()
+    private let bulbGlow = CAShapeLayer()
+    private let bulbLayer = CAShapeLayer()
+    private var decorSignature = ""
+
     private let mainLabel = UILabel()
     private let altLabel = UILabel()
     private let hintLabel = UILabel()
@@ -908,12 +997,20 @@ final class KeyButton: UIControl {
         layer.borderWidth = 0.5
         layer.borderColor = UIColor(white: 1, alpha: 0.22).cgColor
         layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOffset = CGSize(width: 0, height: 1.5)
-        layer.shadowOpacity = glassView == nil ? 0.28 : 0.12
-        layer.shadowRadius = 0.5
+        layer.shadowOffset = CGSize(width: 0, height: 2.5)
+        layer.shadowOpacity = glassView == nil ? 0.34 : 0.18
+        layer.shadowRadius = 2
         backgroundColor = keyBackground
         if let glassView { addSubview(glassView) }
         layer.addSublayer(cap)
+        decorLayer.fillColor = UIColor.white.cgColor
+        decorLayer.isHidden = true
+        layer.addSublayer(decorLayer)
+        bulbGlow.opacity = 0
+        bulbGlow.isHidden = true
+        layer.addSublayer(bulbGlow)
+        bulbLayer.isHidden = true
+        layer.addSublayer(bulbLayer)
         faceFontSize = fontSize
         faceBold = bold
 
@@ -976,7 +1073,8 @@ final class KeyButton: UIControl {
     func applyStyle() {
         let themed = KeyStyle.typewriter
         let glyph = KeyStyle.keyColor
-            ?? (themed ? KeyStyle.glyphColor : .label)
+            ?? (themed || KeyStyle.hasDecor
+                ? KeyStyle.glyphColor : .label)
         mainLabel.textColor = glyph
         altLabel.textColor = glyph.withAlphaComponent(0.65)
         hintLabel.textColor = glyph.withAlphaComponent(0.65)
@@ -995,6 +1093,7 @@ final class KeyButton: UIControl {
                               weight: .medium)
                 : .systemFont(ofSize: faceFontSize))
         glassView?.alpha = chromeHidden || themed
+            || KeyStyle.hasDecor
             ? 0 : KeyStyle.glassAlpha
         layer.borderWidth = themed || chromeHidden
             ? 0 : 0.5
@@ -1012,7 +1111,35 @@ final class KeyButton: UIControl {
         if !isHighlightedKey {
             backgroundColor = restingBackground
         }
+        refreshDecor()
         setNeedsLayout()
+    }
+
+    /// Stable per-key seed: same key, same snow
+    /// every redraw (title + width bucket).
+    private var decorSeed: UInt64 {
+        var hash: UInt64 = 1469598103934665603
+        for byte in (mainLabel.text ?? "").utf8 {
+            hash = (hash ^ UInt64(byte))
+                &* 1099511628211
+        }
+        hash ^= UInt64(bounds.width.rounded())
+            &* 2654435761
+        return hash
+    }
+
+    func refreshDecor() {
+        let signature = KeyStyle.hasDecor
+            ? "\(KeyStyle.theme)|\(KeyStyle.palette?.version ?? "")|\(KeyStyle.darkMode)|\(bounds.width)|\(bounds.height)|\(decorSeed)"
+            : ""
+        guard signature != decorSignature else {
+            return
+        }
+        decorSignature = signature
+        ThemeDecorRenderer.apply(
+            to: decorLayer, bulb: bulbLayer,
+            glow: bulbGlow, bounds: bounds,
+            seed: decorSeed, chromeHidden: chromeHidden)
     }
 
     private var shadowPathSize: CGSize = .zero
@@ -1035,6 +1162,10 @@ final class KeyButton: UIControl {
                 roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
         }
         glassView?.frame = bounds
+        decorLayer.frame = bounds
+        bulbLayer.frame = bounds
+        bulbGlow.frame = bounds
+        refreshDecor()
         glassView?.layer.cornerRadius = 11
         let capRect = cap.layout(in: bounds)
         cap.isHidden = !themed || chromeHidden
@@ -1084,6 +1215,17 @@ final class KeyButton: UIControl {
                    : KeyStyle.capColor))
         }
         KeyStyle.leverPressed?(self, highlighted)
+        if !bulbGlow.isHidden {
+            let fade = CABasicAnimation(
+                keyPath: "opacity")
+            fade.fromValue = bulbGlow.presentation()?
+                .opacity ?? bulbGlow.opacity
+            fade.toValue = highlighted ? 1 : 0
+            fade.duration = highlighted ? 0.08 : 0.25
+            bulbGlow.add(fade, forKey: "bulbGlow")
+            bulbGlow.opacity = highlighted ? 1 : 0
+            bulbLayer.opacity = highlighted ? 1 : 0.55
+        }
         // Physical key travel: sink slightly and lose the drop shadow.
         // Shadow stays constant: toggling shadow opacity/offset per
         // press forced the glass key to recomposite offscreen.
@@ -1500,6 +1642,15 @@ final class DeleteKey: UIControl {
     private let step: CGFloat = 28
     private let glassView = makeGlassView()
     private let cap = TypewriterCapLayer()
+    /// Generic theme decoration (snow/leaves/bulb)
+    /// drawn by ThemeDecorRenderer; rebuilt only
+    /// when theme/bounds/seed signature changes,
+    /// never per press (bulb glow is opacity only).
+    private let decorLayer = CAShapeLayer()
+    private let bulbGlow = CAShapeLayer()
+    private let bulbLayer = CAShapeLayer()
+    private var decorSignature = ""
+
 
     init() {
         super.init(frame: .zero)
@@ -1509,13 +1660,21 @@ final class DeleteKey: UIControl {
         layer.borderWidth = 0.5
         layer.borderColor = UIColor(white: 1, alpha: 0.22).cgColor
         layer.shadowColor = UIColor.black.cgColor
-        layer.shadowOffset = CGSize(width: 0, height: 1.5)
-        layer.shadowOpacity = glassView == nil ? 0.28 : 0.12
-        layer.shadowRadius = 0.5
+        layer.shadowOffset = CGSize(width: 0, height: 2.5)
+        layer.shadowOpacity = glassView == nil ? 0.34 : 0.18
+        layer.shadowRadius = 2
         backgroundColor = keyBackground
         isMultipleTouchEnabled = true
         if let glassView { addSubview(glassView) }
         layer.addSublayer(cap)
+        decorLayer.fillColor = UIColor.white.cgColor
+        decorLayer.isHidden = true
+        layer.addSublayer(decorLayer)
+        bulbGlow.opacity = 0
+        bulbGlow.isHidden = true
+        layer.addSublayer(bulbGlow)
+        bulbLayer.isHidden = true
+        layer.addSublayer(bulbLayer)
         label.text = "⌫"
         label.font = .systemFont(ofSize: 22)
         label.textAlignment = .center
@@ -1537,6 +1696,7 @@ final class DeleteKey: UIControl {
                       blue: 0.85, alpha: 1)
             : KeyStyle.keyColor ?? .label
         glassView?.alpha = KeyStyle.typewriter
+            || KeyStyle.hasDecor
             ? 0 : KeyStyle.glassAlpha
         layer.borderWidth = KeyStyle.typewriter ? 0 : 0.5
         layer.borderColor = KeyStyle.typewriter
@@ -1552,12 +1712,43 @@ final class DeleteKey: UIControl {
         if !isHighlightedKey {
             backgroundColor = restingBackground
         }
+        refreshDecor()
         setNeedsLayout()
+    }
+
+    /// Stable per-key seed: same key, same snow
+    /// every redraw (title + width bucket).
+    private var decorSeed: UInt64 {
+        var hash: UInt64 = 1469598103934665603
+        for byte in "delete".utf8 {
+            hash = (hash ^ UInt64(byte))
+                &* 1099511628211
+        }
+        hash ^= UInt64(bounds.width.rounded())
+            &* 2654435761
+        return hash
+    }
+
+    func refreshDecor() {
+        let signature = KeyStyle.hasDecor
+            ? "\(KeyStyle.theme)|\(KeyStyle.palette?.version ?? "")|\(KeyStyle.darkMode)|\(bounds.width)|\(bounds.height)|\(decorSeed)"
+            : ""
+        guard signature != decorSignature else {
+            return
+        }
+        decorSignature = signature
+        ThemeDecorRenderer.apply(
+            to: decorLayer, bulb: bulbLayer,
+            glow: bulbGlow, bounds: bounds,
+            seed: decorSeed, chromeHidden: false)
     }
 
     private var restingBackground: UIColor {
         if KeyStyle.typewriter {
             return .clear
+        }
+        if KeyStyle.hasDecor {
+            return KeyStyle.capColor
         }
         if glassView == nil {
             return KeyStyle.backgroundActive
@@ -1582,6 +1773,10 @@ final class DeleteKey: UIControl {
             shadowPathSize = .zero
         }
         glassView?.frame = bounds
+        decorLayer.frame = bounds
+        bulbLayer.frame = bounds
+        bulbGlow.frame = bounds
+        refreshDecor()
         glassView?.layer.cornerRadius = 11
         // Delete is a red capsule, not a circle.
         _ = cap.layout(in: bounds, forceCapsule: true)
@@ -1600,6 +1795,10 @@ final class DeleteKey: UIControl {
             cap.setFaceColor(highlighted
                 ? KeyStyle.deletePressedColor
                 : KeyStyle.deleteCapColor)
+        }
+        if !bulbGlow.isHidden {
+            bulbGlow.opacity = highlighted ? 1 : 0
+            bulbLayer.opacity = highlighted ? 1 : 0.55
         }
         KeyStyle.swing(self, pressed: highlighted)
     }
@@ -1717,5 +1916,232 @@ final class DeleteKey: UIControl {
         repeatTimer = nil
         activeTouch = nil
         setHighlighted(false)
+    }
+}
+
+/// Generic theme decoration interpreter
+/// (2026-12-30): packs declare decor elements,
+/// this renders them on any key -- snow by day,
+/// pine leaves + a bulb at night for Christmas,
+/// but nothing here is Christmas-specific except
+/// the element types. Per-key randomness is
+/// seeded (stable across redraws) and sparse:
+/// density is the share of keys carrying the
+/// element, amount/position vary per key so it
+/// never reads as a uniform strip (user).
+enum ThemeDecorRenderer {
+    private struct RNG {
+        var state: UInt64
+        mutating func next() -> Double {
+            state = state &* 6364136223846793005
+                &+ 1442695040888963407
+            return Double(state >> 33)
+                / Double(1 << 31)
+        }
+        mutating func range(
+            _ lo: Double, _ hi: Double
+        ) -> Double { lo + next() * (hi - lo) }
+    }
+
+    static func apply(
+        to decor: CAShapeLayer,
+        bulb: CAShapeLayer, glow: CAShapeLayer,
+        bounds: CGRect, seed: UInt64,
+        chromeHidden: Bool
+    ) {
+        decor.isHidden = true
+        bulb.isHidden = true
+        glow.isHidden = true
+        guard KeyStyle.hasDecor, !chromeHidden,
+              bounds.width > 20, bounds.height > 20
+        else { return }
+        var rng = RNG(state: seed | 1)
+        let dark = KeyStyle.darkMode
+        if !dark, let snow = KeyStyle.decor("snow"),
+           rng.next() < snow.param("density", 0.62) {
+            decor.path = snowPath(
+                bounds: bounds, rng: &rng,
+                thickness: CGFloat(
+                    snow.param("thickness", 6)))
+            decor.fillColor = UIColor(
+                white: 1, alpha: 0.96).cgColor
+            decor.strokeColor = UIColor(
+                red: 0.67, green: 0.75,
+                blue: 0.84, alpha: 0.5).cgColor
+            decor.lineWidth = 0.7
+            decor.isHidden = false
+        }
+        if dark, let leaves = KeyStyle.decor("leaves"),
+           rng.next() < leaves.param("density", 0.55) {
+            decor.path = leavesPath(
+                bounds: bounds, rng: &rng,
+                size: CGFloat(leaves.param("size", 11)))
+            decor.fillColor = UIColor.clear.cgColor
+            decor.strokeColor = color(
+                leaves.colors?.first,
+                fallback: UIColor(
+                    red: 0.15, green: 0.45,
+                    blue: 0.25, alpha: 1)).cgColor
+            decor.lineWidth = 1.7
+            decor.lineCap = .round
+            decor.isHidden = false
+        }
+        if dark, let element = KeyStyle.decor("bulb") {
+            let colors = (element.colors ?? []).compactMap {
+                ThemePack.rgb($0)
+            }
+            let palette = colors.isEmpty
+                ? [(0.86, 0.24, 0.24)] : colors
+            let pick = palette[
+                Int(seed % UInt64(palette.count))]
+            let bulbColor = UIColor(
+                red: pick.0, green: pick.1,
+                blue: pick.2, alpha: 1)
+            let cx = bounds.maxX - 8
+            let cy: CGFloat = 9
+            let wire = UIBezierPath()
+            wire.move(to: CGPoint(x: cx, y: 1))
+            wire.addLine(to: CGPoint(x: cx, y: cy - 3))
+            let dot = UIBezierPath(ovalIn: CGRect(
+                x: cx - 3, y: cy - 3.5,
+                width: 6, height: 7))
+            wire.append(dot)
+            bulb.path = wire.cgPath
+            bulb.fillColor = bulbColor.cgColor
+            bulb.strokeColor = UIColor(
+                white: 0.35, alpha: 1).cgColor
+            bulb.lineWidth = 1.1
+            bulb.opacity = 0.55
+            bulb.isHidden = false
+            glow.path = UIBezierPath(ovalIn: CGRect(
+                x: cx - 12, y: cy - 12,
+                width: 24, height: 24)).cgPath
+            glow.fillColor = bulbColor
+                .withAlphaComponent(0.45).cgColor
+            glow.shadowColor = bulbColor.cgColor
+            glow.shadowOpacity = 0.9
+            glow.shadowRadius = 8
+            glow.shadowOffset = .zero
+            glow.opacity = 0
+            glow.isHidden = false
+        }
+    }
+
+    private static func color(
+        _ hex: String?, fallback: UIColor
+    ) -> UIColor {
+        guard let hex, let (r, g, b) =
+            ThemePack.rgb(hex) else { return fallback }
+        return UIColor(red: r, green: g, blue: b,
+                       alpha: 1)
+    }
+
+    /// Thin irregular drift along the top edge:
+    /// peak position/thickness vary, edges taper.
+    private static func snowPath(
+        bounds: CGRect, rng: inout RNG,
+        thickness: CGFloat
+    ) -> CGPath {
+        let thick = thickness
+            * CGFloat(rng.range(0.3, 1.1))
+        let peak = bounds.minX + bounds.width
+            * CGFloat(rng.range(0.1, 0.9))
+        let spread = bounds.width
+            * CGFloat(rng.range(0.25, 0.6))
+        let path = UIBezierPath()
+        let steps = 12
+        for i in 0...steps {
+            let x = bounds.minX + 2
+                + (bounds.width - 4)
+                * CGFloat(i) / CGFloat(steps)
+            let fall = max(0, 1 - abs(x - peak)
+                / spread)
+            let y = 5 - thick * fall * fall
+            if i == 0 {
+                path.move(to: CGPoint(x: x, y: y))
+            } else {
+                path.addLine(to: CGPoint(x: x, y: y))
+            }
+        }
+        path.addLine(to: CGPoint(
+            x: bounds.maxX - 2, y: 7))
+        path.addLine(to: CGPoint(
+            x: bounds.minX + 2, y: 7))
+        path.close()
+        return path.cgPath
+    }
+
+    /// One drooping pine sprig at a random spot.
+    private static func leavesPath(
+        bounds: CGRect, rng: inout RNG,
+        size: CGFloat
+    ) -> CGPath {
+        let bx = bounds.minX + bounds.width
+            * CGFloat(rng.range(0.15, 0.85))
+        let scale = size
+            * CGFloat(rng.range(0.7, 1.15)) / 11
+        let path = UIBezierPath()
+        for angle in [-1.0, -0.6, -0.25, 0.1,
+                      0.5, 0.9] {
+            path.move(to: CGPoint(
+                x: bx, y: -3 * scale))
+            path.addLine(to: CGPoint(
+                x: bx + CGFloat(sin(angle))
+                    * 11 * scale,
+                y: 3 + CGFloat(abs(sin(angle)))
+                    * 7 * scale))
+        }
+        return path.cgPath
+    }
+
+    /// Expand-icon variant image (christmas tree),
+    /// drawn once and cached by the caller.
+    private static var cachedTreeIcon: UIImage?
+    static func expandIconImage(
+        style: String?
+    ) -> UIImage? {
+        guard style == "christmas-tree" else {
+            return nil
+        }
+        if let cachedTreeIcon { return cachedTreeIcon }
+        let size = CGSize(width: 24, height: 28)
+        let image = UIGraphicsImageRenderer(
+            size: size).image { _ in
+            let green = UIColor(
+                red: 0.15, green: 0.45,
+                blue: 0.25, alpha: 1)
+            green.setFill()
+            for (w, y) in [(22.0, 12.0), (17, 8),
+                           (12, 4)] {
+                let tri = UIBezierPath()
+                tri.move(to: CGPoint(x: 12, y: y))
+                tri.addLine(to: CGPoint(
+                    x: 12 - w / 2, y: y + 10))
+                tri.addLine(to: CGPoint(
+                    x: 12 + w / 2, y: y + 10))
+                tri.close()
+                tri.fill()
+            }
+            UIColor(red: 0.47, green: 0.31,
+                    blue: 0.20, alpha: 1).setFill()
+            UIBezierPath(rect: CGRect(
+                x: 10, y: 22, width: 4,
+                height: 5)).fill()
+            UIColor(red: 0.94, green: 0.78,
+                    blue: 0.24, alpha: 1).setFill()
+            UIBezierPath(ovalIn: CGRect(
+                x: 9.5, y: 0, width: 5,
+                height: 5)).fill()
+            UIColor(red: 0.78, green: 0.16,
+                    blue: 0.20, alpha: 1).setFill()
+            for (x, y) in [(8.0, 15.0), (15, 18),
+                           (11, 21)] {
+                UIBezierPath(ovalIn: CGRect(
+                    x: x - 1.6, y: y - 1.6,
+                    width: 3.2, height: 3.2)).fill()
+            }
+        }.withRenderingMode(.alwaysOriginal)
+        cachedTreeIcon = image
+        return image
     }
 }

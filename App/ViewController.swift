@@ -1108,9 +1108,16 @@ private struct HomeView: View {
                               entry: remoteThemes.first {
                                   $0.id == "typewriter"
                               })
+                    themeCard(id: "christmas",
+                              title: "圣诞",
+                              subtitle: "积雪 · 彩灯 · 圣诞帽",
+                              entry: remoteThemes.first {
+                                  $0.id == "christmas"
+                              })
                     ForEach(remoteThemes.filter {
                         $0.id != "default"
                             && $0.id != "typewriter"
+                            && $0.id != "christmas"
                     }) { entry in
                         themeCard(
                             id: entry.id, title: entry.name,
@@ -1178,7 +1185,9 @@ private struct HomeView: View {
         // that is not installed yet points at its
         // download button (user 2026-12-30). The
         // built-in typewriter works without a pack.
-        if let entry, id != "typewriter",
+        if let entry,
+           ThemeStore.builtInPack(id: id) == nil,
+           id != "typewriter",
            ThemeStore.load(id: id) == nil {
             themeMessage =
                 "先点「下载」装好\(entry.name)，再点卡片使用。"
@@ -1245,7 +1254,7 @@ private struct HomeView: View {
             } label: {
                 VStack(alignment: .leading, spacing: 8) {
                     themePreview(
-                        typewriter: id != "default",
+                        typewriter: id == "typewriter",
                         entry: entry)
                     HStack {
                         VStack(alignment: .leading,

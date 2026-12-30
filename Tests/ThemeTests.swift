@@ -70,7 +70,8 @@ final class ThemeTests: XCTestCase {
             ThemePack(id: id, name: "x", version: v,
                       subtitle: nil,
                       mechanism: "typewriter",
-                      palette: [:], params: nil)
+                      palette: [:], params: nil,
+                      decor: nil)
         }
         XCTAssertFalse(ThemeStore.isCurrent(
             pack("typewriter", "2026.12.30.8")))
@@ -86,6 +87,72 @@ final class ThemeTests: XCTestCase {
             "2026.12.30.14", atLeast: "2026.12.30.9"))
         XCTAssertFalse(ThemeStore.isVersion(
             "2026.12.30.9", atLeast: "2026.12.30.14"))
+    }
+
+    func testThemePack_decorDecodeAndValidate() throws {
+        let json = """
+        {"id":"christmas","name":"圣诞",
+         "version":"2026.12.30.1","mechanism":"glass",
+         "palette":{"cap":"#E8EEF6"},
+         "decor":[
+           {"type":"snow","params":{"density":0.62}},
+           {"type":"bulb","colors":["#DC3C3C"]},
+           {"type":"expandIcon",
+            "style":"christmas-tree"}]}
+        """
+        let pack = try JSONDecoder().decode(
+            ThemePack.self, from: Data(json.utf8))
+        XCTAssertTrue(pack.isValid)
+        XCTAssertEqual(pack.decor?.count, 3)
+        XCTAssertEqual(
+            pack.decorElement("snow")?
+                .param("density", 0), 0.62)
+        XCTAssertEqual(
+            pack.decorElement("expandIcon")?.style,
+            "christmas-tree")
+        // Unknown decor type / bad colour rejected.
+        for bad in ["\"type\":\"snow\"",
+                    "\"#DC3C3C\""] {
+            let mutated = json.replacingOccurrences(
+                of: bad,
+                with: bad.contains("snow")
+                    ? "\"type\":\"confetti\""
+                    : "\"red\"")
+            let badPack = try JSONDecoder().decode(
+                ThemePack.self,
+                from: Data(mutated.utf8))
+            XCTAssertFalse(badPack.isValid)
+        }
+    }
+
+    func testThemePack_oldPackWithoutDecor_compatible() throws {
+        let json = """
+        {"id":"typewriter","name":"打字机",
+         "version":"2026.12.30.14",
+         "mechanism":"typewriter","palette":{}}
+        """
+        let pack = try JSONDecoder().decode(
+            ThemePack.self, from: Data(json.utf8))
+        XCTAssertTrue(pack.isValid)
+        XCTAssertNil(pack.decor)
+    }
+
+    func testBuiltInChristmasPack_exists() {
+        let pack = ThemeStore.builtInPack(
+            id: "christmas")
+        XCTAssertNotNil(pack)
+        XCTAssertTrue(pack?.isValid ?? false)
+        XCTAssertEqual(
+            Set(pack?.decor?.map(\.type) ?? []),
+            ["snow", "leaves", "bulb", "catHat",
+             "expandIcon"])
+        // load() falls back to built-in when no
+        // downloaded pack is installed.
+        XCTAssertEqual(
+            ThemeStore.load(id: "christmas")?.id,
+            "christmas")
+        XCTAssertNil(
+            ThemeStore.builtInPack(id: "nope"))
     }
 
     func testDecodeManifest_themeRowsOnly() {

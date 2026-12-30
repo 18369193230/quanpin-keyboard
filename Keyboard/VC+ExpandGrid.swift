@@ -282,7 +282,16 @@ extension KeyboardViewController {
             chevronUpImage = UIImage(systemName: "chevron.up",
                                      withConfiguration: config)
         }
-        let chevron = candidateExpanded ? chevronUpImage : chevronDownImage
+        // Theme decor may replace the expand icon
+        // (Christmas tree); tapping still expands
+        // via expandTouchOverlay, icon is display.
+        let themedIcon = ThemeDecorRenderer
+            .expandIconImage(
+                style: KeyStyle.decor("expandIcon")?
+                    .style)
+        let chevron = themedIcon
+            ?? (candidateExpanded
+                ? chevronUpImage : chevronDownImage)
         if expandButton.currentImage !== chevron {
             expandButton.setImage(chevron, for: .normal)
         }

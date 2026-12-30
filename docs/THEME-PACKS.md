@@ -38,3 +38,19 @@
 1. 写主题 JSON 放服务器 `shuangpin/themes/<id>.json`。
 2. manifest 加 theme-pack 条目（sha256/bytes 对 JSON 文件本身）。
 3. 用户打开 App 主题页即见新卡片，点下载按钮安装、点卡片使用，全程不更新 App。
+
+## 通用装饰层 decor（2026-12-30，通行方案）
+主题包可声明装饰元素，App 内通用解释器（ThemeDecorRenderer）渲染，以后做主题只推文件不发包：
+```json
+"decor": [
+  {"type": "snow", "params": {"density": 0.62, "thickness": 6}},
+  {"type": "leaves", "params": {"density": 0.55, "size": 11}, "colors": ["#267342"]},
+  {"type": "bulb", "colors": ["#DC3C3C", "#F0B432", "#46A0DC", "#5AC86E", "#E678C8"]},
+  {"type": "catHat"},
+  {"type": "expandIcon", "style": "christmas-tree"}
+]
+```
+- `snow` 日间每键积雪：density 为带雪键占比，量/位置按键位种子稳定随机、稀疏不整齐；`leaves` 夜间松针绿叶同理。`bulb` 夜间每键一颗彩灯（colors 五色轮换、平时暗），按下亮起带光晕。`catHat` 小猫戴圣诞帽（随头部倾斜/下沉）。`expandIcon` 展开图标样式（目前 christmas-tree），点按仍是展开候选。
+- 未知 type、非法颜色、params 越界的包安装时拒绝；旧包无 decor 字段照常兼容。
+- 圣诞主题为内置包（ThemeStore.builtInPack，mechanism glass + 上述 decor），主题页直接可选；服务器推更高版本 christmas 包可覆盖内置，旧于内置的包被忽略（同打字机修订号门）。
+- mechanism 仍选基础渲染器（typewriter 连杆 / glass 基础键帽），decor 叠加其上；九宫格键同样走每键装饰绘制。

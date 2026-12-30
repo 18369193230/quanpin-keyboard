@@ -158,6 +158,11 @@ final class CatPawView: UIView {
     private let headSinkLayer = CALayer()
     private let headFlipLayer = CALayer()
     private let headLayer = CALayer()
+    /// Santa hat (theme decor catHat), drawn in
+    /// head-layer coordinates so head tilt/sink/
+    /// flip carry it with the cat.
+    private let hatLayer = CAShapeLayer()
+    private let hatTrimLayer = CAShapeLayer()
     /// Pupils + highlights on tiny layers inside the
     /// head layer, so the head tilt carries them; a
     /// pat translates the group toward the pressed
@@ -518,6 +523,13 @@ final class CatPawView: UIView {
             }
             armContainer.addSublayer(armFlipLayer)
             layer.addSublayer(armContainer)
+            hatLayer.fillColor = UIColor(
+                red: 0.78, green: 0.14,
+                blue: 0.18, alpha: 1).cgColor
+            hatTrimLayer.fillColor =
+                UIColor.white.cgColor
+            headLayer.addSublayer(hatLayer)
+            headLayer.addSublayer(hatTrimLayer)
             pupilGroup.addSublayer(pupilLayer)
             pupilGroup.addSublayer(highlightDotLayer)
             headLayer.addSublayer(pupilGroup)
@@ -596,6 +608,8 @@ final class CatPawView: UIView {
         pupilGroup.removeAllAnimations()
         pupilGroup.transform = CATransform3DIdentity
         pupilGroup.removeFromSuperlayer()
+        hatLayer.removeFromSuperlayer()
+        hatTrimLayer.removeFromSuperlayer()
         pupilLayer.removeFromSuperlayer()
         highlightDotLayer.removeFromSuperlayer()
         gazeOffset = .zero
@@ -732,6 +746,38 @@ final class CatPawView: UIView {
             signLayer.opacity = 0
         }
         layoutPupils()
+        layoutHat()
+    }
+
+    /// Hat sits tilted over the ears; visible only
+    /// when the theme declares catHat decor.
+    private func layoutHat() {
+        let show = KeyStyle.decor("catHat") != nil
+        hatLayer.isHidden = !show
+        hatTrimLayer.isHidden = !show
+        guard show else { return }
+        for layer in [hatLayer, hatTrimLayer] {
+            layer.frame = CGRect(
+                x: 0, y: 0, width: catWidth,
+                height: catHeight)
+        }
+        let cx = catWidth / 2
+        let cone = UIBezierPath()
+        cone.move(to: CGPoint(x: cx - 13, y: 13))
+        cone.addQuadCurve(
+            to: CGPoint(x: cx + 15, y: 4),
+            controlPoint: CGPoint(
+                x: cx + 2, y: -4))
+        cone.addLine(to: CGPoint(x: cx + 11, y: 13))
+        cone.close()
+        cone.append(UIBezierPath(ovalIn: CGRect(
+            x: cx + 12, y: 1, width: 7, height: 7)))
+        hatLayer.path = cone.cgPath
+        hatTrimLayer.path = UIBezierPath(
+            roundedRect: CGRect(
+                x: cx - 14, y: 11, width: 27,
+                height: 5),
+            cornerRadius: 2.5).cgPath
     }
 
     /// Pupil/highlight paths in head-layer coordinates
