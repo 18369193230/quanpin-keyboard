@@ -1409,9 +1409,8 @@ private struct HomeView: View {
                 .foregroundStyle(
                     typewriter && isDelete ? .white
                     : typewriter
-                        ? (colorScheme == .dark
-                            ? Color.white
-                            : Color(white: 0.10))
+                        ? Color(red: 0.91, green: 0.885,
+                                blue: 0.82)
                         : .primary)
                 .frame(width: 21, height: 21)
                 .background(
@@ -1422,9 +1421,7 @@ private struct HomeView: View {
                                         blue: 0.12)
                                 : Color(red: 0.72, green: 0.16,
                                         blue: 0.13))
-                            : (colorScheme == .dark
-                                ? Color(white: 0.06)
-                                : Color(white: 0.985)))
+                            : Color(white: 0.08))
                         : (colorScheme == .dark
                             ? Color(white: 0.25)
                             : .white),
