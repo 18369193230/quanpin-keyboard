@@ -103,6 +103,7 @@ private struct HomeView: View {
     @State private var remoteThemes: [ThemeManifestEntry] = []
     @State private var downloadingTheme = ""
     @State private var themeMessage = ""
+    @State private var themeCheckFailed = false
 
     private enum ColorTarget: String, Identifiable {
         case primary, candidate, key
@@ -1114,7 +1115,7 @@ private struct HomeView: View {
                         themeCard(
                             id: entry.id, title: entry.name,
                             subtitle: entry.description
-                                ?? "云端主题 · 点选下载",
+                                ?? "云端主题",
                             entry: entry)
                     }
                 }
@@ -1123,7 +1124,7 @@ private struct HomeView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                Text("切换后重新弹出键盘生效。云端主题从清单下载，不用更新 App；新配色推送后在这里出现。")
+                Text("点卡片使用主题，点卡片下面的按钮下载或更新。切换、更新后重新弹出键盘生效；主题推送不用更新 App。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -1148,22 +1149,23 @@ private struct HomeView: View {
         var request = URLRequest(url: url)
         request.cachePolicy =
             .reloadIgnoringLocalCacheData
+        themeCheckFailed = false
         URLSession.shared.dataTask(with: request) {
             data, _, _ in
-            guard let data else { return }
-            let entries = ThemeStore.decodeManifest(data)
+            let entries = data.map {
+                ThemeStore.decodeManifest($0)
+            } ?? []
             DispatchQueue.main.async {
                 remoteThemes = entries
-                // A re-pushed pack for the theme in
-                // use downloads itself: opening this
-                // page is the update, no tap needed.
-                if let entry = entries.first(where: {
-                       $0.id == keyboardTheme
-                   }),
-                   ThemeStore.load(id: entry.id)?.version
-                       != entry.version {
-                    selectTheme(id: entry.id,
-                                entry: entry)
+                // No auto-download (user 2026-12-30):
+                // the card button is the download /
+                // update action, tapped explicitly.
+                themeCheckFailed = !entries.contains {
+                    $0.id == "typewriter"
+                }
+                if themeCheckFailed {
+                    themeMessage =
+                        "更新没查到，点按钮重试。"
                 }
             }
         }.resume()
@@ -1172,41 +1174,61 @@ private struct HomeView: View {
     private func selectTheme(
         id: String, entry: ThemeManifestEntry?
     ) {
-        // Download (or refresh a re-pushed pack)
-        // before selecting, so the keyboard never
-        // points at a missing theme.
-        if let entry,
-           ThemeStore.load(id: id)?.version
-               != entry.version {
-            downloadingTheme = id
-            themeMessage = "正在下载\(entry.name)…"
-            guard let url = URL(string: entry.url)
-            else { return }
-            var request = URLRequest(url: url)
-            request.cachePolicy =
-                .reloadIgnoringLocalCacheData
-            URLSession.shared.dataTask(with: request) {
-                data, _, _ in
-                DispatchQueue.main.async {
-                    downloadingTheme = ""
-                    if let data,
-                       ThemeStore.install(
-                           data: data, entry: entry)
-                           != nil {
-                        keyboardTheme = id
-                        Settings.keyboardTheme = id
-                        themeMessage =
-                            "已更新到 \(entry.version)，重新弹出键盘生效。"
-                    } else {
-                        themeMessage =
-                            "主题下载失败，检查网络后重试。"
-                    }
-                }
-            }.resume()
+        // Selecting never downloads: a remote theme
+        // that is not installed yet points at its
+        // download button (user 2026-12-30). The
+        // built-in typewriter works without a pack.
+        if let entry, id != "typewriter",
+           ThemeStore.load(id: id) == nil {
+            themeMessage =
+                "先点「下载」装好\(entry.name)，再点卡片使用。"
             return
         }
+        themeMessage = keyboardTheme == id
+            ? "使用中，重新弹出键盘生效。"
+            : "已切换，重新弹出键盘生效。"
         keyboardTheme = id
         Settings.keyboardTheme = id
+    }
+
+    /// Explicit download / update button action.
+    /// Downloading does not switch themes; updating
+    /// the theme in use takes effect on next pop-up.
+    private func downloadTheme(
+        _ entry: ThemeManifestEntry
+    ) {
+        guard downloadingTheme.isEmpty else { return }
+        guard let url = URL(string: entry.url) else {
+            themeMessage = "主题地址不对，稍后再试。"
+            return
+        }
+        let updating =
+            ThemeStore.load(id: entry.id) != nil
+        downloadingTheme = entry.id
+        themeMessage = updating
+            ? "正在更新\(entry.name)…"
+            : "正在下载\(entry.name)…"
+        var request = URLRequest(url: url)
+        request.cachePolicy =
+            .reloadIgnoringLocalCacheData
+        URLSession.shared.dataTask(with: request) {
+            data, _, _ in
+            DispatchQueue.main.async {
+                downloadingTheme = ""
+                if let data,
+                   ThemeStore.install(
+                       data: data, entry: entry)
+                       != nil {
+                    themeMessage =
+                        keyboardTheme == entry.id
+                        ? "已更新到 \(entry.version)，重新弹出键盘生效。"
+                        : "已下载 \(entry.version)，点卡片使用。"
+                } else {
+                    themeMessage =
+                        "主题下载失败，检查网络后重试。"
+                }
+            }
+        }.resume()
     }
 
     private func themeCard(id: String, title: String,
@@ -1214,38 +1236,118 @@ private struct HomeView: View {
                            entry: ThemeManifestEntry? = nil)
         -> some View {
         let selected = keyboardTheme == id
-        return Button {
-            selectTheme(id: id, entry: entry)
-        } label: {
-            VStack(alignment: .leading, spacing: 8) {
-                themePreview(typewriter: id != "default", entry: entry)
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.primary)
-                        Text(subtitle)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    if selected {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(.green)
+        let installed = entry.flatMap {
+            ThemeStore.load(id: $0.id)?.version
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            Button {
+                selectTheme(id: id, entry: entry)
+            } label: {
+                VStack(alignment: .leading, spacing: 8) {
+                    themePreview(
+                        typewriter: id != "default",
+                        entry: entry)
+                    HStack {
+                        VStack(alignment: .leading,
+                               spacing: 2) {
+                            Text(title)
+                                .font(.subheadline
+                                    .weight(.semibold))
+                                .foregroundStyle(.primary)
+                            Text(subtitle)
+                                .font(.caption)
+                                .foregroundStyle(
+                                    .secondary)
+                            Text(entry.map { entry in
+                                installed == nil
+                                    ? "未下载"
+                                    : installed
+                                        == entry.version
+                                        ? "已装 \(entry.version)"
+                                        : "可更新到 \(entry.version)"
+                            } ?? "内置")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if selected {
+                            Image(systemName:
+                                "checkmark.circle.fill")
+                                .font(.title3)
+                                .foregroundStyle(.green)
+                        }
                     }
                 }
             }
-            .padding(10)
-            .background(cardBackground,
-                        in: RoundedRectangle(cornerRadius: 20))
-            .overlay(
-                RoundedRectangle(cornerRadius: 20)
-                    .stroke(selected ? Color.green
-                                : Color.primary.opacity(0.08),
-                            lineWidth: selected ? 2 : 0.5))
+            .buttonStyle(.plain)
+            themeActionButton(id: id, entry: entry,
+                              installed: installed,
+                              selected: selected)
         }
+        .padding(10)
+        .background(cardBackground,
+                    in: RoundedRectangle(cornerRadius: 20))
+        .overlay(
+            RoundedRectangle(cornerRadius: 20)
+                .stroke(selected ? Color.green
+                            : Color.primary.opacity(0.08),
+                        lineWidth: selected ? 2 : 0.5))
+    }
+
+    /// The explicit download / update button under
+    /// each card (user 2026-12-30: 点击下载、点击
+    /// 更新, no silent auto-download). Default is
+    /// built in, so its button just selects.
+    private func themeActionButton(
+        id: String, entry: ThemeManifestEntry?,
+        installed: String?, selected: Bool
+    ) -> some View {
+        let busy = downloadingTheme == id
+        let title: String
+        let enabled: Bool
+        if entry == nil, id != "default" {
+            title = themeCheckFailed
+                ? "检查更新（重试）" : "检查更新中…"
+            enabled = themeCheckFailed
+        } else if let entry {
+            if busy {
+                title = installed == nil
+                    ? "下载中…" : "更新中…"
+                enabled = false
+            } else if installed == nil {
+                title = "下载"
+                enabled = downloadingTheme.isEmpty
+            } else if installed != entry.version {
+                title = "更新"
+                enabled = downloadingTheme.isEmpty
+            } else {
+                title = "已是最新"
+                enabled = false
+            }
+        } else {
+            title = selected ? "使用中" : "使用"
+            enabled = !selected
+        }
+        return Button(title) {
+            if let entry {
+                downloadTheme(entry)
+            } else if id == "default" {
+                selectTheme(id: id, entry: nil)
+            } else {
+                fetchRemoteThemes()
+            }
+        }
+        .font(.subheadline.weight(.semibold))
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 7)
+        .background(enabled
+            ? Color.accentColor
+            : Color.secondary.opacity(0.18),
+            in: Capsule())
+        .foregroundStyle(enabled
+            ? Color.white : Color.secondary)
         .buttonStyle(.plain)
+        .disabled(!enabled)
     }
 
     /// Mini keyboard preview drawn per theme: glass

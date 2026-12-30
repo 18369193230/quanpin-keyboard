@@ -149,6 +149,13 @@ enum KeyStyle {
             : UIColor(red: 0.905, green: 0.91,
                       blue: 0.915, alpha: 1))
     }
+    /// Cap side wall under the ring; palette
+    /// "wall"/"wallDark" by push.
+    static var wallColor: UIColor {
+        themed("wall", darkMode
+            ? UIColor(white: 0.14, alpha: 1)
+            : UIColor(white: 0.40, alpha: 1))
+    }
     static var deleteCapColor: UIColor {
         themed("delete", darkMode
             ? UIColor(red: 0.63, green: 0.145,
@@ -201,16 +208,14 @@ final class TypewriterCapLayer: CAShapeLayer {
     private let faceGrad = CAGradientLayer()
     private let rimArc = CAShapeLayer()
     private(set) var capRect: CGRect = .zero
+    private var pressedState = false
 
     override init() {
         super.init()
         fillColor = KeyStyle.metalColor.cgColor
         shadowColor = UIColor.black.cgColor
-        // Preview shadow: big soft drop, cap floats.
-        shadowOffset = CGSize(width: 0, height: 4)
-        shadowOpacity = 0.32
-        shadowRadius = 6
-        wall.fillColor = UIColor(white: 0.28, alpha: 1).cgColor
+        applyShadow(animated: false)
+        wall.fillColor = KeyStyle.wallColor.cgColor
         addSublayer(wall)
         ring.fillColor = UIColor.white.cgColor
         face.fillColor = UIColor.white.cgColor
@@ -256,20 +261,46 @@ final class TypewriterCapLayer: CAShapeLayer {
         faceGrad.locations = [0, 0.4, 1]
     }
 
+    /// Cap drop shadow, pushable by theme pack
+    /// params (2026-12-30): shadowOffsetY /
+    /// shadowRadius in points, shadowOpacity /
+    /// shadowOpacityDark in percent. Defaults are
+    /// the preview's big soft drop (4 / 6 / 32 /
+    /// 55); pressed pulls it in by ratio.
+    func applyShadow(animated: Bool) {
+        let offsetY = KeyStyle.param(
+            "shadowOffsetY", 4)
+        let radius = KeyStyle.param(
+            "shadowRadius", 6)
+        let opacity = KeyStyle.param(
+            KeyStyle.darkMode
+                ? "shadowOpacityDark"
+                : "shadowOpacity",
+            KeyStyle.darkMode ? 55 : 32) / 100
+        CATransaction.begin()
+        if animated {
+            CATransaction.setAnimationDuration(
+                pressedState ? 0.07 : 0.12)
+        } else {
+            CATransaction.setDisableActions(true)
+        }
+        shadowOffset = CGSize(
+            width: 0,
+            height: pressedState
+                ? offsetY * 0.375 : offsetY)
+        shadowOpacity = Float(
+            pressedState ? opacity * 0.5 : opacity)
+        shadowRadius = pressedState
+            ? radius * 0.42 : radius
+        CATransaction.commit()
+    }
+
     /// Press travel: cap sinks (button transform)
     /// and its drop shadow pulls in, like the
     /// preview's pressed G.
     func setPressed(_ pressed: Bool) {
-        CATransaction.begin()
-        CATransaction.setAnimationDuration(
-            pressed ? 0.07 : 0.12)
-        shadowOffset = CGSize(
-            width: 0, height: pressed ? 1.5 : 4)
-        shadowOpacity = pressed
-            ? (KeyStyle.darkMode ? 0.30 : 0.16)
-            : (KeyStyle.darkMode ? 0.55 : 0.32)
-        shadowRadius = pressed ? 2.5 : 6
-        CATransaction.commit()
+        pressedState = pressed
+        applyShadow(animated: true)
     }
 
     /// Re-read the day/night palette (init colours go
@@ -290,8 +321,8 @@ final class TypewriterCapLayer: CAShapeLayer {
         face.strokeColor = UIColor(
             white: KeyStyle.darkMode ? 1 : 0,
             alpha: 0.15).cgColor
-        shadowOpacity = KeyStyle.darkMode ? 0.55 : 0.32
-        wall.fillColor = UIColor(white: KeyStyle.darkMode ? 0.14 : 0.40, alpha: 1).cgColor
+        applyShadow(animated: false)
+        wall.fillColor = KeyStyle.wallColor.cgColor
     }
 
     @discardableResult
@@ -322,7 +353,11 @@ final class TypewriterCapLayer: CAShapeLayer {
         }
         capRect = rect
         wall.frame = bounds
-        wall.path = UIBezierPath(roundedRect: rect.offsetBy(dx: 0, dy: 2.2), cornerRadius: rect.height / 2).cgPath
+        wall.path = UIBezierPath(
+            roundedRect: rect.offsetBy(
+                dx: 0,
+                dy: KeyStyle.param("wallOffset", 2.2)),
+            cornerRadius: rect.height / 2).cgPath
         path = UIBezierPath(roundedRect: rect,
                             cornerRadius: rect.height / 2).cgPath
         shadowPath = path

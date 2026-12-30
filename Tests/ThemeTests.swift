@@ -13,8 +13,8 @@ final class ThemeTests: XCTestCase {
         XCTAssertEqual(
             Settings.normalizedTheme("default"), "default")
         XCTAssertEqual(
-            Settings.normalizedTheme("typewriter-green"),
-            "typewriter-green")
+            Settings.normalizedTheme("typewriter-blue"),
+            "typewriter-blue")
     }
 
     func testNormalizedTheme_malformed_default() {
@@ -30,7 +30,7 @@ final class ThemeTests: XCTestCase {
 
     func testThemePack_decodeAndValidate() throws {
         let json = """
-        {"id":"typewriter-green","name":"墨绿",
+        {"id":"typewriter-blue","name":"蓝",
          "version":"2026.12.30.1","mechanism":"typewriter",
          "palette":{"body":"#DCE8DC","cap":"#F7FAF5"}}
         """
@@ -46,13 +46,15 @@ final class ThemeTests: XCTestCase {
         {"id":"typewriter","name":"打字机",
          "version":"2","mechanism":"typewriter",
          "palette":{"rod":"#5C5E61"},
-         "params":{"holeWidth":7,"holeHeight":28,"capGrow":3,"rowSpacing":2}}
+         "params":{"holeWidth":7,"holeHeight":28,"capGrow":3,"rowSpacing":2,"shadowOffsetY":4,"shadowRadius":6,"shadowOpacity":32,"shadowOpacityDark":55,"wallOffset":2.2}}
         """
         let pack = try JSONDecoder().decode(
             ThemePack.self, from: Data(json.utf8))
         XCTAssertTrue(pack.isValid)
         XCTAssertEqual(pack.params?["holeWidth"], 7)
         XCTAssertEqual(pack.params?["capGrow"], 3)
+        XCTAssertEqual(pack.params?["shadowRadius"], 6)
+        XCTAssertEqual(pack.params?["shadowOpacity"], 32)
         let bad = json.replacingOccurrences(
             of: "\"holeWidth\":7", with: "\"holeWidth\":999")
         let badPack = try JSONDecoder().decode(
@@ -71,7 +73,7 @@ final class ThemeTests: XCTestCase {
            "url":"https://x/typewriter.json",
            "sha256":"cc","bytes":10,
            "kind":"theme-pack"},
-          {"id":"typewriter-green","name":"墨绿",
+          {"id":"typewriter-blue","name":"蓝",
            "version":"1","url":"https://x/t.json",
            "sha256":"bb","bytes":10,
            "kind":"theme-pack"}]}
@@ -82,6 +84,6 @@ final class ThemeTests: XCTestCase {
         // remote rows: its card downloads re-pushed
         // packs through this entry (2026-12-30).
         XCTAssertEqual(entries.map(\.id),
-                       ["typewriter", "typewriter-green"])
+                       ["typewriter", "typewriter-blue"])
     }
 }
