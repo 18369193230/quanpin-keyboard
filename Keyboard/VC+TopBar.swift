@@ -54,7 +54,7 @@ extension KeyboardViewController {
             [weak self] in self?.correctTypedText()
         }
         // Tags mark the four right-hand buttons for
-        // the Christmas toolbar badges (kind order:
+        // the Christmas toolbar icons (kind order:
         // cane / candy / gingerbread / bell).
         correct.tag = 9101
         emoji.tag = 9102
@@ -468,8 +468,9 @@ extension KeyboardViewController {
     }
 
 
-    /// Christmas badges on the four top-right
-    /// toolbar buttons; plain symbols otherwise.
+    /// Christmas icons replace the glyphs of the
+    /// four top-right toolbar buttons; plain
+    /// symbols otherwise.
     /// Called from setup and from
     /// applyAppearanceSetting (theme / dark-mode
     /// signature change), never per keystroke.
@@ -478,18 +479,14 @@ extension KeyboardViewController {
                      9102: "face.smiling.inverse",
                      9103: "list.clipboard",
                      9104: "chevron.down"]
-        let tint = (KeyStyle.keyColor ?? .label)
-            .resolvedColor(with: traitCollection)
         for case let button as UIButton
             in toolbarStack.arrangedSubviews {
             guard let name = names[button.tag]
             else { continue }
-            if let badge = ThemeDecorRenderer
+            if let icon = ThemeDecorRenderer
                 .toolbarIconImage(
-                    systemName: name,
-                    kind: button.tag - 9101,
-                    tint: tint) {
-                button.setImage(badge, for: .normal)
+                    kind: button.tag - 9101) {
+                button.setImage(icon, for: .normal)
                 button.clipsToBounds = false
             } else {
                 button.setImage(

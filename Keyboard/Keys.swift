@@ -1904,7 +1904,9 @@ struct KeyDecorLayers {
     private let bulbGlow = CAGradientLayer()
     private let bulbLayer = CAShapeLayer()
     private let bulbDetailLayer = CAShapeLayer()
-    private let snowSplashLayer = CAShapeLayer()
+    private let snowShardLayers = (0..<14).map {
+        _ in CAShapeLayer()
+    }
     /// One rounded-rect mask per snow layer: a
     /// shape layer's own path is not clipped by
     /// masksToBounds (that only clips sublayers),
@@ -1950,10 +1952,12 @@ struct KeyDecorLayers {
         bulbDetailLayer.isHidden = true
         bulbDetailLayer.zPosition = 45
         layer.addSublayer(bulbDetailLayer)
-        snowSplashLayer.isHidden = true
-        snowSplashLayer.opacity = 0
-        snowSplashLayer.zPosition = 46
-        layer.addSublayer(snowSplashLayer)
+        for shard in snowShardLayers {
+            shard.isHidden = true
+            shard.opacity = 0
+            shard.zPosition = 46
+            layer.addSublayer(shard)
+        }
     }
 
     func layout(_ bounds: CGRect) {
@@ -1977,7 +1981,6 @@ struct KeyDecorLayers {
         leavesLayer.frame = bounds
         bulbLayer.frame = bounds
         bulbDetailLayer.frame = bounds
-        snowSplashLayer.frame = bounds
         bulbGlow.frame = bounds
     }
 
@@ -2002,7 +2005,7 @@ struct KeyDecorLayers {
             grains: snowGrainLayer,
             leaves: leavesLayer,
             bulb: bulbLayer, detail: bulbDetailLayer,
-            splash: snowSplashLayer, glow: bulbGlow,
+            shards: snowShardLayers, glow: bulbGlow,
             bounds: bounds, seed: hash,
             chromeHidden: chromeHidden)
     }
@@ -2010,8 +2013,8 @@ struct KeyDecorLayers {
     /// Press effect (user 2026-12-30): night
     /// bulb glow ripples out from the bulb over
     /// ~0.35s, holds, fades ~0.5s after release
-    /// (not a flash); day snow shatters -- grains
-    /// splash outward from the pile top ~0.4s
+    /// (not a flash); day snow shatters -- uneven
+    /// shards burst outward and tumble ~0.45s
     /// while the pile briefly sinks. Both are
     /// interruptible for fast typing.
     func setLit(_ lit: Bool, animated: Bool) {
@@ -2023,37 +2026,65 @@ struct KeyDecorLayers {
             if lit { onBulbPress?() }
             return
         }
-        guard lit, !snowSplashLayer.isHidden
+        guard lit,
+              snowShardLayers.contains(
+                  where: { !$0.isHidden })
         else { return }
-        // Snow shatter: dots pre-scattered near
-        // the pile top scale outward from the
-        // top centre and fade; pile sinks 1.5pt.
-        snowSplashLayer.removeAllAnimations()
-        snowSplashLayer.opacity = 1
-        let spread = CABasicAnimation(
-            keyPath: "transform")
-        spread.fromValue = NSValue(
-            caTransform3D: CATransform3DIdentity)
-        var end = CATransform3DIdentity
-        end = CATransform3DTranslate(
-            end, 0, 6, 0)
-        end = CATransform3DScale(end, 1.9, 2.6, 1)
-        spread.toValue = NSValue(
-            caTransform3D: end)
-        spread.duration = 0.4
-        spread.timingFunction =
-            CAMediaTimingFunction(name: .easeOut)
-        snowSplashLayer.add(
-            spread, forKey: "splash")
-        let fade = CABasicAnimation(
-            keyPath: "opacity")
-        fade.fromValue = 1
-        fade.toValue = 0
-        fade.duration = 0.4
-        fade.timingFunction =
-            CAMediaTimingFunction(name: .easeIn)
-        snowSplashLayer.add(fade, forKey: "splashFade")
-        snowSplashLayer.opacity = 0
+        // Snow shatter (user 2026-12-30): the
+        // pile breaks into uneven shards that
+        // burst outward, tumble and fall away
+        // over ~0.45s -- not one blob scaling up.
+        for shard in snowShardLayers
+        where !shard.isHidden {
+            shard.removeAllAnimations()
+            shard.opacity = 1
+            let start = shard.position
+            let dx = (shard.value(
+                forKey: "dx") as? NSNumber)?
+                .doubleValue ?? 0
+            let rise = (shard.value(
+                forKey: "rise") as? NSNumber)?
+                .doubleValue ?? 8
+            let fall = (shard.value(
+                forKey: "fall") as? NSNumber)?
+                .doubleValue ?? 18
+            let spin = (shard.value(
+                forKey: "spin") as? NSNumber)?
+                .doubleValue ?? 2
+            let flight = CAKeyframeAnimation(
+                keyPath: "position")
+            flight.values = [
+                NSValue(cgPoint: start),
+                NSValue(cgPoint: CGPoint(
+                    x: start.x + dx * 0.55,
+                    y: start.y - rise)),
+                NSValue(cgPoint: CGPoint(
+                    x: start.x + dx,
+                    y: start.y + fall)),
+            ]
+            flight.keyTimes = [0, 0.35, 1]
+            flight.duration = 0.45
+            flight.timingFunctions = [
+                CAMediaTimingFunction(
+                    name: .easeOut),
+                CAMediaTimingFunction(
+                    name: .easeIn),
+            ]
+            shard.add(flight, forKey: "flight")
+            let tumble = CABasicAnimation(
+                keyPath: "transform.rotation.z")
+            tumble.fromValue = 0
+            tumble.toValue = spin
+            tumble.duration = 0.45
+            shard.add(tumble, forKey: "tumble")
+            let fade = CAKeyframeAnimation(
+                keyPath: "opacity")
+            fade.values = [1, 1, 0]
+            fade.keyTimes = [0, 0.6, 1]
+            fade.duration = 0.45
+            shard.add(fade, forKey: "shardFade")
+            shard.opacity = 0
+        }
         for layer in [decorLayer, snowShadeLayer,
                       snowGrainLayer]
         where !layer.isHidden {
@@ -2062,7 +2093,7 @@ struct KeyDecorLayers {
                 keyPath: "transform.translation.y")
             sink.values = [0, 1.5, 0]
             sink.keyTimes = [0, 0.25, 1]
-            sink.duration = 0.4
+            sink.duration = 0.45
             layer.add(sink, forKey: "sink")
         }
     }
@@ -2145,7 +2176,7 @@ enum ThemeDecorRenderer {
         shade: CAShapeLayer, grains: CAShapeLayer,
         leaves: CAShapeLayer,
         bulb: CAShapeLayer, detail: CAShapeLayer,
-        splash: CAShapeLayer,
+        shards: [CAShapeLayer],
         glow: CAGradientLayer,
         bounds: CGRect, seed: UInt64,
         chromeHidden: Bool
@@ -2156,7 +2187,7 @@ enum ThemeDecorRenderer {
         leaves.isHidden = true
         bulb.isHidden = true
         detail.isHidden = true
-        splash.isHidden = true
+        shards.forEach { $0.isHidden = true }
         glow.isHidden = true
         guard KeyStyle.hasDecor, !chromeHidden,
               bounds.width > 20, bounds.height > 20
@@ -2190,37 +2221,71 @@ enum ThemeDecorRenderer {
             grains.fillColor = snowColor
                 .withAlphaComponent(0.9).cgColor
             grains.isHidden = pile.grains == nil
-            // Splash dots for the press shatter:
-            // clustered at the pile top, scaled
-            // outward on press (setLit).
-            let dots = UIBezierPath()
-            var splashRng = rng
+            // Shards for the press shatter:
+            // uneven polygons clustered at the
+            // pile top, each with its own burst
+            // vector / tumble stored for setLit.
+            var shardRng = rng
             // Spread capped at a normal key's
             // width: on a wide nine-grid key the
-            // splash must not scale with the key.
-            let splashWidth = min(bounds.width, 42)
-            for _ in 0..<16 {
-                let r = CGFloat(
-                    splashRng.range(0.7, 1.8))
-                let cx = bounds.midX
-                    + CGFloat(splashRng.range(
-                        -0.32, 0.32)) * splashWidth
-                let cy = CGFloat(
-                    splashRng.range(-1, 5))
-                dots.append(UIBezierPath(ovalIn:
-                    CGRect(x: cx - r, y: cy - r,
-                           width: r * 2,
-                           height: r * 2)))
+            // burst must not scale with the key.
+            let shardWidth = min(bounds.width, 42)
+            for shard in shards {
+                let radius = CGFloat(
+                    shardRng.range(1.6, 4.2))
+                let points = 5 + Int(
+                    shardRng.next() * 3)
+                let poly = UIBezierPath()
+                for i in 0..<points {
+                    let angle = Double(i)
+                        / Double(points) * 2 * .pi
+                    let r = radius * CGFloat(
+                        shardRng.range(0.55, 1.15))
+                    let pt = CGPoint(
+                        x: radius + CGFloat(
+                            cos(angle)) * r,
+                        y: radius + CGFloat(
+                            sin(angle)) * r)
+                    if i == 0 { poly.move(to: pt) }
+                    else { poly.addLine(to: pt) }
+                }
+                poly.close()
+                shard.path = poly.cgPath
+                shard.fillColor = snowColor
+                    .withAlphaComponent(0.96)
+                    .cgColor
+                shard.strokeColor = UIColor(
+                    red: 0.62, green: 0.72,
+                    blue: 0.84, alpha: 0.55)
+                    .cgColor
+                shard.lineWidth = 0.6
+                shard.bounds = CGRect(
+                    x: 0, y: 0,
+                    width: radius * 2,
+                    height: radius * 2)
+                shard.position = CGPoint(
+                    x: bounds.midX + CGFloat(
+                        shardRng.range(
+                            -0.34, 0.34))
+                        * shardWidth,
+                    y: CGFloat(
+                        shardRng.range(-1, 5)))
+                let side = shard.position.x
+                    >= bounds.midX ? 1.0 : -1.0
+                shard.setValue(NSNumber(
+                    value: side * shardRng.range(
+                        6, 22)), forKey: "dx")
+                shard.setValue(NSNumber(
+                    value: shardRng.range(5, 14)),
+                    forKey: "rise")
+                shard.setValue(NSNumber(
+                    value: shardRng.range(12, 26)),
+                    forKey: "fall")
+                shard.setValue(NSNumber(
+                    value: side * shardRng.range(
+                        1.2, 4.2)), forKey: "spin")
+                shard.isHidden = pile.main == nil
             }
-            splash.path = dots.cgPath
-            splash.fillColor = snowColor
-                .withAlphaComponent(0.95).cgColor
-            splash.anchorPoint = CGPoint(
-                x: 0.5, y: 0)
-            splash.position = CGPoint(
-                x: bounds.midX, y: 0)
-            splash.bounds = bounds
-            splash.isHidden = pile.main == nil
         }
         if let element = KeyStyle.decor("leaves"),
            element.showsIn(dark: dark, defaultMode: 1),
@@ -2626,27 +2691,20 @@ enum ThemeDecorRenderer {
         return image
     }
 
-    /// Christmas toolbar badge (user 2026-12-30):
-    /// the four top-right toolbar buttons each get
-    /// a small sweet in the icon's top-right corner
-    /// -- candy cane, wrapped candy, gingerbread,
-    /// bell (+ snowflake) -- composited over the
-    /// plain SF Symbol so the glyph stays centred
-    /// and readable. Nil unless the pack declares
-    /// the christmas-tree expand icon, so other
-    /// themes keep the untouched symbol.
+    /// Christmas toolbar icons (user
+    /// 2026-12-30): the four top-right toolbar
+    /// buttons swap their glyph entirely for a
+    /// big sweet -- candy cane, wrapped candy,
+    /// gingerbread figure, bell -- drawn large
+    /// and centred, no corner badge. Nil unless
+    /// the pack declares the christmas-tree
+    /// expand icon, so other themes keep the
+    /// untouched SF Symbol.
     static func toolbarIconImage(
-        systemName: String, kind: Int,
-        tint: UIColor
+        kind: Int
     ) -> UIImage? {
         guard KeyStyle.decor("expandIcon")?.style
-                == "christmas-tree",
-              let symbol = UIImage(
-                systemName: systemName,
-                withConfiguration:
-                    UIImage.SymbolConfiguration(
-                        pointSize: 11.2,
-                        weight: .regular))
+                == "christmas-tree"
         else { return nil }
         let size = CGSize(width: 30, height: 30)
         let red = UIColor(red: 0.78, green: 0.16,
@@ -2655,117 +2713,132 @@ enum ThemeDecorRenderer {
                            blue: 0.24, alpha: 1)
         return UIGraphicsImageRenderer(
             size: size).image { _ in
-            let glyph = symbol.withTintColor(
-                tint, renderingMode: .alwaysOriginal)
-            glyph.draw(at: CGPoint(
-                x: (30 - glyph.size.width) / 2,
-                y: (30 - glyph.size.height) / 2))
             switch kind {
-            case 0: // Candy cane, top-right.
+            case 0: // Candy cane, full glyph.
                 let cane = UIBezierPath()
                 cane.addArc(
-                    withCenter: CGPoint(x: 23.5, y: 5),
-                    radius: 3.2, startAngle: .pi,
+                    withCenter: CGPoint(
+                        x: 16.5, y: 10),
+                    radius: 6.5, startAngle: .pi,
                     endAngle: 0, clockwise: true)
                 cane.addLine(to: CGPoint(
-                    x: 26.7, y: 12.5))
-                cane.lineWidth = 3.4
+                    x: 23, y: 26))
+                cane.lineWidth = 6.5
                 cane.lineCapStyle = .round
                 UIColor.white.setStroke()
                 cane.stroke()
                 red.setStroke()
-                cane.setLineDash([2.2, 2.6],
+                cane.setLineDash([3.6, 4.2],
                                  count: 2, phase: 1)
                 cane.stroke()
-            case 1: // Wrapped candy.
+            case 1: // Wrapped candy, full glyph.
                 gold.setFill()
                 for flip in [CGFloat(-1), 1] {
                     let wrap = UIBezierPath()
                     wrap.move(to: CGPoint(
-                        x: 23.5 + flip * 3, y: 5.5))
+                        x: 15 + flip * 6.5, y: 15))
                     wrap.addLine(to: CGPoint(
-                        x: 23.5 + flip * 6.5, y: 2.8))
+                        x: 15 + flip * 13.5, y: 8.5))
                     wrap.addLine(to: CGPoint(
-                        x: 23.5 + flip * 6.5, y: 8.2))
+                        x: 15 + flip * 13.5, y: 21.5))
                     wrap.close()
                     wrap.fill()
                 }
                 red.setFill()
                 UIBezierPath(ovalIn: CGRect(
-                    x: 19.8, y: 1.8, width: 7.4,
-                    height: 7.4)).fill()
+                    x: 6.5, y: 6.5, width: 17,
+                    height: 17)).fill()
+                UIColor.white.setStroke()
+                let swirl = UIBezierPath()
+                swirl.addArc(
+                    withCenter: CGPoint(x: 15, y: 15),
+                    radius: 4.6, startAngle: 0.4,
+                    endAngle: 4.6, clockwise: true)
+                swirl.lineWidth = 2.4
+                swirl.lineCapStyle = .round
+                swirl.stroke()
                 UIColor.white.setFill()
                 UIBezierPath(ovalIn: CGRect(
-                    x: 21.6, y: 3.4, width: 2.4,
-                    height: 2.4)).fill()
+                    x: 10.6, y: 9.6, width: 3.6,
+                    height: 3.6)).fill()
             case 2: // Gingerbread figure.
                 let brown = UIColor(
                     red: 0.55, green: 0.34,
                     blue: 0.18, alpha: 1)
                 brown.setStroke()
                 let limbs = UIBezierPath()
-                limbs.move(to: CGPoint(x: 19.5, y: 7))
+                limbs.move(to: CGPoint(x: 5, y: 15))
                 limbs.addLine(to: CGPoint(
-                    x: 27.5, y: 7))
-                limbs.move(to: CGPoint(x: 23.5, y: 9))
+                    x: 25, y: 15))
+                limbs.move(to: CGPoint(x: 15, y: 19))
                 limbs.addLine(to: CGPoint(
-                    x: 21.8, y: 13))
-                limbs.move(to: CGPoint(x: 23.5, y: 9))
+                    x: 10, y: 27))
+                limbs.move(to: CGPoint(x: 15, y: 19))
                 limbs.addLine(to: CGPoint(
-                    x: 25.2, y: 13))
-                limbs.lineWidth = 2.6
+                    x: 20, y: 27))
+                limbs.lineWidth = 5.2
                 limbs.lineCapStyle = .round
                 limbs.stroke()
                 brown.setFill()
                 UIBezierPath(ovalIn: CGRect(
-                    x: 20.7, y: 0.8, width: 5.6,
-                    height: 5.6)).fill()
+                    x: 9.2, y: 1.2, width: 11.6,
+                    height: 11.6)).fill()
                 UIBezierPath(roundedRect: CGRect(
-                    x: 21.4, y: 5.6, width: 4.2,
-                    height: 5), cornerRadius: 2).fill()
+                    x: 10.4, y: 11.5, width: 9.2,
+                    height: 10), cornerRadius: 4).fill()
                 UIColor.white.setFill()
-                for y in [7.2, 9.2] {
+                for x in [12.2, 16.6] {
                     UIBezierPath(ovalIn: CGRect(
-                        x: 22.9, y: y, width: 1.2,
-                        height: 1.2)).fill()
+                        x: x, y: 5.6, width: 1.9,
+                        height: 1.9)).fill()
                 }
-            default: // Bell + snowflake.
+                for y in [14.6, 18.2] {
+                    UIBezierPath(ovalIn: CGRect(
+                        x: 14.1, y: y, width: 1.9,
+                        height: 1.9)).fill()
+                }
+                red.setStroke()
+                let smile = UIBezierPath()
+                smile.addArc(
+                    withCenter: CGPoint(x: 15, y: 8),
+                    radius: 2.8, startAngle: 0.3,
+                    endAngle: .pi - 0.3,
+                    clockwise: true)
+                smile.lineWidth = 1.5
+                smile.lineCapStyle = .round
+                smile.stroke()
+            default: // Bell, full glyph.
                 gold.setFill()
                 let bell = UIBezierPath()
-                bell.move(to: CGPoint(x: 20.5, y: 9.5))
+                bell.move(to: CGPoint(x: 6, y: 23))
                 bell.addQuadCurve(
-                    to: CGPoint(x: 23.5, y: 2.5),
+                    to: CGPoint(x: 15, y: 6),
                     controlPoint: CGPoint(
-                        x: 20.8, y: 3.5))
+                        x: 6.8, y: 8))
                 bell.addQuadCurve(
-                    to: CGPoint(x: 26.5, y: 9.5),
+                    to: CGPoint(x: 24, y: 23),
                     controlPoint: CGPoint(
-                        x: 26.2, y: 3.5))
+                        x: 23.2, y: 8))
                 bell.close()
                 bell.fill()
+                UIColor(red: 0.80, green: 0.55,
+                        blue: 0.14, alpha: 1).setFill()
+                UIBezierPath(roundedRect: CGRect(
+                    x: 5.4, y: 21.4, width: 19.2,
+                    height: 3.4),
+                    cornerRadius: 1.7).fill()
                 red.setFill()
                 UIBezierPath(ovalIn: CGRect(
-                    x: 22.2, y: 0.6, width: 2.6,
-                    height: 2.6)).fill()
+                    x: 12.4, y: 1.6, width: 5.2,
+                    height: 5.2)).fill()
                 UIBezierPath(ovalIn: CGRect(
-                    x: 22.4, y: 9.6, width: 2.2,
-                    height: 2.2)).fill()
-                UIColor(red: 0.62, green: 0.78,
-                        blue: 0.94, alpha: 1)
-                    .setStroke()
-                let flake = UIBezierPath()
-                for angle in [0.0, .pi / 3,
-                              2 * .pi / 3] {
-                    flake.move(to: CGPoint(
-                        x: 5.5 - CGFloat(cos(angle)) * 3,
-                        y: 5 - CGFloat(sin(angle)) * 3))
-                    flake.addLine(to: CGPoint(
-                        x: 5.5 + CGFloat(cos(angle)) * 3,
-                        y: 5 + CGFloat(sin(angle)) * 3))
-                }
-                flake.lineWidth = 1.1
-                flake.lineCapStyle = .round
-                flake.stroke()
+                    x: 12.7, y: 24.6, width: 4.6,
+                    height: 4.6)).fill()
+                UIColor.white.withAlphaComponent(0.75)
+                    .setFill()
+                UIBezierPath(ovalIn: CGRect(
+                    x: 9.6, y: 10, width: 3.4,
+                    height: 7)).fill()
             }
         }.withRenderingMode(.alwaysOriginal)
     }
