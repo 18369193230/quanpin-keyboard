@@ -1066,7 +1066,12 @@ final class KeyButton: UIControl {
                 ? .systemFont(ofSize: faceFontSize,
                               weight: .medium)
                 : .systemFont(ofSize: faceFontSize))
+        // Decor themes: no glass layer. It washed
+        // the bulb glow / cap colour into one pale
+        // pink press tint (user 2026-12-30); the
+        // translucent cap itself is the glass.
         glassView?.alpha = chromeHidden || themed
+            || KeyStyle.hasDecor
             ? 0 : KeyStyle.glassAlpha
         layer.borderWidth = themed || chromeHidden
             ? 0 : 0.5
@@ -1623,6 +1628,7 @@ final class DeleteKey: UIControl {
                       blue: 0.85, alpha: 1)
             : KeyStyle.keyColor ?? .label
         glassView?.alpha = KeyStyle.typewriter
+            || KeyStyle.hasDecor
             ? 0 : KeyStyle.glassAlpha
         layer.borderWidth = KeyStyle.typewriter ? 0 : 0.5
         layer.borderColor = KeyStyle.typewriter
@@ -1829,6 +1835,8 @@ final class DeleteKey: UIControl {
 /// bucket): same key, same snow every redraw.
 struct KeyDecorLayers {
     private let decorLayer = CAShapeLayer()
+    private let snowShadeLayer = CAShapeLayer()
+    private let snowGrainLayer = CAShapeLayer()
     private let leavesLayer = CAShapeLayer()
     private let bulbGlow = CAGradientLayer()
     private let bulbLayer = CAShapeLayer()
@@ -1839,6 +1847,12 @@ struct KeyDecorLayers {
         decorLayer.isHidden = true
         decorLayer.zPosition = 40
         layer.addSublayer(decorLayer)
+        snowShadeLayer.isHidden = true
+        snowShadeLayer.zPosition = 39
+        layer.addSublayer(snowShadeLayer)
+        snowGrainLayer.isHidden = true
+        snowGrainLayer.zPosition = 44
+        layer.addSublayer(snowGrainLayer)
         leavesLayer.isHidden = true
         leavesLayer.zPosition = 41
         layer.addSublayer(leavesLayer)
@@ -1856,6 +1870,8 @@ struct KeyDecorLayers {
 
     func layout(_ bounds: CGRect) {
         decorLayer.frame = bounds
+        snowShadeLayer.frame = bounds
+        snowGrainLayer.frame = bounds
         leavesLayer.frame = bounds
         bulbLayer.frame = bounds
         bulbGlow.frame = bounds
@@ -1878,7 +1894,9 @@ struct KeyDecorLayers {
         guard next != signature else { return }
         signature = next
         ThemeDecorRenderer.apply(
-            to: decorLayer, leaves: leavesLayer,
+            to: decorLayer, shade: snowShadeLayer,
+            grains: snowGrainLayer,
+            leaves: leavesLayer,
             bulb: bulbLayer, glow: bulbGlow,
             bounds: bounds, seed: hash,
             chromeHidden: chromeHidden)
@@ -1929,12 +1947,15 @@ enum ThemeDecorRenderer {
 
     static func apply(
         to decor: CAShapeLayer,
+        shade: CAShapeLayer, grains: CAShapeLayer,
         leaves: CAShapeLayer,
         bulb: CAShapeLayer, glow: CAGradientLayer,
         bounds: CGRect, seed: UInt64,
         chromeHidden: Bool
     ) {
         decor.isHidden = true
+        shade.isHidden = true
+        grains.isHidden = true
         leaves.isHidden = true
         bulb.isHidden = true
         glow.isHidden = true
@@ -1946,19 +1967,30 @@ enum ThemeDecorRenderer {
         if let snow = KeyStyle.decor("snow"),
            snow.showsIn(dark: dark, defaultMode: 0),
            rng.next() < snow.param("density", 0.62) {
-            decor.path = snowPath(
+            let pile = snowPaths(
                 bounds: bounds, rng: &rng,
                 thickness: CGFloat(
                     snow.param("thickness", 6)))
-            decor.fillColor = color(
+            let snowColor = color(
                 snow.colors?.first,
                 fallback: UIColor(
-                    white: 1, alpha: 0.96)).cgColor
-            decor.strokeColor = UIColor(
-                red: 0.67, green: 0.75,
-                blue: 0.84, alpha: 0.5).cgColor
-            decor.lineWidth = 0.7
-            decor.isHidden = false
+                    white: 1, alpha: 0.96))
+            // Melt shadow under the pile, main
+            // mounds, then loose grains on the face.
+            shade.path = pile.shade
+            shade.fillColor = UIColor(
+                red: 0.62, green: 0.72,
+                blue: 0.86, alpha: 0.38).cgColor
+            shade.isHidden = pile.shade == nil
+            decor.path = pile.main
+            decor.fillColor = snowColor
+                .withAlphaComponent(0.97).cgColor
+            decor.strokeColor = UIColor.clear.cgColor
+            decor.isHidden = pile.main == nil
+            grains.path = pile.grains
+            grains.fillColor = snowColor
+                .withAlphaComponent(0.55).cgColor
+            grains.isHidden = pile.grains == nil
         }
         if let element = KeyStyle.decor("leaves"),
            element.showsIn(dark: dark, defaultMode: 1),
@@ -2034,39 +2066,109 @@ enum ThemeDecorRenderer {
                        alpha: 1)
     }
 
-    /// Thin irregular drift along the top edge:
-    /// peak position/thickness vary, edges taper.
-    private static func snowPath(
+    /// Real accumulated snow (user 2026-12-30,
+    /// not a smooth triangular peak): several
+    /// rounded mounds of different sizes piled
+    /// along the top edge, melt drips hanging
+    /// below the baseline, a blue-grey shade
+    /// layer offset underneath for depth, and
+    /// loose grains scattered on the face.
+    /// Amount rolls per key: some keys almost
+    /// bare (grains only), some carry a thick
+    /// pile. Stable seed, same every redraw.
+    private static func snowPaths(
         bounds: CGRect, rng: inout RNG,
         thickness: CGFloat
-    ) -> CGPath {
-        let thick = thickness
-            * CGFloat(rng.range(0.35, 1.5))
-        let peak = bounds.minX + bounds.width
-            * CGFloat(rng.range(0.1, 0.9))
-        let spread = bounds.width
-            * CGFloat(rng.range(0.25, 0.6))
-        let path = UIBezierPath()
-        let steps = 12
-        for i in 0...steps {
-            let x = bounds.minX + 2
-                + (bounds.width - 4)
-                * CGFloat(i) / CGFloat(steps)
-            let fall = max(0, 1 - abs(x - peak)
-                / spread)
-            let y = 1.5 - thick * fall * fall
-            if i == 0 {
-                path.move(to: CGPoint(x: x, y: y))
-            } else {
-                path.addLine(to: CGPoint(x: x, y: y))
-            }
+    ) -> (shade: CGPath?, main: CGPath?,
+          grains: CGPath?) {
+        let amount = rng.next()
+        let grains = UIBezierPath()
+        let grainCount = 3 + Int(rng.next() * 12)
+        for _ in 0..<grainCount {
+            let r = CGFloat(rng.range(0.6, 1.7))
+            let cx = bounds.minX + bounds.width
+                * CGFloat(rng.range(0.06, 0.94))
+            let cy = CGFloat(rng.range(
+                5, Double(bounds.height) * 0.55))
+            grains.append(UIBezierPath(ovalIn:
+                CGRect(x: cx - r, y: cy - r,
+                       width: r * 2, height: r * 2)))
         }
-        path.addLine(to: CGPoint(
-            x: bounds.maxX - 2, y: 3))
-        path.addLine(to: CGPoint(
-            x: bounds.minX + 2, y: 3))
-        path.close()
-        return path.cgPath
+        // Almost bare: grains only.
+        guard amount > 0.18 else {
+            return (nil, nil, grains.cgPath)
+        }
+        let scale = thickness
+            * CGFloat(rng.range(0.35, 1.6)) / 6
+        let main = UIBezierPath()
+        let shade = UIBezierPath()
+        let baseline: CGFloat = 4
+        let mounds = 2 + Int(rng.next() * 4)
+        var covered: [CGFloat] = []
+        for _ in 0..<mounds {
+            let cx = bounds.minX + bounds.width
+                * CGFloat(rng.range(0.08, 0.92))
+            let rx = bounds.width
+                * CGFloat(rng.range(0.14, 0.34))
+            let ry = max(2.2, CGFloat(
+                rng.range(3, 8.5)) * scale)
+            covered.append(cx)
+            // Mound: ellipse sitting on the
+            // baseline, top above the key edge.
+            main.append(UIBezierPath(ovalIn: CGRect(
+                x: cx - rx, y: baseline - ry,
+                width: rx * 2, height: ry * 2)))
+            shade.append(UIBezierPath(ovalIn: CGRect(
+                x: cx - rx, y: baseline - ry + 2.2,
+                width: rx * 2, height: ry * 2)))
+        }
+        // Fill gaps between mounds with a low
+        // connecting drift so the pile reads as
+        // one accumulation, not separate balls.
+        if let lo = covered.min(),
+           let hi = covered.max(), hi > lo {
+            let driftH = max(1.6, 3.2 * scale)
+            main.append(UIBezierPath(
+                roundedRect: CGRect(
+                    x: lo, y: baseline - driftH,
+                    width: hi - lo,
+                    height: driftH + 2),
+                cornerRadius: driftH))
+            shade.append(UIBezierPath(
+                roundedRect: CGRect(
+                    x: lo, y: baseline - driftH + 2.2,
+                    width: hi - lo,
+                    height: driftH + 2),
+                cornerRadius: driftH))
+        }
+        // Melt drips: teardrops hanging below
+        // the baseline at irregular spots.
+        let drips = Int(rng.next() * 4)
+        for _ in 0..<drips {
+            let cx = bounds.minX + bounds.width
+                * CGFloat(rng.range(0.1, 0.9))
+            let w = CGFloat(rng.range(2.6, 5.5))
+            let len = CGFloat(rng.range(3, 9))
+                * max(0.6, scale)
+            let drip = UIBezierPath()
+            drip.move(to: CGPoint(
+                x: cx - w / 2, y: baseline))
+            drip.addQuadCurve(
+                to: CGPoint(x: cx, y: baseline + len),
+                controlPoint: CGPoint(
+                    x: cx - w / 2,
+                    y: baseline + len * 0.7))
+            drip.addQuadCurve(
+                to: CGPoint(
+                    x: cx + w / 2, y: baseline),
+                controlPoint: CGPoint(
+                    x: cx + w / 2,
+                    y: baseline + len * 0.7))
+            drip.close()
+            main.append(drip)
+        }
+        return (shade.cgPath, main.cgPath,
+                grains.cgPath)
     }
 
     /// Pine sprigs: count, spot, tilt, size and
