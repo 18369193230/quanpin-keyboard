@@ -207,10 +207,9 @@ final class FallingLeavesView: UIView {
             let leafStyle = resolvedStyle()
             let color = leafStyle.colors[index % leafStyle.colors.count]
             let imageView = UIImageView(
-                image: Self.image(style: leafStyle, color: color))
-            let size = CGFloat.random(in: 18...26)
-            imageView.frame = CGRect(x: 0, y: 0, width: size, height: size)
-            imageView.alpha = 0.85
+                image: Self.image(style: leafStyle, color: color,
+                                  variant: Self.randomVariant(leafStyle)))
+            Self.configure(imageView, style: leafStyle)
             addSubview(imageView)
             return Particle(
                 view: imageView, x: 0, y: 0,
@@ -218,7 +217,9 @@ final class FallingLeavesView: UIView {
                 swayPhase: CGFloat.random(in: 0...(2 * .pi)),
                 swayAmplitude: CGFloat.random(in: 10...22),
                 rotation: CGFloat.random(in: 0...(2 * .pi)),
-                spin: CGFloat.random(in: -0.8...0.8))
+                spin: leafStyle == .snow
+                    ? CGFloat.random(in: -0.45...0.45)
+                    : CGFloat.random(in: -0.8...0.8))
         }
     }
 
@@ -234,7 +235,13 @@ final class FallingLeavesView: UIView {
     private func restyle(_ particle: inout Particle) {
         let leafStyle = resolvedStyle()
         let color = leafStyle.colors.randomElement() ?? .systemOrange
-        particle.view.image = Self.image(style: leafStyle, color: color)
+        particle.view.image = Self.image(
+            style: leafStyle, color: color,
+            variant: Self.randomVariant(leafStyle))
+        Self.configure(particle.view, style: leafStyle)
+        particle.spin = leafStyle == .snow
+            ? CGFloat.random(in: -0.45...0.45)
+            : CGFloat.random(in: -0.8...0.8)
         particle.speed = leafStyle.velocity * CGFloat.random(in: 0.8...1.2)
     }
 
@@ -308,18 +315,39 @@ final class FallingLeavesView: UIView {
         (imageCache.count, imageCache.totalCost)
     }
 
+    /// Snowflakes come in several shapes (see SnowShape); other
+    /// styles have a single silhouette, variant 0.
+    private static func randomVariant(
+        _ style: FallingLeavesStyle) -> Int {
+        style == .snow
+            ? Int.random(in: 0..<SnowShape.allCases.count) : 0
+    }
+
+    /// Per-particle size/opacity: snow varies widest (small faint
+    /// flakes mixed with big soft ones), leaves keep the old range.
+    private static func configure(_ view: UIImageView,
+                                  style: FallingLeavesStyle) {
+        let size = style == .snow
+            ? CGFloat.random(in: 12...30)
+            : CGFloat.random(in: 18...26)
+        view.frame = CGRect(x: 0, y: 0, width: size, height: size)
+        view.alpha = style == .snow
+            ? CGFloat.random(in: 0.45...0.95) : 0.85
+    }
+
     private static func image(style: FallingLeavesStyle,
-                              color: UIColor) -> UIImage? {
+                              color: UIColor,
+                              variant: Int = 0) -> UIImage? {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         color.getRed(&r, green: &g, blue: &b, alpha: &a)
-        let key = "\(style.rawValue)|\(r)|\(g)|\(b)"
+        let key = "\(style.rawValue)|\(variant)|\(r)|\(g)|\(b)"
         if let cached = imageCache[key] { return cached }
         let rendered: UIImage?
         switch style {
         case .maple: rendered = mapleLeafImage(color: color)
         case .ginkgo: rendered = ginkgoLeafImage(color: color)
         case .sakura: rendered = sakuraImage(color: color)
-        case .snow: rendered = snowflakeImage(color: color)
+        case .snow: rendered = snowflakeImage(color: color, variant: variant)
         case .willow: rendered = willowLeafImage(color: color)
         case .mixed: rendered = mapleLeafImage(color: color)
         }
@@ -415,33 +443,168 @@ final class FallingLeavesView: UIView {
         }
     }
 
-    /// Snowflake: six arms with side branches, stroked.
-    private static func snowflakeImage(color: UIColor) -> UIImage? {
+    /// Snowflake silhouettes, mixed randomly per flake so the
+    /// snowfall does not look stamped from one die.
+    private enum SnowShape: CaseIterable {
+        case dendrite  // six branched arms (classic flake)
+        case star      // filled six-point star
+        case puff      // soft cluster of snowballs
+        case diamond   // faceted ice-crystal rhombus
+        case plate     // hexagonal ice plate with spokes
+    }
+
+    private static func snowflakeImage(color: UIColor,
+                                       variant: Int) -> UIImage? {
+        let shape = SnowShape.allCases[
+            abs(variant) % SnowShape.allCases.count]
         let size = CGSize(width: 36, height: 36)
         let renderer = UIGraphicsImageRenderer(size: size)
         return renderer.image { context in
             let cg = context.cgContext
             cg.translateBy(x: 18, y: 18)
-            color.withAlphaComponent(0.95).setStroke()
-            for arm in 0..<6 {
-                cg.saveGState()
-                cg.rotate(by: CGFloat(arm) * .pi / 3)
-                let path = UIBezierPath()
-                path.move(to: .zero)
-                path.addLine(to: CGPoint(x: 0, y: -16))
-                // Two pairs of angled branches along the arm.
-                for (y, length) in [(-9, 6), (-13, 4)] as [(CGFloat, CGFloat)] {
-                    path.move(to: CGPoint(x: 0, y: y))
-                    path.addLine(to: CGPoint(x: length, y: y - length * 0.8))
-                    path.move(to: CGPoint(x: 0, y: y))
-                    path.addLine(to: CGPoint(x: -length, y: y - length * 0.8))
-                }
-                path.lineWidth = 2
-                path.lineCapStyle = .round
-                path.stroke()
-                cg.restoreGState()
+            switch shape {
+            case .dendrite: drawDendrite(color: color)
+            case .star: drawSnowStar(color: color)
+            case .puff: drawSnowPuff(color: color)
+            case .diamond: drawIceDiamond(color: color)
+            case .plate: drawIcePlate(color: color)
             }
         }
+    }
+
+    /// Six arms with three pairs of angled branches and a
+    /// hexagonal hub, stroked with round caps.
+    private static func drawDendrite(color: UIColor) {
+        color.withAlphaComponent(0.95).setStroke()
+        for arm in 0..<6 {
+            let path = UIBezierPath()
+            let angle = CGFloat(arm) * .pi / 3
+            let dir = CGPoint(x: sin(angle), y: -cos(angle))
+            let side = CGPoint(x: cos(angle), y: sin(angle))
+            func pt(_ along: CGFloat, _ across: CGFloat) -> CGPoint {
+                CGPoint(x: dir.x * along + side.x * across,
+                        y: dir.y * along + side.y * across)
+            }
+            path.move(to: .zero)
+            path.addLine(to: pt(16, 0))
+            for (along, length) in [(6, 4.5), (10, 5.5), (13.5, 3.5)]
+                as [(CGFloat, CGFloat)] {
+                path.move(to: pt(along, 0))
+                path.addLine(to: pt(along + length * 0.8, length))
+                path.move(to: pt(along, 0))
+                path.addLine(to: pt(along + length * 0.8, -length))
+            }
+            path.lineWidth = 1.8
+            path.lineCapStyle = .round
+            path.stroke()
+        }
+        color.withAlphaComponent(0.95).setFill()
+        polygon(radius: 3, sides: 6, rotation: .pi / 6).fill()
+    }
+
+    /// Filled six-point star with a brighter core.
+    private static func drawSnowStar(color: UIColor) {
+        let path = UIBezierPath()
+        for i in 0..<12 {
+            let radius: CGFloat = i % 2 == 0 ? 16 : 6.5
+            let angle = CGFloat(i) * .pi / 6 - .pi / 2
+            let point = CGPoint(x: radius * cos(angle),
+                                y: radius * sin(angle))
+            if i == 0 { path.move(to: point) }
+            else { path.addLine(to: point) }
+        }
+        path.close()
+        color.withAlphaComponent(0.9).setFill()
+        path.fill()
+        UIColor.white.withAlphaComponent(0.85).setFill()
+        UIBezierPath(ovalIn: CGRect(x: -2.5, y: -2.5,
+                                    width: 5, height: 5)).fill()
+    }
+
+    /// Overlapping soft circles: a clump of snow, no hard edges.
+    private static func drawSnowPuff(color: UIColor) {
+        let blobs: [(CGFloat, CGFloat, CGFloat)] = [
+            (0, 0, 8), (-7, 3, 5.5), (7, 3, 5.5),
+            (-4, -6, 5), (5, -5, 4.5), (0, 7, 5),
+        ]
+        color.withAlphaComponent(0.8).setFill()
+        for (x, y, radius) in blobs {
+            UIBezierPath(ovalIn: CGRect(
+                x: x - radius, y: y - radius,
+                width: radius * 2, height: radius * 2)).fill()
+        }
+        UIColor.white.withAlphaComponent(0.7).setFill()
+        UIBezierPath(ovalIn: CGRect(x: -3, y: -6,
+                                    width: 5, height: 5)).fill()
+    }
+
+    /// Vertical rhombus with facet lines to the center and a
+    /// smaller inner rhombus, like a cut ice crystal.
+    private static func drawIceDiamond(color: UIColor) {
+        let outer = UIBezierPath()
+        outer.move(to: CGPoint(x: 0, y: -16))
+        outer.addLine(to: CGPoint(x: 9, y: 0))
+        outer.addLine(to: CGPoint(x: 0, y: 16))
+        outer.addLine(to: CGPoint(x: -9, y: 0))
+        outer.close()
+        color.withAlphaComponent(0.35).setFill()
+        outer.fill()
+        color.withAlphaComponent(0.95).setStroke()
+        outer.lineWidth = 1.8
+        outer.lineJoinStyle = .round
+        outer.stroke()
+        let facets = UIBezierPath()
+        for vertex in [CGPoint(x: 0, y: -16), CGPoint(x: 9, y: 0),
+                       CGPoint(x: 0, y: 16), CGPoint(x: -9, y: 0)] {
+            facets.move(to: .zero)
+            facets.addLine(to: vertex)
+        }
+        facets.move(to: CGPoint(x: 0, y: -8))
+        facets.addLine(to: CGPoint(x: 4.5, y: 0))
+        facets.addLine(to: CGPoint(x: 0, y: 8))
+        facets.addLine(to: CGPoint(x: -4.5, y: 0))
+        facets.close()
+        facets.lineWidth = 1.2
+        facets.stroke()
+    }
+
+    /// Hexagonal plate: outer and inner hexagons joined by spokes.
+    private static func drawIcePlate(color: UIColor) {
+        color.withAlphaComponent(0.9).setStroke()
+        let outer = polygon(radius: 14, sides: 6, rotation: 0)
+        outer.lineWidth = 2.2
+        outer.lineJoinStyle = .round
+        outer.stroke()
+        let inner = polygon(radius: 7, sides: 6, rotation: 0)
+        inner.lineWidth = 1.4
+        inner.stroke()
+        let spokes = UIBezierPath()
+        for i in 0..<6 {
+            let angle = CGFloat(i) * .pi / 3
+            spokes.move(to: CGPoint(x: 7 * cos(angle),
+                                    y: 7 * sin(angle)))
+            spokes.addLine(to: CGPoint(x: 14 * cos(angle),
+                                       y: 14 * sin(angle)))
+        }
+        spokes.lineWidth = 1.4
+        spokes.stroke()
+        color.withAlphaComponent(0.9).setFill()
+        UIBezierPath(ovalIn: CGRect(x: -2, y: -2,
+                                    width: 4, height: 4)).fill()
+    }
+
+    private static func polygon(radius: CGFloat, sides: Int,
+                                rotation: CGFloat) -> UIBezierPath {
+        let path = UIBezierPath()
+        for i in 0..<sides {
+            let angle = rotation + CGFloat(i) * 2 * .pi / CGFloat(sides)
+            let point = CGPoint(x: radius * cos(angle),
+                                y: radius * sin(angle))
+            if i == 0 { path.move(to: point) }
+            else { path.addLine(to: point) }
+        }
+        path.close()
+        return path
     }
 
     /// Willow leaf: one long slender blade with a center vein.
