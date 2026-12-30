@@ -97,14 +97,19 @@ enum KeyStyle {
             : UIColor(red: 0.88, green: 0.89,
                       blue: 0.90, alpha: 1)
     }
-    /// Rod colour: dark steel by day, bright steel
-    /// at night.
+    /// Rod colour: dark steel in both modes. Do
+    /// not take the pack's rodDark here -- the
+    /// pushed pack's pale value turned the top
+    /// loops into a row of white arches on device
+    /// (user 2026-12-31). Night is only a touch
+    /// lighter so the line still reads against
+    /// the dark body without going white.
     static var metalDarkColor: UIColor {
-        themed("rod", darkMode
-            ? UIColor(red: 0.62, green: 0.64,
-                      blue: 0.66, alpha: 1)
-            : UIColor(red: 0.27, green: 0.28,
-                      blue: 0.30, alpha: 1))
+        darkMode
+            ? UIColor(red: 0.30, green: 0.325,
+                      blue: 0.355, alpha: 1)
+            : UIColor(red: 0.22, green: 0.235,
+                      blue: 0.255, alpha: 1)
     }
     /// Typewriter rod hook: the mechanism underlay
     /// registers here to lift the pressed letter's
@@ -138,14 +143,14 @@ enum KeyStyle {
             let w = view.superview?.bounds.width ?? 390
             let side: CGFloat =
                 view.center.x < w / 2 ? -1 : 1
-            let angle = max(param("swingAngle", 9), 9)
+            let angle = max(param("swingAngle", 13), 13)
                 * .pi / 180 * side
             // Pivot above the cap centre (lever
             // joint): rotate about it, not the
             // centre, so the cap bottom swings
             // sideways as it sinks.
-            let pivotY = -view.bounds.height * 0.9
-            let drop = max(param("swingDrop", 5), 5)
+            let pivotY = -view.bounds.height * 0.75
+            let drop = max(param("swingDrop", 7), 7)
             UIView.animate(
                 withDuration: 0.09, delay: 0,
                 options: [.beginFromCurrentState,
@@ -172,11 +177,14 @@ enum KeyStyle {
     /// Light steel for spring-coil / rivet detail
     /// under the space bar.
     static var holeRodColor: UIColor {
-        themed("holeRod", darkMode
-            ? UIColor(red: 0.85, green: 0.87,
-                      blue: 0.88, alpha: 1)
-            : UIColor(red: 0.79, green: 0.80,
-                      blue: 0.82, alpha: 1))
+        // Same dark steel family as the rods;
+        // the pack's pale holeRodDark read as
+        // white detail at night.
+        darkMode
+            ? UIColor(red: 0.36, green: 0.38,
+                      blue: 0.405, alpha: 1)
+            : UIColor(red: 0.32, green: 0.335,
+                      blue: 0.355, alpha: 1)
     }
     static var glyphColor: UIColor {
         themed("glyph", darkMode
@@ -442,6 +450,8 @@ final class TypewriterMechanismView: UIView {
     private let activeCover = CAShapeLayer()
     private var hairpinX: [CGFloat] = []
     private var topCapY: CGFloat = 60
+    private var nextRowY: CGFloat = 112
+    private var bottomRowY: CGFloat = 216
     private var letterFrame: [ObjectIdentifier: CGRect] = [:]
     weak var stackTopConstraint: NSLayoutConstraint?
     weak var stackBottomConstraint: NSLayoutConstraint?
@@ -472,7 +482,7 @@ final class TypewriterMechanismView: UIView {
     /// Thin rod only (~1.5pt): pushed packs still
     /// carry the old thick-bar rodWidth, clamp it.
     private var rodWidth: CGFloat {
-        min(KeyStyle.param("rodWidth", 1.5), 1.6)
+        min(KeyStyle.param("rodWidth", 1.8), 1.9)
     }
 
     func refresh() {
@@ -537,7 +547,7 @@ final class TypewriterMechanismView: UIView {
             let loopR: CGFloat = 3.2
             let path = UIBezierPath()
             path.move(to: CGPoint(
-                x: rodX - loopR, y: topCapY - 14))
+                x: rodX - loopR, y: bottomRowY))
             path.addLine(to: CGPoint(
                 x: rodX - loopR, y: loopTop + loopR))
             path.addArc(
@@ -547,7 +557,7 @@ final class TypewriterMechanismView: UIView {
                 startAngle: .pi, endAngle: 0,
                 clockwise: true)
             path.addLine(to: CGPoint(
-                x: rodX + loopR, y: topCapY - 14))
+                x: rodX + loopR, y: nextRowY))
             path.move(to: CGPoint(
                 x: frame.midX, y: frame.minY - 6))
             path.addLine(to: CGPoint(
@@ -572,11 +582,11 @@ final class TypewriterMechanismView: UIView {
         let w = superview?.bounds.width ?? bounds.width
         let side: CGFloat = frame.midX < w / 2 ? -1 : 1
         let angle = pressed
-            ? max(KeyStyle.param("swingAngle", 9), 9)
-                * .pi / 180 * side * 0.55
+            ? max(KeyStyle.param("swingAngle", 13), 13)
+                * .pi / 180 * side * 0.7
             : 0
         let sink = pressed
-            ? max(KeyStyle.param("swingDrop", 5), 5)
+            ? max(KeyStyle.param("swingDrop", 7), 7)
             : 0
         let target = CATransform3DConcat(
             CATransform3DMakeRotation(angle, 0, 0, 1),
@@ -731,6 +741,9 @@ final class TypewriterMechanismView: UIView {
         // by a semicircle, no slot behind it.
         let topY = frames.map(\.midY).min() ?? 0
         topCapY = topY
+        nextRowY = rowMidYs.first { $0 > topY + 10 }
+            ?? topY + 52
+        bottomRowY = rowMidYs.max() ?? nextRowY
         let topRow = frames.filter { abs($0.midY - topY) < 10 }
             .sorted { $0.midX < $1.midX }
         if topRow.count >= 2 {
@@ -746,8 +759,15 @@ final class TypewriterMechanismView: UIView {
             let loopR: CGFloat = 3.2
             for x in hairpinX {
                 let loop = UIBezierPath()
+                // Hairpin (clear reference,
+                // 2026-12-31): front leg rises
+                // behind every row's caps to a
+                // small semicircle about one
+                // cap-height above the Q row;
+                // back leg hangs down behind
+                // the next row's caps.
                 loop.move(to: CGPoint(
-                    x: x - loopR, y: topY - 14))
+                    x: x - loopR, y: bottomRowY))
                 loop.addLine(to: CGPoint(
                     x: x - loopR, y: loopTop + loopR))
                 loop.addArc(
@@ -757,7 +777,7 @@ final class TypewriterMechanismView: UIView {
                     startAngle: .pi, endAngle: 0,
                     clockwise: true)
                 loop.addLine(to: CGPoint(
-                    x: x + loopR, y: topY - 14))
+                    x: x + loopR, y: nextRowY))
                 stroke(loop, rod, rodW)
             }
         }
