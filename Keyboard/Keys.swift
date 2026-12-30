@@ -917,7 +917,10 @@ final class KeyButton: UIControl {
             return .clear
         }
         if KeyStyle.hasDecor, !solidBackground {
-            return KeyStyle.capColor
+            // Glass cap: translucent so the body
+            // shows through, snow sits on it.
+            return KeyStyle.capColor.withAlphaComponent(
+                KeyStyle.darkMode ? 0.38 : 0.45)
         }
         if solidBackground { return keyBackground }
         if glassView == nil {
@@ -1063,7 +1066,6 @@ final class KeyButton: UIControl {
                               weight: .medium)
                 : .systemFont(ofSize: faceFontSize))
         glassView?.alpha = chromeHidden || themed
-            || KeyStyle.hasDecor
             ? 0 : KeyStyle.glassAlpha
         layer.borderWidth = themed || chromeHidden
             ? 0 : 0.5
@@ -1152,7 +1154,7 @@ final class KeyButton: UIControl {
     private func setHighlighted(_ highlighted: Bool) {
         isHighlightedKey = highlighted
         backgroundColor = highlighted && !chromeHidden
-            && !KeyStyle.typewriter
+            && !KeyStyle.typewriter && !KeyStyle.hasDecor
             ? highlightedBackground : restingBackground
         if KeyStyle.typewriter {
             cap.setPressed(highlighted)
@@ -1620,7 +1622,6 @@ final class DeleteKey: UIControl {
                       blue: 0.85, alpha: 1)
             : KeyStyle.keyColor ?? .label
         glassView?.alpha = KeyStyle.typewriter
-            || KeyStyle.hasDecor
             ? 0 : KeyStyle.glassAlpha
         layer.borderWidth = KeyStyle.typewriter ? 0 : 0.5
         layer.borderColor = KeyStyle.typewriter
@@ -1651,7 +1652,8 @@ final class DeleteKey: UIControl {
             return .clear
         }
         if KeyStyle.hasDecor {
-            return KeyStyle.capColor
+            return KeyStyle.capColor.withAlphaComponent(
+                KeyStyle.darkMode ? 0.38 : 0.45)
         }
         if glassView == nil {
             return KeyStyle.backgroundActive
@@ -1688,7 +1690,7 @@ final class DeleteKey: UIControl {
     private func setHighlighted(_ highlighted: Bool) {
         isHighlightedKey = highlighted
         backgroundColor = highlighted
-            && !KeyStyle.typewriter
+            && !KeyStyle.typewriter && !KeyStyle.hasDecor
             ? UIColor.systemGray2
             : restingBackground
         if KeyStyle.typewriter {
@@ -1827,7 +1829,7 @@ final class DeleteKey: UIControl {
 struct KeyDecorLayers {
     private let decorLayer = CAShapeLayer()
     private let leavesLayer = CAShapeLayer()
-    private let bulbGlow = CAShapeLayer()
+    private let bulbGlow = CAGradientLayer()
     private let bulbLayer = CAShapeLayer()
     private var signature = ""
 
@@ -1839,6 +1841,9 @@ struct KeyDecorLayers {
         layer.addSublayer(leavesLayer)
         bulbGlow.opacity = 0
         bulbGlow.isHidden = true
+        bulbGlow.type = .radial
+        bulbGlow.cornerRadius = 11
+        bulbGlow.masksToBounds = true
         layer.addSublayer(bulbGlow)
         bulbLayer.isHidden = true
         layer.addSublayer(bulbLayer)
@@ -1885,7 +1890,7 @@ struct KeyDecorLayers {
             fade.fromValue = bulbGlow.presentation()?
                 .opacity ?? bulbGlow.opacity
             fade.toValue = lit ? 1 : 0
-            fade.duration = lit ? 0.08 : 0.25
+            fade.duration = lit ? 0.03 : 0.3
             bulbGlow.add(fade, forKey: "bulbGlow")
         }
         bulbGlow.opacity = lit ? 1 : 0
@@ -1920,7 +1925,7 @@ enum ThemeDecorRenderer {
     static func apply(
         to decor: CAShapeLayer,
         leaves: CAShapeLayer,
-        bulb: CAShapeLayer, glow: CAShapeLayer,
+        bulb: CAShapeLayer, glow: CAGradientLayer,
         bounds: CGRect, seed: UInt64,
         chromeHidden: Bool
     ) {
@@ -1952,7 +1957,7 @@ enum ThemeDecorRenderer {
         }
         if let element = KeyStyle.decor("leaves"),
            element.showsIn(dark: dark, defaultMode: 1),
-           rng.next() < element.param("density", 0.55) {
+           rng.next() < element.param("density", 0.9) {
             leaves.path = leavesPath(
                 bounds: bounds, rng: &rng,
                 size: CGFloat(element.param("size", 11)))
@@ -1994,15 +1999,22 @@ enum ThemeDecorRenderer {
             bulb.lineWidth = 1.1
             bulb.opacity = 0.55
             bulb.isHidden = false
-            glow.path = UIBezierPath(ovalIn: CGRect(
-                x: cx - 12, y: cy - 12,
-                width: 24, height: 24)).cgPath
-            glow.fillColor = bulbColor
-                .withAlphaComponent(0.45).cgColor
-            glow.shadowColor = bulbColor.cgColor
-            glow.shadowOpacity = 0.9
-            glow.shadowRadius = 8
-            glow.shadowOffset = .zero
+            // Press lights the whole glass key:
+            // radial wash from the bulb across
+            // the full cap (user 2026-12-30).
+            glow.colors = [
+                bulbColor.withAlphaComponent(0.95)
+                    .cgColor,
+                bulbColor.withAlphaComponent(0.55)
+                    .cgColor,
+                bulbColor.withAlphaComponent(0.18)
+                    .cgColor,
+            ]
+            glow.locations = [0, 0.45, 1]
+            glow.startPoint = CGPoint(
+                x: cx / bounds.width,
+                y: cy / bounds.height)
+            glow.endPoint = CGPoint(x: 0, y: 1)
             glow.opacity = 0
             glow.isHidden = false
         }
@@ -2024,7 +2036,7 @@ enum ThemeDecorRenderer {
         thickness: CGFloat
     ) -> CGPath {
         let thick = thickness
-            * CGFloat(rng.range(0.3, 1.1))
+            * CGFloat(rng.range(0.35, 1.5))
         let peak = bounds.minX + bounds.width
             * CGFloat(rng.range(0.1, 0.9))
         let spread = bounds.width
@@ -2037,7 +2049,7 @@ enum ThemeDecorRenderer {
                 * CGFloat(i) / CGFloat(steps)
             let fall = max(0, 1 - abs(x - peak)
                 / spread)
-            let y = 5 - thick * fall * fall
+            let y = 1.5 - thick * fall * fall
             if i == 0 {
                 path.move(to: CGPoint(x: x, y: y))
             } else {
@@ -2045,32 +2057,48 @@ enum ThemeDecorRenderer {
             }
         }
         path.addLine(to: CGPoint(
-            x: bounds.maxX - 2, y: 7))
+            x: bounds.maxX - 2, y: 3))
         path.addLine(to: CGPoint(
-            x: bounds.minX + 2, y: 7))
+            x: bounds.minX + 2, y: 3))
         path.close()
         return path.cgPath
     }
 
-    /// One drooping pine sprig at a random spot.
+    /// Pine sprigs: count, spot, tilt, size and
+    /// needle spread all seeded per key -- some
+    /// keys bare, some carry several (user:
+    /// not uniform).
     private static func leavesPath(
         bounds: CGRect, rng: inout RNG,
         size: CGFloat
     ) -> CGPath {
-        let bx = bounds.minX + bounds.width
-            * CGFloat(rng.range(0.15, 0.85))
-        let scale = size
-            * CGFloat(rng.range(0.7, 1.15)) / 11
+        let roll = rng.next()
+        let count = roll < 0.3 ? 0
+            : roll < 0.65 ? 1
+            : roll < 0.88 ? 2 : 3
         let path = UIBezierPath()
-        for angle in [-1.0, -0.6, -0.25, 0.1,
-                      0.5, 0.9] {
-            path.move(to: CGPoint(
-                x: bx, y: -3 * scale))
-            path.addLine(to: CGPoint(
-                x: bx + CGFloat(sin(angle))
-                    * 11 * scale,
-                y: 3 + CGFloat(abs(sin(angle)))
-                    * 7 * scale))
+        for _ in 0..<count {
+            let bx = bounds.minX + bounds.width
+                * CGFloat(rng.range(0.05, 0.95))
+            let by = CGFloat(rng.range(-4, 6))
+            let scale = size
+                * CGFloat(rng.range(0.5, 1.5)) / 11
+            let tilt = rng.range(-0.7, 0.7)
+            let needles = 4 + Int(rng.next() * 5)
+            for i in 0..<needles {
+                let t = needles > 1
+                    ? Double(i) / Double(needles - 1)
+                    : 0.5
+                let angle = -1.15 + t * 2.3 + tilt
+                    + rng.range(-0.18, 0.18)
+                let len = rng.range(6, 14) * Double(scale)
+                path.move(to: CGPoint(x: bx, y: by))
+                path.addLine(to: CGPoint(
+                    x: bx + CGFloat(sin(angle) * len),
+                    y: by + CGFloat(
+                        abs(sin(angle)) * len * 0.65
+                        + rng.range(-1.5, 2.5))))
+            }
         }
         return path.cgPath
     }

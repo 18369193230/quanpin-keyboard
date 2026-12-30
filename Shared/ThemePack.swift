@@ -224,7 +224,7 @@ enum ThemeStore {
                     colors: ["#FFFFFF"], style: nil),
                 ThemeDecor(
                     type: "leaves",
-                    params: ["density": 0.55,
+                    params: ["density": 0.9,
                              "size": 11,
                              "mode": 1],
                     colors: ["#267342"],
