@@ -45,12 +45,12 @@
 "decor": [
   {"type": "snow", "params": {"density": 0.62, "thickness": 6, "mode": 0}, "colors": ["#FFFFFF"]},
   {"type": "leaves", "params": {"density": 0.55, "size": 11, "mode": 1}, "colors": ["#267342"]},
-  {"type": "bulb", "params": {"mode": 1}, "colors": ["#DC3C3C", "#F0B432", "#46A0DC", "#5AC86E", "#E678C8"]},
+  {"type": "bulb", "params": {"mode": 1}},
   {"type": "catHat"},
   {"type": "expandIcon", "style": "christmas-tree"}
 ]
 ```
-- `snow` 每键积雪：density 为带雪键占比，量/位置按键位种子稳定随机、稀疏不整齐，colors[0] 为雪色（默认白）；`leaves` 松针绿叶同理。`bulb` 每键一颗彩灯（colors 五色轮换、平时暗），按下亮起带光晕。`catHat` 小猫戴圣诞帽（随头部倾斜/下沉）。`expandIcon` 展开图标样式（目前 christmas-tree），点按仍是展开候选。
+- `snow` 每键积雪：density 为带雪键占比，量/位置按键位种子稳定随机、稀疏不整齐，colors[0] 为雪色（默认白）；`leaves` 松针绿叶同理。`bulb` 每键一颗彩灯（按键位种子在全色相范围内稳定随机取色、高饱和明亮，平时暗；旧包即使带 colors 也不再按色板轮换），按下亮起带光晕。`catHat` 小猫戴圣诞帽（随头部倾斜/下沉）。`expandIcon` 展开图标样式（目前 christmas-tree），点按仍是展开候选。
 - `params.mode` 控制日夜显隐：0 只日间、1 只夜间、2 日夜都显；缺失时用元素默认（snow 日间、leaves/bulb 夜间），旧包渲染不变。mode 非 0/1/2 的包安装时拒绝。
 - 未知 type、非法颜色、params 越界的包安装时拒绝；旧包无 decor 字段照常兼容。
 - 圣诞主题为内置包（ThemeStore.builtInPack，mechanism glass + 上述 decor），主题页直接可选；服务器推更高版本 christmas 包可覆盖内置，旧于内置的包被忽略（同打字机修订号门）。

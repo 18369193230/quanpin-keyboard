@@ -232,10 +232,7 @@ enum ThemeStore {
                 ThemeDecor(
                     type: "bulb",
                     params: ["mode": 1],
-                    colors: ["#DC3C3C", "#F0B432",
-                             "#46A0DC", "#5AC86E",
-                             "#E678C8"],
-                    style: nil),
+                    colors: nil, style: nil),
                 ThemeDecor(type: "catHat",
                            params: nil, colors: nil,
                            style: nil),

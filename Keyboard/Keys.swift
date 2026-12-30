@@ -1879,6 +1879,8 @@ struct KeyDecorLayers {
     private let snowShadeLayer = CAShapeLayer()
     private let snowGrainLayer = CAShapeLayer()
     private let leavesLayer = CAShapeLayer()
+    private let leavesLightLayer = CAShapeLayer()
+    private let frostLayer = CAShapeLayer()
     private let bulbGlow = CAGradientLayer()
     private let bulbLayer = CAShapeLayer()
     private let bulbDetailLayer = CAShapeLayer()
@@ -1917,6 +1919,12 @@ struct KeyDecorLayers {
         leavesLayer.isHidden = true
         leavesLayer.zPosition = 41
         layer.addSublayer(leavesLayer)
+        leavesLightLayer.isHidden = true
+        leavesLightLayer.zPosition = 41.5
+        layer.addSublayer(leavesLightLayer)
+        frostLayer.isHidden = true
+        frostLayer.zPosition = 40.5
+        layer.addSublayer(frostLayer)
         bulbGlow.opacity = 0
         bulbGlow.isHidden = true
         bulbGlow.type = .radial
@@ -1957,6 +1965,8 @@ struct KeyDecorLayers {
             }
         }
         leavesLayer.frame = bounds
+        leavesLightLayer.frame = bounds
+        frostLayer.frame = bounds
         bulbLayer.frame = bounds
         bulbDetailLayer.frame = bounds
         bulbGlow.frame = bounds
@@ -1982,6 +1992,8 @@ struct KeyDecorLayers {
             to: decorLayer, shade: snowShadeLayer,
             grains: snowGrainLayer,
             leaves: leavesLayer,
+            leavesLight: leavesLightLayer,
+            frost: frostLayer,
             bulb: bulbLayer, detail: bulbDetailLayer,
             shards: snowShardLayers, glow: bulbGlow,
             bounds: bounds, seed: hash,
@@ -2156,6 +2168,8 @@ enum ThemeDecorRenderer {
         to decor: CAShapeLayer,
         shade: CAShapeLayer, grains: CAShapeLayer,
         leaves: CAShapeLayer,
+        leavesLight: CAShapeLayer,
+        frost: CAShapeLayer,
         bulb: CAShapeLayer, detail: CAShapeLayer,
         shards: [CAShapeLayer],
         glow: CAGradientLayer,
@@ -2166,6 +2180,8 @@ enum ThemeDecorRenderer {
         shade.isHidden = true
         grains.isHidden = true
         leaves.isHidden = true
+        leavesLight.isHidden = true
+        frost.isHidden = true
         bulb.isHidden = true
         detail.isHidden = true
         shards.forEach { $0.isHidden = true }
@@ -2175,6 +2191,26 @@ enum ThemeDecorRenderer {
         else { return }
         var rng = RNG(state: seed | 1)
         let dark = KeyStyle.darkMode
+        // Frost-cracked glass (user
+        // 2026-12-31): ~15% of keys in the
+        // daytime snow theme, seeded per key
+        // so the same keys stay cracked.
+        if let snow = KeyStyle.decor("snow"),
+           snow.showsIn(dark: dark, defaultMode: 0) {
+            var frostRng = RNG(
+                state: seed ^ 0xF2057C4AC15EED)
+            if frostRng.next() < 0.15 {
+                frost.path = frostPath(
+                    bounds: bounds, rng: &frostRng)
+                frost.fillColor = UIColor.clear.cgColor
+                frost.strokeColor = UIColor(
+                    red: 0.82, green: 0.92,
+                    blue: 1, alpha: 0.78).cgColor
+                frost.lineWidth = 0.8
+                frost.lineCap = .round
+                frost.isHidden = false
+            }
+        }
         if let snow = KeyStyle.decor("snow"),
            snow.showsIn(dark: dark, defaultMode: 0),
            rng.next() < snow.param("density", 0.62) {
@@ -2191,11 +2227,11 @@ enum ThemeDecorRenderer {
             shade.path = pile.shade
             shade.fillColor = UIColor(
                 red: 0.62, green: 0.72,
-                blue: 0.84, alpha: 0.52).cgColor
+                blue: 0.84, alpha: 0.44).cgColor
             shade.isHidden = pile.shade == nil
             decor.path = pile.main
             decor.fillColor = snowColor
-                .withAlphaComponent(0.97).cgColor
+                .withAlphaComponent(0.94).cgColor
             decor.strokeColor = UIColor.clear.cgColor
             decor.isHidden = pile.main == nil
             grains.path = pile.grains
@@ -2271,31 +2307,59 @@ enum ThemeDecorRenderer {
         if let element = KeyStyle.decor("leaves"),
            element.showsIn(dark: dark, defaultMode: 1),
            rng.next() < element.param("density", 0.9) {
-            leaves.path = leavesPath(
+            let sprigs = leavesPaths(
                 bounds: bounds, rng: &rng,
                 size: CGFloat(element.param("size", 11)))
-            leaves.fillColor = UIColor.clear.cgColor
-            leaves.strokeColor = color(
+            let base = color(
                 element.colors?.first,
                 fallback: UIColor(
                     red: 0.15, green: 0.45,
-                    blue: 0.25, alpha: 1)).cgColor
-            leaves.lineWidth = 1.7
+                    blue: 0.25, alpha: 1))
+            var r: CGFloat = 0, g: CGFloat = 0
+            var b: CGFloat = 0, a: CGFloat = 0
+            if !base.getRed(&r, green: &g,
+                            blue: &b, alpha: &a) {
+                r = 0.15; g = 0.45; b = 0.25
+            }
+            // Back needles + stem in deep green,
+            // front needles in a lighter
+            // yellow-green: two tones read as
+            // depth instead of flat line art.
+            leaves.path = sprigs.dark
+            leaves.fillColor = UIColor(
+                red: r * 0.45, green: g * 0.55,
+                blue: b * 0.5, alpha: 0.96).cgColor
+            leaves.strokeColor = leaves.fillColor
+            leaves.lineWidth = 1.25
             leaves.lineCap = .round
-            leaves.isHidden = false
+            leaves.isHidden = sprigs.dark == nil
+            leavesLight.path = sprigs.light
+            leavesLight.fillColor = UIColor.clear.cgColor
+            leavesLight.strokeColor = UIColor(
+                red: min(1, r * 1.5 + 0.18),
+                green: min(1, g * 1.35 + 0.16),
+                blue: b * 0.8, alpha: 0.92).cgColor
+            leavesLight.lineWidth = 0.85
+            leavesLight.lineCap = .round
+            leavesLight.isHidden = sprigs.light == nil
         }
         if let element = KeyStyle.decor("bulb"),
            element.showsIn(dark: dark, defaultMode: 1) {
-            let colors = (element.colors ?? []).compactMap {
-                ThemePack.rgb($0)
-            }
-            let palette = colors.isEmpty
-                ? [(0.86, 0.24, 0.24)] : colors
-            let pick = palette[
-                Int(seed % UInt64(palette.count))]
+            // Per-key random hue over the full
+            // colour wheel (user 2026-12-31), not
+            // a fixed palette rotation. A separate
+            // seeded stream keeps the colour stable
+            // across redraws and independent of how
+            // much randomness snow/leaves consumed.
+            var bulbRng = RNG(
+                state: seed ^ 0x9E3779B97F4A7C15)
             let bulbColor = UIColor(
-                red: pick.0, green: pick.1,
-                blue: pick.2, alpha: 1)
+                hue: CGFloat(bulbRng.next()),
+                saturation: CGFloat(
+                    bulbRng.range(0.72, 1)),
+                brightness: CGFloat(
+                    bulbRng.range(0.88, 1)),
+                alpha: 1)
             let cx = bounds.maxX - 8
             let cy: CGFloat = 10
             // Glass teardrop bulb: narrow neck at
@@ -2391,6 +2455,102 @@ enum ThemeDecorRenderer {
                        alpha: 1)
     }
 
+    /// Ice-flower frost cracks spreading
+    /// from one corner: jagged main branches
+    /// toward the key centre, fern-like side
+    /// ticks, and a couple of arc cracks
+    /// linking the branches.
+    private static func frostPath(
+        bounds: CGRect, rng: inout RNG
+    ) -> CGPath {
+        let path = UIBezierPath()
+        let corner = Int(rng.next() * 4)
+        let origin = CGPoint(
+            x: corner % 2 == 0
+                ? bounds.minX + 1.5 : bounds.maxX - 1.5,
+            y: corner < 2
+                ? bounds.minY + 1.5 : bounds.maxY - 1.5)
+        let inward = atan2(
+            Double(bounds.midY - origin.y),
+            Double(bounds.midX - origin.x))
+        let reach = Double(min(
+            bounds.width, bounds.height))
+            * rng.range(0.75, 1.15)
+        let branches = 3 + Int(rng.next() * 3)
+        var branchEnds: [CGPoint] = []
+        for branch in 0..<branches {
+            let spread = branches > 1
+                ? Double(branch)
+                    / Double(branches - 1) - 0.5
+                : 0
+            var angle = inward + spread
+                * rng.range(0.9, 1.4)
+            var point = origin
+            let steps = 4 + Int(rng.next() * 4)
+            let stepLen = reach
+                * rng.range(0.55, 1)
+                / Double(steps)
+            path.move(to: point)
+            for step in 0..<steps {
+                angle += rng.range(-0.22, 0.22)
+                let len = stepLen
+                    * (1 - Double(step)
+                        / Double(steps) * 0.35)
+                point = CGPoint(
+                    x: min(max(point.x + CGFloat(
+                        cos(angle) * len),
+                        bounds.minX + 1),
+                        bounds.maxX - 1),
+                    y: min(max(point.y + CGFloat(
+                        sin(angle) * len),
+                        bounds.minY + 1),
+                        bounds.maxY - 1))
+                path.addLine(to: point)
+                // Fern ticks off the branch.
+                if rng.next() < 0.75 {
+                    for side in [-1.0, 1.0] {
+                        if rng.next() >= 0.7 { continue }
+                        let tickAngle = angle
+                            + side * rng.range(
+                                0.55, 0.95)
+                        let tickLen = len
+                            * rng.range(0.35, 0.7)
+                        path.move(to: point)
+                        path.addLine(to: CGPoint(
+                            x: min(max(point.x
+                                + CGFloat(cos(
+                                    tickAngle)
+                                    * tickLen),
+                                bounds.minX + 1),
+                                bounds.maxX - 1),
+                            y: min(max(point.y
+                                + CGFloat(sin(
+                                    tickAngle)
+                                    * tickLen),
+                                bounds.minY + 1),
+                                bounds.maxY - 1)))
+                        path.move(to: point)
+                    }
+                }
+            }
+            branchEnds.append(point)
+        }
+        // Arc cracks linking neighbouring
+        // branch ends, bowed toward the corner.
+        for i in 0..<(branchEnds.count - 1) {
+            if rng.next() >= 0.8 { continue }
+            let a = branchEnds[i]
+            let b = branchEnds[i + 1]
+            path.move(to: a)
+            path.addQuadCurve(
+                to: b,
+                controlPoint: CGPoint(
+                    x: (a.x + b.x + origin.x) / 3,
+                    y: (a.y + b.y + origin.y) / 3))
+        }
+        return path.cgPath
+    }
+
     /// Real accumulated snow (user 2026-12-30,
     /// not a smooth triangular peak): several
     /// rounded mounds of different sizes piled
@@ -2464,91 +2624,143 @@ enum ThemeDecorRenderer {
             * CGFloat(rng.range(0.18, 2.1)) / 6
         let scale = wideKey
             ? min(rolledScale, 1) : rolledScale
+        // One continuous fluffy silhouette
+        // (user 2026-12-31), not hard ellipse
+        // balls: a wavy crest from overlapping
+        // soft peaks, tapered ends, and an
+        // irregular melt edge underneath. The
+        // shade copy sits lower/wider for
+        // thickness; crest caps + glints in the
+        // grains layer catch the light.
         let main = UIBezierPath()
         let shade = UIBezierPath()
-        let baseline: CGFloat = 4
-        let mounds = 2 + Int(rng.next() * 4)
-        var covered: [CGFloat] = []
-        for _ in 0..<mounds {
-            let rolledCX = bounds.minX + bounds.width
-                * CGFloat(rng.range(0.08, 0.92))
-            let rx = referenceWidth
-                * CGFloat(rng.range(0.14, 0.34))
-            // Centres stay a radius inside the
-            // key so mounds never spill sideways
-            // (the layer mask is the backstop).
-            let cx = min(
-                max(rolledCX, bounds.minX + rx + 1),
-                bounds.maxX - rx - 1)
-            let rolledRY = max(2.2, CGFloat(
-                rng.range(3, 8.5)) * scale)
-            let ry = wideKey
-                ? min(rolledRY, 8) : rolledRY
-            covered.append(cx)
-            // Mound: ellipse sitting on the
-            // baseline, top above the key edge.
-            main.append(UIBezierPath(ovalIn: CGRect(
-                x: cx - rx, y: baseline - ry,
-                width: rx * 2, height: ry * 2)))
-            shade.append(UIBezierPath(ovalIn: CGRect(
-                x: cx - rx, y: baseline - ry + 3,
-                width: rx * 2, height: ry * 2)))
-            // Bright cap on the mound top:
-            // sunlit crest above the shade.
-            grains.append(UIBezierPath(ovalIn:
-                CGRect(x: cx - rx * 0.62,
-                       y: baseline - ry - 0.6,
-                       width: rx * 1.24,
-                       height: ry * 0.85)))
+        let baseline: CGFloat = 5
+        let spanW = min(
+            bounds.width
+                * CGFloat(rng.range(0.55, 1)),
+            referenceWidth * 1.6)
+        let lo = bounds.minX + CGFloat(
+            rng.range(0, Double(
+                max(0, bounds.width - spanW))))
+        let hi = lo + spanW
+        let maxH = min(
+            CGFloat(rng.range(4, 8.5)) * scale,
+            wideKey ? 8 : 11)
+        let peakCount = 2 + Int(rng.next() * 3)
+        var peaks: [(x: CGFloat, h: CGFloat)] = []
+        for _ in 0..<peakCount {
+            peaks.append((
+                x: lo + spanW * CGFloat(
+                    rng.range(0.12, 0.88)),
+                h: CGFloat(rng.range(0.55, 1))))
         }
-        // Fill gaps between mounds with a low
-        // connecting drift so the pile reads as
-        // one accumulation, not separate balls.
-        if let lo = covered.min(),
-           let hi = covered.max(), hi > lo {
-            let driftH = max(1.6, 3.2 * scale)
-            main.append(UIBezierPath(
-                roundedRect: CGRect(
-                    x: lo, y: baseline - driftH,
-                    width: hi - lo,
-                    height: driftH + 2),
-                cornerRadius: driftH))
-            shade.append(UIBezierPath(
-                roundedRect: CGRect(
-                    x: lo, y: baseline - driftH + 2.2,
-                    width: hi - lo,
-                    height: driftH + 2),
-                cornerRadius: driftH))
+        let samples = 16
+        var crest: [CGPoint] = []
+        for i in 0...samples {
+            let t = CGFloat(i) / CGFloat(samples)
+            let x = lo + spanW * t
+            var lift: CGFloat = 0.25
+            for peak in peaks {
+                let d = (x - peak.x)
+                    / max(6, spanW * 0.3)
+                lift = max(lift, peak.h
+                    * exp(-d * d))
+            }
+            let envelope = pow(
+                sin(.pi * Double(t)), 0.65)
+            let h = max(0.7, maxH * lift
+                * CGFloat(envelope)
+                + CGFloat(rng.range(-0.5, 0.5)))
+            crest.append(CGPoint(
+                x: x, y: baseline - h))
         }
-        // Translucent melt edge where snow
-        // meets glass: thin shade band. On wide
-        // keys it spans only the pile, not the
-        // whole key width.
-        let bandLo = wideKey
-            ? max(bounds.minX + 1,
-                  (covered.min() ?? bounds.midX)
-                      - referenceWidth * 0.34)
-            : bounds.minX + 1
-        let bandHi = wideKey
-            ? min(bounds.maxX - 1,
-                  (covered.max() ?? bounds.midX)
-                      + referenceWidth * 0.34)
-            : bounds.maxX - 1
+        let silhouette = UIBezierPath()
+        silhouette.move(to: CGPoint(
+            x: lo, y: baseline + 1))
+        silhouette.addLine(to: crest[0])
+        for i in 1..<crest.count {
+            let mid = CGPoint(
+                x: (crest[i - 1].x + crest[i].x) / 2,
+                y: (crest[i - 1].y + crest[i].y) / 2)
+            silhouette.addQuadCurve(
+                to: mid, controlPoint: crest[i - 1])
+        }
+        silhouette.addLine(to: crest[crest.count - 1])
+        silhouette.addLine(to: CGPoint(
+            x: hi, y: baseline + 1))
+        // Melt edge: shallow irregular waves
+        // back along the bottom, deeper where
+        // the pile is thickest.
+        for i in stride(
+            from: samples, through: 0, by: -2) {
+            let t = CGFloat(i) / CGFloat(samples)
+            let depth = 1 + (baseline
+                - crest[i].y) * 0.22
+                + CGFloat(rng.range(0, 1.2))
+            silhouette.addQuadCurve(
+                to: CGPoint(
+                    x: lo + spanW * t,
+                    y: baseline + depth),
+                controlPoint: CGPoint(
+                    x: lo + spanW
+                        * min(1, t + 0.06),
+                    y: baseline + depth + 0.8))
+        }
+        silhouette.close()
+        main.append(silhouette)
+        let shadeCopy = UIBezierPath(
+            cgPath: silhouette.cgPath)
+        shadeCopy.apply(CGAffineTransform(
+            translationX: 0,
+            y: 1.8 + scale * 0.9))
+        shade.append(shadeCopy)
+        // Feathered melt halo under the pile.
         shade.append(UIBezierPath(ovalIn: CGRect(
-            x: bandLo, y: baseline - 1,
-            width: max(0, bandHi - bandLo),
-            height: 5)))
-        // Occasional overhang drooping past a
-        // side edge of the cap (letter keys
-        // only; wide keys keep snow inside).
+            x: lo - 2, y: baseline - 0.5,
+            width: spanW + 4, height: 5.5)))
+        // Sunlit crest caps on the peaks plus
+        // extra glints right on the snow.
+        for peak in peaks {
+            let py = baseline - maxH * peak.h
+            grains.append(UIBezierPath(ovalIn:
+                CGRect(x: peak.x - spanW * 0.13,
+                       y: py - 0.8,
+                       width: spanW * 0.26,
+                       height: maxH * 0.42)))
+            if rng.next() < 0.7 {
+                let r = CGFloat(rng.range(1.4, 2.6))
+                let star = UIBezierPath()
+                star.move(to: CGPoint(
+                    x: peak.x, y: py - r))
+                star.addQuadCurve(
+                    to: CGPoint(x: peak.x + r, y: py),
+                    controlPoint: CGPoint(
+                        x: peak.x, y: py))
+                star.addQuadCurve(
+                    to: CGPoint(x: peak.x, y: py + r),
+                    controlPoint: CGPoint(
+                        x: peak.x, y: py))
+                star.addQuadCurve(
+                    to: CGPoint(x: peak.x - r, y: py),
+                    controlPoint: CGPoint(
+                        x: peak.x, y: py))
+                star.addQuadCurve(
+                    to: CGPoint(x: peak.x, y: py - r),
+                    controlPoint: CGPoint(
+                        x: peak.x, y: py))
+                grains.append(star)
+            }
+        }
+        // Occasional soft overhang drooping
+        // past a side edge (letter keys only).
         if !wideKey, rng.next() < 0.3 {
             let left = rng.next() < 0.5
             let ex = left ? bounds.minX + 1
                 : bounds.maxX - 1
-            let droop = CGFloat(rng.range(4, 10))
+            let droop = CGFloat(rng.range(4, 9))
             main.append(UIBezierPath(ovalIn:
-                CGRect(x: ex - 3.5, y: baseline - 3,
-                       width: 7, height: droop)))
+                CGRect(x: ex - 3, y: baseline - 3,
+                       width: 6, height: droop)))
         }
         // Melt drips: teardrops hanging below
         // the baseline at irregular spots.
@@ -2584,43 +2796,125 @@ enum ThemeDecorRenderer {
                 grains.cgPath)
     }
 
-    /// Pine sprigs: count, spot, tilt, size and
-    /// needle spread all seeded per key -- some
-    /// keys bare, some carry several (user:
-    /// not uniform).
-    private static func leavesPath(
+    /// Mini Christmas trees (user 2026-12-31):
+    /// one neat tree per key, or a half tree
+    /// cropped at a side edge -- triangular
+    /// layered tiers over a short trunk, size
+    /// and spot seeded per key. Dark layer is
+    /// the tier/trunk silhouette, light layer
+    /// strokes each tier's scalloped lower edge
+    /// plus a few tidy needle ticks, so the
+    /// layers read without messy line work.
+    private static func leavesPaths(
         bounds: CGRect, rng: inout RNG,
         size: CGFloat
-    ) -> CGPath {
-        let roll = rng.next()
-        let count = roll < 0.3 ? 0
-            : roll < 0.65 ? 1
-            : roll < 0.88 ? 2 : 3
-        let path = UIBezierPath()
-        for _ in 0..<count {
-            let bx = bounds.minX + bounds.width
-                * CGFloat(rng.range(0.05, 0.95))
-            let by = CGFloat(rng.range(-4, 6))
-            let scale = size
-                * CGFloat(rng.range(0.5, 1.5)) / 11
-            let tilt = rng.range(-0.7, 0.7)
-            let needles = 4 + Int(rng.next() * 5)
-            for i in 0..<needles {
-                let t = needles > 1
-                    ? Double(i) / Double(needles - 1)
-                    : 0.5
-                let angle = -1.15 + t * 2.3 + tilt
-                    + rng.range(-0.18, 0.18)
-                let len = rng.range(6, 14) * Double(scale)
-                path.move(to: CGPoint(x: bx, y: by))
-                path.addLine(to: CGPoint(
-                    x: bx + CGFloat(sin(angle) * len),
-                    y: by + CGFloat(
-                        abs(sin(angle)) * len * 0.65
-                        + rng.range(-1.5, 2.5))))
+    ) -> (dark: CGPath?, light: CGPath?) {
+        let dark = UIBezierPath()
+        let light = UIBezierPath()
+        let half = rng.next() < 0.3
+        // Half trees hug an edge (mostly the
+        // left, clear of the bulb top-right)
+        // and only draw the inward half, so
+        // nothing spills onto the next key.
+        let side: CGFloat = rng.next() < 0.7 ? 1 : -1
+        let cx = half
+            ? (side > 0 ? bounds.minX + 1
+                        : bounds.maxX - 1)
+            : bounds.minX + bounds.width
+                * CGFloat(rng.range(0.16, 0.66))
+        let top = CGFloat(rng.range(0, 4))
+        let height = size
+            * CGFloat(rng.range(1.05, 1.6))
+        let maxHalfW = height
+            * CGFloat(rng.range(0.34, 0.42))
+        let tiers = rng.next() < 0.5 ? 3 : 4
+        let tierStep = height / CGFloat(tiers)
+        let tierH = tierStep * 1.55
+        for i in 0..<tiers {
+            let frac = CGFloat(i + 1)
+                / CGFloat(tiers)
+            let halfW = maxHalfW
+                * (0.34 + 0.66 * frac)
+            let tierTop = top + tierStep
+                * CGFloat(i)
+            let tierBottom = tierTop + tierH
+            let leftX = half && side > 0
+                ? cx : cx - halfW
+            let rightX = half && side < 0
+                ? cx : cx + halfW
+            // Tier silhouette: apex, sloping
+            // sides, scalloped lower edge.
+            dark.move(to: CGPoint(
+                x: cx, y: tierTop))
+            dark.addQuadCurve(
+                to: CGPoint(x: leftX,
+                            y: tierBottom),
+                controlPoint: CGPoint(
+                    x: cx - halfW * 0.5,
+                    y: tierTop + tierH * 0.42))
+            let segs = half ? 2 : 3
+            for seg in 0..<segs {
+                let x0 = leftX + (rightX - leftX)
+                    * CGFloat(seg) / CGFloat(segs)
+                let x1 = leftX + (rightX - leftX)
+                    * CGFloat(seg + 1)
+                    / CGFloat(segs)
+                dark.addQuadCurve(
+                    to: CGPoint(x: x1,
+                                y: tierBottom),
+                    controlPoint: CGPoint(
+                        x: (x0 + x1) / 2,
+                        y: tierBottom + 1.6))
+                light.move(to: CGPoint(
+                    x: x0, y: tierBottom))
+                light.addQuadCurve(
+                    to: CGPoint(x: x1,
+                                y: tierBottom),
+                    controlPoint: CGPoint(
+                        x: (x0 + x1) / 2,
+                        y: tierBottom + 1.6))
+            }
+            dark.addQuadCurve(
+                to: CGPoint(x: cx, y: tierTop),
+                controlPoint: CGPoint(
+                    x: cx + halfW * 0.5,
+                    y: tierTop + tierH * 0.42))
+            dark.close()
+            // Tidy needle ticks inside the tier,
+            // angled down-out from the trunk line.
+            let ticks = half ? 2 : 4
+            for tick in 0..<ticks {
+                let t = CGFloat(tick + 1)
+                    / CGFloat(ticks + 1)
+                let tx = leftX + (rightX - leftX) * t
+                let dir: CGFloat = tx < cx ? -1 : 1
+                let ty = tierBottom - tierH
+                    * (0.18 + 0.3 * abs(t - 0.5) * 2)
+                light.move(to: CGPoint(
+                    x: tx, y: ty))
+                light.addLine(to: CGPoint(
+                    x: tx + dir * 1.8,
+                    y: ty + 2.2))
             }
         }
-        return path.cgPath
+        // Short tapered trunk under the tiers.
+        let trunkTop = top + height
+            + tierH - tierStep - 1
+        let trunkW: CGFloat = half ? 1.7 : 3.4
+        let trunkLeft = half && side > 0
+            ? cx : cx - trunkW / 2
+        dark.move(to: CGPoint(
+            x: trunkLeft, y: trunkTop))
+        dark.addLine(to: CGPoint(
+            x: trunkLeft + trunkW, y: trunkTop))
+        dark.addLine(to: CGPoint(
+            x: trunkLeft + trunkW * 0.82,
+            y: trunkTop + 3.4))
+        dark.addLine(to: CGPoint(
+            x: trunkLeft + trunkW * 0.18,
+            y: trunkTop + 3.4))
+        dark.close()
+        return (dark.cgPath, light.cgPath)
     }
 
     /// Expand-icon variant image (christmas tree),
