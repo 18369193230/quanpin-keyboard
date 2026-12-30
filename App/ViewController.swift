@@ -104,6 +104,7 @@ private struct HomeView: View {
     @State private var downloadingTheme = ""
     @State private var themeMessage = ""
     @State private var themeCheckFailed = false
+    @State private var themeCheckDone = false
 
     private enum ColorTarget: String, Identifiable {
         case primary, candidate, key
@@ -1157,6 +1158,7 @@ private struct HomeView: View {
         request.cachePolicy =
             .reloadIgnoringLocalCacheData
         themeCheckFailed = false
+        themeCheckDone = false
         URLSession.shared.dataTask(with: request) {
             data, _, _ in
             let entries = data.map {
@@ -1167,9 +1169,8 @@ private struct HomeView: View {
                 // No auto-download (user 2026-12-30):
                 // the card button is the download /
                 // update action, tapped explicitly.
-                themeCheckFailed = !entries.contains {
-                    $0.id == "typewriter"
-                }
+                themeCheckDone = true
+                themeCheckFailed = entries.isEmpty
                 if themeCheckFailed {
                     themeMessage =
                         "更新没查到，点按钮重试。"
@@ -1315,9 +1316,20 @@ private struct HomeView: View {
         let title: String
         let enabled: Bool
         if entry == nil, id != "default" {
-            title = themeCheckFailed
-                ? "检查更新（重试）" : "检查更新中…"
-            enabled = themeCheckFailed
+            // Built-in theme with no remote entry
+            // (e.g. christmas not in manifest):
+            // once the check lands it is simply
+            // the latest -- never spin forever.
+            if !themeCheckDone {
+                title = "检查更新中…"
+                enabled = false
+            } else if themeCheckFailed {
+                title = "检查更新（重试）"
+                enabled = true
+            } else {
+                title = "已是最新"
+                enabled = false
+            }
         } else if let entry {
             if busy {
                 title = installed == nil

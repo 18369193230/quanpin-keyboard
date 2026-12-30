@@ -255,7 +255,6 @@ final class TypewriterCapLayer: CAShapeLayer {
     private let face = CAShapeLayer()
     private let ringGrad = CAGradientLayer()
     private let faceGrad = CAGradientLayer()
-    private let rimArc = CAShapeLayer()
     private(set) var capRect: CGRect = .zero
     private var pressedState = false
 
@@ -277,9 +276,6 @@ final class TypewriterCapLayer: CAShapeLayer {
         faceGrad.mask = face
         addSublayer(ringGrad)
         addSublayer(faceGrad)
-        rimArc.fillColor = UIColor.clear.cgColor
-        rimArc.lineWidth = 1
-        addSublayer(rimArc)
         setFaceColor(KeyStyle.capColor)
         isHidden = true
     }
@@ -364,9 +360,6 @@ final class TypewriterCapLayer: CAShapeLayer {
             UIColor(white: KeyStyle.darkMode
                         ? 0.08 : 0.16, alpha: 1).cgColor]
         ringGrad.locations = [0, 0.35, 0.75, 1]
-        rimArc.strokeColor = UIColor(
-            white: KeyStyle.darkMode ? 1 : 0,
-            alpha: 0.20).cgColor
         face.strokeColor = UIColor(
             white: KeyStyle.darkMode ? 1 : 0,
             alpha: 0.15).cgColor
@@ -423,17 +416,6 @@ final class TypewriterCapLayer: CAShapeLayer {
         face.path = UIBezierPath(
             roundedRect: faceRect,
             cornerRadius: faceRect.height / 2).cgPath
-        // Dished rim: inner arc along the top of
-        // the face (preview), not a full ring.
-        rimArc.frame = bounds
-        let arcRect = rect.insetBy(dx: 5, dy: 5)
-        rimArc.path = UIBezierPath(
-            arcCenter: CGPoint(x: arcRect.midX,
-                               y: arcRect.midY),
-            radius: arcRect.height / 2,
-            startAngle: .pi * 1.08,
-            endAngle: .pi * 1.92,
-            clockwise: true).cgPath
         return rect
     }
 }
