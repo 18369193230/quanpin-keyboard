@@ -304,9 +304,9 @@ final class TypewriterCapLayer: CAShapeLayer {
         // row pitch only ~5pt more, caps nearly
         // touch. Old height-4 cap floated in a
         // 51pt row pitch -- the device/preview gap.
-        let grow = KeyStyle.param("capGrow", 3)
+        let grow = KeyStyle.param("capGrow", 0)
         let height = min(bounds.height + 2,
-                         KeyStyle.param("capHeight", 40))
+                         KeyStyle.param("capHeight", 37))
         let rect: CGRect
         if !forceCapsule,
            bounds.width <= bounds.height * 1.15 {
@@ -409,7 +409,7 @@ final class TypewriterMechanismView: UIView {
         let bottom: CGFloat = themed
             ? -KeyStyle.param("bottomInset", 14) : 0
         let spacing: CGFloat = themed
-            ? KeyStyle.param("rowSpacing", 2) : 10
+            ? KeyStyle.param("rowSpacing", 8) : 10
         var dirty = false
         if stackTopConstraint?.constant != inset {
             stackTopConstraint?.constant = inset

@@ -1095,9 +1095,18 @@ private struct HomeView: View {
                 ], spacing: 12) {
                     themeCard(id: "default", title: "默认",
                               subtitle: "液态玻璃键帽")
+                    // Built-in card still carries its
+                    // remote entry: without it tapping
+                    // never downloaded a re-pushed pack
+                    // (2026-12-30 device: push v4, no
+                    // change -- entry was nil here and
+                    // the remote row was filtered out).
                     themeCard(id: "typewriter",
                               title: "复古打字机",
-                              subtitle: "圆键帽 · 连杆 · 日夜跟随系统")
+                              subtitle: "圆键帽 · 连杆 · 日夜跟随系统",
+                              entry: remoteThemes.first {
+                                  $0.id == "typewriter"
+                              })
                     ForEach(remoteThemes.filter {
                         $0.id != "default"
                             && $0.id != "typewriter"
@@ -1136,12 +1145,26 @@ private struct HomeView: View {
     private func fetchRemoteThemes() {
         let url = URL(string:
             "https://jtcdm.xyz/shuangpin/manifest.json")!
-        URLSession.shared.dataTask(with: url) {
+        var request = URLRequest(url: url)
+        request.cachePolicy =
+            .reloadIgnoringLocalCacheData
+        URLSession.shared.dataTask(with: request) {
             data, _, _ in
             guard let data else { return }
             let entries = ThemeStore.decodeManifest(data)
             DispatchQueue.main.async {
                 remoteThemes = entries
+                // A re-pushed pack for the theme in
+                // use downloads itself: opening this
+                // page is the update, no tap needed.
+                if let entry = entries.first(where: {
+                       $0.id == keyboardTheme
+                   }),
+                   ThemeStore.load(id: entry.id)?.version
+                       != entry.version {
+                    selectTheme(id: entry.id,
+                                entry: entry)
+                }
             }
         }.resume()
     }
@@ -1159,7 +1182,10 @@ private struct HomeView: View {
             themeMessage = "正在下载\(entry.name)…"
             guard let url = URL(string: entry.url)
             else { return }
-            URLSession.shared.dataTask(with: url) {
+            var request = URLRequest(url: url)
+            request.cachePolicy =
+                .reloadIgnoringLocalCacheData
+            URLSession.shared.dataTask(with: request) {
                 data, _, _ in
                 DispatchQueue.main.async {
                     downloadingTheme = ""
@@ -1169,7 +1195,8 @@ private struct HomeView: View {
                            != nil {
                         keyboardTheme = id
                         Settings.keyboardTheme = id
-                        themeMessage = ""
+                        themeMessage =
+                            "已更新到 \(entry.version)，重新弹出键盘生效。"
                     } else {
                         themeMessage =
                             "主题下载失败，检查网络后重试。"

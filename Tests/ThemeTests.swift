@@ -66,6 +66,11 @@ final class ThemeTests: XCTestCase {
           {"id":"d1","name":"词库","version":"1",
            "url":"https://x/d","sha256":"aa","bytes":1,
            "kind":"engine-data"},
+          {"id":"typewriter","name":"复古打字机",
+           "version":"2026.12.30.4",
+           "url":"https://x/typewriter.json",
+           "sha256":"cc","bytes":10,
+           "kind":"theme-pack"},
           {"id":"typewriter-green","name":"墨绿",
            "version":"1","url":"https://x/t.json",
            "sha256":"bb","bytes":10,
@@ -73,7 +78,10 @@ final class ThemeTests: XCTestCase {
         """
         let entries = ThemeStore.decodeManifest(
             Data(json.utf8))
+        // The built-in typewriter id stays in the
+        // remote rows: its card downloads re-pushed
+        // packs through this entry (2026-12-30).
         XCTAssertEqual(entries.map(\.id),
-                       ["typewriter-green"])
+                       ["typewriter", "typewriter-green"])
     }
 }
