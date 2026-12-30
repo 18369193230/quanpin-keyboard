@@ -77,6 +77,38 @@ struct ThemeManifestEntry: Codable, Equatable,
 }
 
 enum ThemeStore {
+    /// Built-in typewriter revision shipped in this
+    /// build. A downloaded pack older than this must
+    /// not override it: 2026-12-30 device screenshot
+    /// showed white caps on the black-cap build
+    /// because a stale white pack was still installed
+    /// and load() handed it to the keyboard. Newer
+    /// pushed packs still win, so push updates keep
+    /// working without an app update.
+    static let builtInTypewriterVersion =
+        "2026.12.30.11"
+
+    static func isVersion(
+        _ version: String, atLeast floor: String
+    ) -> Bool {
+        let a = version.split(separator: ".")
+            .map { Int($0) ?? 0 }
+        let b = floor.split(separator: ".")
+            .map { Int($0) ?? 0 }
+        for i in 0..<max(a.count, b.count) {
+            let x = i < a.count ? a[i] : 0
+            let y = i < b.count ? b[i] : 0
+            if x != y { return x > y }
+        }
+        return true
+    }
+
+    static func isCurrent(_ pack: ThemePack) -> Bool {
+        pack.id != "typewriter"
+            || isVersion(pack.version,
+                         atLeast: builtInTypewriterVersion)
+    }
+
     static func isValidID(_ id: String) -> Bool {
         !id.isEmpty && id.count <= 40 && id.allSatisfy {
             $0.isASCII && ($0.isLowercase || $0.isNumber
@@ -97,13 +129,25 @@ enum ThemeStore {
         directory.appendingPathComponent("\(id).json")
     }
 
-    static func load(id: String) -> ThemePack? {
+    /// Installed pack as-is (theme page version /
+    /// update state), even when stale.
+    static func loadInstalled(id: String) -> ThemePack? {
         guard isValidID(id),
               let data = try? Data(
                 contentsOf: fileURL(id: id)),
               let pack = try? JSONDecoder().decode(
                 ThemePack.self, from: data),
               pack.id == id, pack.isValid
+        else { return nil }
+        return pack
+    }
+
+    /// Pack the keyboard may apply: a stale
+    /// typewriter pack falls back to the built-in
+    /// palette instead of overriding it.
+    static func load(id: String) -> ThemePack? {
+        guard let pack = loadInstalled(id: id),
+              isCurrent(pack)
         else { return nil }
         return pack
     }

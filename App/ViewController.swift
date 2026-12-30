@@ -1203,7 +1203,7 @@ private struct HomeView: View {
             return
         }
         let updating =
-            ThemeStore.load(id: entry.id) != nil
+            ThemeStore.loadInstalled(id: entry.id) != nil
         downloadingTheme = entry.id
         themeMessage = updating
             ? "正在更新\(entry.name)…"
@@ -1237,7 +1237,7 @@ private struct HomeView: View {
         -> some View {
         let selected = keyboardTheme == id
         let installed = entry.flatMap {
-            ThemeStore.load(id: $0.id)?.version
+            ThemeStore.loadInstalled(id: $0.id)?.version
         }
         return VStack(alignment: .leading, spacing: 8) {
             Button {

@@ -37,7 +37,7 @@ enum KeyStyle {
     /// Theme id from Settings.keyboardTheme, applied
     /// on appear (applyAppearanceSetting). "default"
     /// is Liquid Glass; "typewriter" is the retro
-    /// typewriter skin (round white caps, metal ring,
+    /// typewriter skin (round black caps, metal ring,
     /// serif glyphs, red delete capsule, one vertical
     /// rod per letter key). Touch geometry never changes with theme.
     static var theme = "default"
@@ -64,14 +64,14 @@ enum KeyStyle {
     /// System dark mode, set by the controller in
     /// applyAppearanceSetting (and on trait change).
     /// The typewriter skin follows it: light grey
-    /// body + white caps by day, dark body + black
-    /// caps at night (user 2026-12-30), chrome rings
+    /// body by day, dark body at night, black caps
+    /// both ways (reference 2026-12-30), chrome rings
     /// and bright steel rods at night.
     static var darkMode = false
     static var capColor: UIColor {
         themed("cap", UIColor(
-            red: 0.075, green: 0.078,
-            blue: 0.085, alpha: 1))
+            red: 0.105, green: 0.11,
+            blue: 0.115, alpha: 1))
     }
     static var capPressedColor: UIColor {
         UIColor(red: 0.20, green: 0.20,
@@ -81,8 +81,8 @@ enum KeyStyle {
         themed("metal", darkMode
             ? UIColor(red: 0.62, green: 0.64,
                       blue: 0.66, alpha: 1)
-            : UIColor(red: 0.52, green: 0.53,
-                      blue: 0.54, alpha: 1))
+            : UIColor(red: 0.43, green: 0.445,
+                      blue: 0.46, alpha: 1))
     }
     static var metalLightColor: UIColor {
         darkMode
@@ -97,8 +97,8 @@ enum KeyStyle {
         themed("rod", darkMode
             ? UIColor(red: 0.62, green: 0.64,
                       blue: 0.66, alpha: 1)
-            : UIColor(red: 0.13, green: 0.135,
-                      blue: 0.14, alpha: 1))
+            : UIColor(red: 0.14, green: 0.145,
+                      blue: 0.15, alpha: 1))
     }
     /// Typewriter rod hook: the mechanism underlay
     /// registers here to lift the pressed letter's
@@ -168,8 +168,8 @@ enum KeyStyle {
     }
     static var glyphColor: UIColor {
         themed("glyph", UIColor(
-            red: 0.91, green: 0.885,
-            blue: 0.82, alpha: 1))
+            red: 0.91, green: 0.875,
+            blue: 0.785, alpha: 1))
     }
     /// Paper-texture body: one 160pt tile generated
     /// once and tiled as a pattern colour; no image
@@ -182,7 +182,7 @@ enum KeyStyle {
             ? UIColor(red: 0.085, green: 0.085,
                       blue: 0.09, alpha: 1)
             : UIColor(red: 0.905, green: 0.91,
-                      blue: 0.915, alpha: 1))
+                      blue: 0.92, alpha: 1))
     }
     /// Cap side wall under the ring; palette
     /// "wall"/"wallDark" by push.
@@ -191,11 +191,9 @@ enum KeyStyle {
             white: 0.035, alpha: 1))
     }
     static var deleteCapColor: UIColor {
-        themed("delete", darkMode
-            ? UIColor(red: 0.63, green: 0.145,
-                      blue: 0.12, alpha: 1)
-            : UIColor(red: 0.72, green: 0.16,
-                      blue: 0.13, alpha: 1))
+        themed("delete", UIColor(
+            red: 0.495, green: 0.078,
+            blue: 0.125, alpha: 1))
     }
     static var deletePressedColor: UIColor {
         darkMode
@@ -225,7 +223,7 @@ enum KeyStyle {
 }
 
 /// Typewriter keycap: a true circle (wide keys a
-/// capsule) centred in the cell, cream face inside
+/// capsule) centred in the cell, black face inside
 /// a metal double ring. Drawing the cap as the
 /// button's own rounded rect stretched it into a
 /// vertical oval -- the cell is taller than wide --
@@ -290,8 +288,8 @@ final class TypewriterCapLayer: CAShapeLayer {
         }
         // Dished face: dark top inner shadow, light
         // lower rim.
-        faceGrad.colors = [shade(-0.07), shade(0.03),
-                           shade(-0.12)]
+        faceGrad.colors = [shade(0.10), shade(0.02),
+                           shade(-0.25)]
         faceGrad.locations = [0, 0.4, 1]
     }
 
@@ -303,14 +301,14 @@ final class TypewriterCapLayer: CAShapeLayer {
     /// 55); pressed pulls it in by ratio.
     func applyShadow(animated: Bool) {
         let offsetY = KeyStyle.param(
-            "shadowOffsetY", 3.5)
+            "shadowOffsetY", 4)
         let radius = KeyStyle.param(
-            "shadowRadius", 5)
+            "shadowRadius", 6)
         let opacity = KeyStyle.param(
             KeyStyle.darkMode
                 ? "shadowOpacityDark"
                 : "shadowOpacity",
-            KeyStyle.darkMode ? 45 : 26) / 100
+            KeyStyle.darkMode ? 45 : 32) / 100
         CATransaction.begin()
         if animated {
             CATransaction.setAnimationDuration(
@@ -319,7 +317,7 @@ final class TypewriterCapLayer: CAShapeLayer {
             CATransaction.setDisableActions(true)
         }
         shadowOffset = CGSize(
-            width: 0,
+            width: pressedState ? 0.5 : 1.5,
             height: pressedState
                 ? offsetY * 0.375 : offsetY)
         shadowOpacity = Float(
@@ -391,7 +389,7 @@ final class TypewriterCapLayer: CAShapeLayer {
         wall.path = UIBezierPath(
             roundedRect: rect.offsetBy(
                 dx: 0,
-                dy: KeyStyle.param("wallOffset", 2.6)),
+                dy: KeyStyle.param("wallOffset", 1.8)),
             cornerRadius: rect.height / 2).cgPath
         path = UIBezierPath(roundedRect: rect,
                             cornerRadius: rect.height / 2).cgPath
@@ -402,7 +400,7 @@ final class TypewriterCapLayer: CAShapeLayer {
         ring.path = UIBezierPath(
             roundedRect: ringRect,
             cornerRadius: ringRect.height / 2).cgPath
-        let faceRect = rect.insetBy(dx: 2.6, dy: 2.6)
+        let faceRect = rect.insetBy(dx: 2.2, dy: 2.2)
         faceGrad.frame = bounds
         face.frame = bounds
         face.path = UIBezierPath(
@@ -425,8 +423,11 @@ final class TypewriterCapLayer: CAShapeLayer {
 
 /// Typewriter mechanism, final preview
 /// (2026-12-30, user-approved link-trace version):
-/// 17 hairpin rods across the middle top (W-O
-/// band), each rod centred in its fixed black
+/// 17 hairpin rods across the middle top
+/// (W-O band, measured on the reference:
+/// first rod 1.46 pitches right of Q centre,
+/// spacing 0.38 pitch, rod ~3.2pt), each rod
+/// centred in its fixed black
 /// hole slot in the back plate -- the hole never
 /// moves, pressing a letter lifts only its rod a
 /// little. One thin steel rod behind every key
@@ -483,9 +484,9 @@ final class TypewriterMechanismView: UIView {
         // params. Default theme restores 0/0/10.
         let themed = KeyStyle.typewriter
         let inset: CGFloat = themed
-            ? KeyStyle.param("topInset", 38) : 0
+            ? KeyStyle.param("topInset", 34) : 0
         let bottom: CGFloat = themed
-            ? -KeyStyle.param("bottomInset", 52) : 0
+            ? -KeyStyle.param("bottomInset", 44) : 0
         let spacing: CGFloat = themed
             ? KeyStyle.param("rowSpacing", 8) : 10
         var dirty = false
@@ -526,12 +527,12 @@ final class TypewriterMechanismView: UIView {
             // fixed hole (preview G). Lifting only
             // the in-hole segment by 6pt read as no
             // lift at all on device (2026-12-30).
-            let top = KeyStyle.param("holeTop", 18)
-            let holeH = KeyStyle.param("holeHeight", 20)
+            let top = KeyStyle.param("holeTop", 4)
+            let holeH = KeyStyle.param("holeHeight", 24)
             activeRod.strokeColor =
                 KeyStyle.metalDarkColor.cgColor
             activeRod.lineWidth =
-                KeyStyle.param("liftWidth", 2.2)
+                KeyStyle.param("liftWidth", 2.6)
             let body = UIBezierPath()
             body.move(to: CGPoint(
                 x: rodX, y: top + holeH - 2))
@@ -541,7 +542,7 @@ final class TypewriterMechanismView: UIView {
             activeTip.strokeColor =
                 KeyStyle.holeRodColor.cgColor
             activeTip.lineWidth =
-                KeyStyle.param("liftWidth", 2.2)
+                KeyStyle.param("liftWidth", 2.6)
             activeTip.shadowColor =
                 UIColor.black.cgColor
             activeTip.shadowOpacity = 0.35
@@ -556,7 +557,7 @@ final class TypewriterMechanismView: UIView {
             activeTip.path = tip.cgPath
             // Cover the static rod in the slot so
             // the lifted rod does not duplicate it.
-            let holeW = KeyStyle.param("holeWidth", 4.6)
+            let holeW = KeyStyle.param("holeWidth", 8)
             activeHole.fillColor = UIColor(
                 white: KeyStyle.darkMode ? 0.02 : 0.05,
                 alpha: 1).cgColor
@@ -627,7 +628,7 @@ final class TypewriterMechanismView: UIView {
             path.lineCapStyle = .round
             path.stroke()
         }
-        let rodW = KeyStyle.param("rodWidth", 1.7)
+        let rodW = KeyStyle.param("rodWidth", 3.2)
         func vRod(x: CGFloat, y0: CGFloat, y1: CGFloat,
                   width: CGFloat? = nil) {
             let w = width ?? rodW
@@ -642,7 +643,7 @@ final class TypewriterMechanismView: UIView {
             hi.move(to: CGPoint(x: x - w * 0.22, y: y0))
             hi.addLine(to: CGPoint(x: x - w * 0.22, y: y1))
             stroke(hi, KeyStyle.holeRodColor
-                .withAlphaComponent(0.55), 0.6)
+                .withAlphaComponent(0.35), 0.6)
         }
         // Per-key rods behind caps, continuous
         // through the row gaps to the next row.
@@ -699,26 +700,26 @@ final class TypewriterMechanismView: UIView {
                 rivet.fill()
             }
         }
-        // 17 hairpin rods + fixed holes, middle band.
+        // 17 hairpin rods, W-O band (reference).
         let topY = frames.map(\.midY).min() ?? 0
         let topRow = frames.filter { abs($0.midY - topY) < 10 }
             .sorted { $0.midX < $1.midX }
         if topRow.count >= 2 {
             let pitch = topRow[1].midX - topRow[0].midX
             let startX = topRow[0].midX + pitch
-                * KeyStyle.param("hairpinStart", 1.50)
+                * KeyStyle.param("hairpinStart", 1.46)
             hairpinX = (0..<17).map {
                 startX + CGFloat($0) * pitch
                     * KeyStyle.param(
-                        "hairpinSpacing", 0.40)
+                        "hairpinSpacing", 0.38)
             }
-            let holeW = KeyStyle.param("holeWidth", 7)
-            let holeH = KeyStyle.param("holeHeight", 26)
-            let holeTop = KeyStyle.param("holeTop", 10)
+            let holeW = KeyStyle.param("holeWidth", 8)
+            let holeH = KeyStyle.param("holeHeight", 24)
+            let holeTop = KeyStyle.param("holeTop", 4)
             for x in hairpinX {
                 let loop = UIBezierPath()
                 loop.move(to: CGPoint(x: x - holeW / 2,
-                                      y: holeTop + holeH))
+                                      y: topY))
                 loop.addLine(to: CGPoint(
                     x: x - holeW / 2,
                     y: holeTop + holeW / 2))

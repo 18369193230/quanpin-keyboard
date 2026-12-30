@@ -62,6 +62,32 @@ final class ThemeTests: XCTestCase {
         XCTAssertFalse(badPack.isValid)
     }
 
+    func testStaleTypewriterPack_doesNotOverrideBuiltIn() {
+        // 2026-12-30 device: white caps on the
+        // black-cap build -- a stale downloaded
+        // pack overrode the built-in palette.
+        func pack(_ id: String, _ v: String) -> ThemePack {
+            ThemePack(id: id, name: "x", version: v,
+                      subtitle: nil,
+                      mechanism: "typewriter",
+                      palette: [:], params: nil)
+        }
+        XCTAssertFalse(ThemeStore.isCurrent(
+            pack("typewriter", "2026.12.30.8")))
+        XCTAssertTrue(ThemeStore.isCurrent(
+            pack("typewriter",
+                 ThemeStore.builtInTypewriterVersion)))
+        XCTAssertTrue(ThemeStore.isCurrent(
+            pack("typewriter", "2026.12.30.99")))
+        // Other themes have no built-in floor.
+        XCTAssertTrue(ThemeStore.isCurrent(
+            pack("typewriter-blue", "1")))
+        XCTAssertTrue(ThemeStore.isVersion(
+            "2026.12.30.11", atLeast: "2026.12.30.9"))
+        XCTAssertFalse(ThemeStore.isVersion(
+            "2026.12.30.9", atLeast: "2026.12.30.11"))
+    }
+
     func testDecodeManifest_themeRowsOnly() {
         let json = """
         {"dictionaries":[
