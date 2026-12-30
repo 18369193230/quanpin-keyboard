@@ -231,6 +231,22 @@ final class TypewriterCapLayer: CAShapeLayer {
         faceGrad.locations = [0, 0.45, 1]
     }
 
+    /// Press travel: cap sinks (button transform)
+    /// and its drop shadow pulls in, like the
+    /// preview's pressed G.
+    func setPressed(_ pressed: Bool) {
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(
+            pressed ? 0.07 : 0.12)
+        shadowOffset = CGSize(
+            width: 0, height: pressed ? 1 : 3)
+        shadowOpacity = pressed
+            ? (KeyStyle.darkMode ? 0.25 : 0.12)
+            : (KeyStyle.darkMode ? 0.50 : 0.25)
+        shadowRadius = pressed ? 1.5 : 3
+        CATransaction.commit()
+    }
+
     /// Re-read the day/night palette (init colours go
     /// stale when the system flips appearance).
     func refreshColors() {
@@ -778,6 +794,7 @@ final class KeyButton: UIControl {
             && !KeyStyle.typewriter
             ? highlightedBackground : restingBackground
         if KeyStyle.typewriter {
+            cap.setPressed(highlighted)
             cap.setFaceColor(highlighted
                 ? (solidBackground ? highlightedBackground
                    : KeyStyle.capPressedColor)
@@ -1299,12 +1316,14 @@ final class DeleteKey: UIControl {
             ? UIColor.systemGray2
             : restingBackground
         if KeyStyle.typewriter {
+            cap.setPressed(highlighted)
             cap.setFaceColor(highlighted
                 ? KeyStyle.deletePressedColor
                 : KeyStyle.deleteCapColor)
         }
         transform = highlighted
-            ? CGAffineTransform(scaleX: 0.93, y: 0.90) : .identity
+            ? CGAffineTransform(scaleX: 0.93, y: 0.90)
+                .translatedBy(x: 0, y: 2) : .identity
     }
 
     @discardableResult
