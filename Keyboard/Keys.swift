@@ -535,20 +535,20 @@ final class TypewriterMechanismView: UIView {
             // lift at all on device (2026-12-30).
             let top = KeyStyle.param("holeTop", 4)
             let holeH = KeyStyle.param("holeHeight", 24)
-            activeRod.strokeColor =
-                KeyStyle.metalDarkColor.cgColor
+            activeRod.strokeColor = (KeyStyle.darkMode
+                ? UIColor.white : UIColor.black).cgColor
             activeRod.lineWidth =
-                KeyStyle.param("liftWidth", 2.6)
+                KeyStyle.param("liftWidth", 3.6)
             let body = UIBezierPath()
             body.move(to: CGPoint(
                 x: rodX, y: top + holeH - 2))
             body.addLine(to: CGPoint(
                 x: rodX, y: bounds.height - 30))
             activeRod.path = body.cgPath
-            activeTip.strokeColor =
-                KeyStyle.metalDarkColor.cgColor
+            activeTip.strokeColor = (KeyStyle.darkMode
+                ? UIColor.white : UIColor.black).cgColor
             activeTip.lineWidth =
-                KeyStyle.param("liftWidth", 2.6)
+                KeyStyle.param("liftWidth", 3.6)
             activeTip.shadowColor =
                 UIColor.black.cgColor
             activeTip.shadowOpacity = 0.35
@@ -575,7 +575,7 @@ final class TypewriterMechanismView: UIView {
         }
         activeHole.opacity = pressed ? 1 : 0
         let lift: CGFloat = pressed
-            ? -KeyStyle.param("lift", 10) : 0
+            ? -KeyStyle.param("lift", 14) : 0
         for layer in [activeRod, activeTip] {
             let move = CABasicAnimation(
                 keyPath: "transform.translation.y")
@@ -583,7 +583,7 @@ final class TypewriterMechanismView: UIView {
                 .value(forKeyPath:
                     "transform.translation.y")
                 ?? (pressed ? 0
-                    : -KeyStyle.param("lift", 10))
+                    : -KeyStyle.param("lift", 14))
             move.toValue = lift
             move.duration = pressed ? 0.07 : 0.12
             layer.add(move, forKey: "activeLift")
@@ -762,7 +762,7 @@ final class TypewriterMechanismView: UIView {
             for fx in [space.midX - space.width * 0.28,
                        space.midX + space.width * 0.28] {
                 let top = space.maxY - 2
-                let bottom = bounds.height - 5
+                let bottom = top + 24
                 guard bottom > top + 14 else { continue }
                 // Hanging rods either side.
                 for hx in [fx - 17, fx + 17] {
