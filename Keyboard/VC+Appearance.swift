@@ -56,7 +56,11 @@ extension KeyboardViewController {
 
     func applyLeavesSetting() {
         leavesView.setStyle(.saved)
-        if Settings.fallingLeaves {
+        // Typewriter theme: falling leaves are
+        // forbidden, even if already enabled
+        // before switching (user 2026-12-30).
+        if Settings.fallingLeaves
+            && !KeyStyle.typewriter {
             leavesView.start()
         } else {
             leavesView.stop()
@@ -223,6 +227,7 @@ extension KeyboardViewController {
         KeyStyle.darkMode =
             traitCollection.userInterfaceStyle == .dark
         updateSettingsLogo()
+        applyLeavesSetting()
         updateToolbarDecor()
         // Typewriter body: light paper by day, dark
         // walnut at night. A background image, when
