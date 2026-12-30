@@ -109,6 +109,26 @@ enum KeyStyle {
     /// registers here to lift the pressed letter's
     /// vertical rod. Set/cleared by the underlay.
     static var leverPressed: ((UIView, Bool) -> Void)?
+    /// Geometry param from the theme pack, else the
+    /// built-in default (preview geometry).
+    static func param(_ name: String,
+                      _ fallback: CGFloat) -> CGFloat {
+        guard let v = palette?.params?[name],
+              v.isFinite, v >= 0, v <= 100
+        else { return fallback }
+        return CGFloat(v)
+    }
+    /// Rod segment inside the black hole: light steel
+    /// so it reads centred in the slot (preview);
+    /// the dark rod colour on black made the hole
+    /// look like a solid thick black capsule.
+    static var holeRodColor: UIColor {
+        themed("holeRod", darkMode
+            ? UIColor(red: 0.85, green: 0.87,
+                      blue: 0.88, alpha: 1)
+            : UIColor(red: 0.78, green: 0.80,
+                      blue: 0.81, alpha: 1))
+    }
     static var glyphColor: UIColor {
         themed("glyph", darkMode
             ? UIColor(red: 0.96, green: 0.96,
@@ -332,7 +352,7 @@ final class TypewriterMechanismView: UIView {
         backgroundColor = .clear
         contentMode = .redraw
         activeRod.fillColor = UIColor.clear.cgColor
-        activeRod.lineWidth = 2.6
+        activeRod.lineWidth = 1.8
         activeRod.lineCap = .round
         activeRod.opacity = 0
         layer.addSublayer(activeRod)
@@ -347,7 +367,8 @@ final class TypewriterMechanismView: UIView {
 
     func refresh() {
         isHidden = !KeyStyle.typewriter
-        let inset: CGFloat = KeyStyle.typewriter ? 34 : 0
+        let inset: CGFloat = KeyStyle.typewriter
+            ? KeyStyle.param("topInset", 30) : 0
         if stackTopConstraint?.constant != inset {
             stackTopConstraint?.constant = inset
             superview?.setNeedsLayout()
@@ -377,16 +398,23 @@ final class TypewriterMechanismView: UIView {
             activeRod.strokeColor =
                 KeyStyle.glyphColor.cgColor
             let path = UIBezierPath()
-            path.move(to: CGPoint(x: rodX, y: 10))
-            path.addLine(to: CGPoint(x: rodX, y: 52))
+            let top = KeyStyle.param("holeTop", 7)
+            path.move(to: CGPoint(
+                x: rodX, y: top + 3))
+            path.addLine(to: CGPoint(
+                x: rodX,
+                y: top + KeyStyle.param(
+                    "holeHeight", 20) + 14))
             activeRod.path = path.cgPath
         }
-        let lift: CGFloat = pressed ? -7 : 0
+        let lift: CGFloat = pressed
+            ? -KeyStyle.param("lift", 5) : 0
         let move = CABasicAnimation(
             keyPath: "transform.translation.y")
         move.fromValue = activeRod.presentation()?
             .value(forKeyPath: "transform.translation.y")
-            ?? (pressed ? 0 : -7)
+            ?? (pressed ? 0
+                : -KeyStyle.param("lift", 5))
         move.toValue = lift
         move.duration = pressed ? 0.07 : 0.12
         activeRod.add(move, forKey: "activeLift")
@@ -477,22 +505,38 @@ final class TypewriterMechanismView: UIView {
             .sorted { $0.midX < $1.midX }
         if topRow.count >= 2 {
             let pitch = topRow[1].midX - topRow[0].midX
-            let startX = topRow[0].midX + pitch * 1.45
+            let startX = topRow[0].midX + pitch
+                * KeyStyle.param("hairpinStart", 1.52)
             hairpinX = (0..<17).map {
-                startX + CGFloat($0) * pitch * 0.41
+                startX + CGFloat($0) * pitch
+                    * KeyStyle.param(
+                        "hairpinSpacing", 0.41)
             }
+            let holeW = KeyStyle.param("holeWidth", 3.6)
+            let holeH = KeyStyle.param("holeHeight", 20)
+            let holeTop = KeyStyle.param("holeTop", 7)
+            let rodW = KeyStyle.param("rodWidth", 1.1)
             for x in hairpinX {
                 let hole = UIBezierPath(
-                    roundedRect: CGRect(x: x - 2.5, y: 3,
-                                        width: 5, height: 28),
-                    cornerRadius: 3.5)
+                    roundedRect: CGRect(
+                        x: x - holeW / 2, y: holeTop,
+                        width: holeW, height: holeH),
+                    cornerRadius: holeW / 2)
                 UIColor(white: dark ? 0.02 : 0.05,
                         alpha: 1).setFill()
                 hole.fill()
-                // Rod centred in the hole, tip below
-                // the hole top, down behind the caps.
-                vRod(x: x, y0: 10,
-                     y1: bounds.height - 54, width: 1.3)
+                // Rod centred in the hole: light steel
+                // inside the slot, dark steel below it,
+                // tip below the hole top.
+                vRod(x: x, y0: holeTop + holeH,
+                     y1: bounds.height - 54, width: rodW)
+                let inHole = UIBezierPath()
+                inHole.move(to: CGPoint(
+                    x: x, y: holeTop + 3))
+                inHole.addLine(to: CGPoint(
+                    x: x, y: holeTop + holeH))
+                stroke(inHole, KeyStyle.holeRodColor,
+                       rodW)
             }
         }
         // Space-bar hook feet.

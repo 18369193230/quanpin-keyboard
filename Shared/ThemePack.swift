@@ -24,6 +24,12 @@ struct ThemePack: Codable, Equatable {
     /// + rods) or "glass" (default caps, recoloured).
     let mechanism: String
     var palette: [String: String]
+    /// Geometry knobs for the mechanism (points /
+    /// pitch ratios), so hole/rod size and position
+    /// ship by push too, not only colours. Missing
+    /// keys use the renderer's built-in defaults;
+    /// values are range-checked in isValid.
+    var params: [String: Double]?
 
     var isValid: Bool {
         ThemeStore.isValidID(id)
@@ -31,6 +37,10 @@ struct ThemePack: Codable, Equatable {
                 || mechanism == "glass")
             && palette.values.allSatisfy {
                 ThemePack.rgb($0) != nil
+            }
+            && (params ?? [:]).allSatisfy {
+                $0.value.isFinite
+                    && $0.value >= 0 && $0.value <= 100
             }
     }
 

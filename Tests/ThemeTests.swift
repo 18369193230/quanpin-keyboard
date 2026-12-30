@@ -41,6 +41,24 @@ final class ThemeTests: XCTestCase {
         XCTAssertNil(ThemePack.rgb("red"))
     }
 
+    func testThemePack_paramsDecodeAndRange() throws {
+        let json = """
+        {"id":"typewriter","name":"打字机",
+         "version":"2","mechanism":"typewriter",
+         "palette":{"rod":"#5C5E61"},
+         "params":{"holeWidth":3.6,"holeHeight":20}}
+        """
+        let pack = try JSONDecoder().decode(
+            ThemePack.self, from: Data(json.utf8))
+        XCTAssertTrue(pack.isValid)
+        XCTAssertEqual(pack.params?["holeWidth"], 3.6)
+        let bad = json.replacingOccurrences(
+            of: "3.6", with: "999")
+        let badPack = try JSONDecoder().decode(
+            ThemePack.self, from: Data(bad.utf8))
+        XCTAssertFalse(badPack.isValid)
+    }
+
     func testDecodeManifest_themeRowsOnly() {
         let json = """
         {"dictionaries":[
