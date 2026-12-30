@@ -1836,16 +1836,20 @@ struct KeyDecorLayers {
     func install(in layer: CALayer) {
         decorLayer.fillColor = UIColor.white.cgColor
         decorLayer.isHidden = true
+        decorLayer.zPosition = 40
         layer.addSublayer(decorLayer)
         leavesLayer.isHidden = true
+        leavesLayer.zPosition = 41
         layer.addSublayer(leavesLayer)
         bulbGlow.opacity = 0
         bulbGlow.isHidden = true
         bulbGlow.type = .radial
         bulbGlow.cornerRadius = 11
         bulbGlow.masksToBounds = true
+        bulbGlow.zPosition = 42
         layer.addSublayer(bulbGlow)
         bulbLayer.isHidden = true
+        bulbLayer.zPosition = 43
         layer.addSublayer(bulbLayer)
     }
 
