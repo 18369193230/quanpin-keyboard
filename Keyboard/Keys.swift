@@ -631,7 +631,7 @@ final class TypewriterMechanismView: UIView {
             move.duration = pressed ? 0.12 : 0.18
             move.timingFunction =
                 CAMediaTimingFunction(
-                    name: pressed ? .easeOut : .easeInOut)
+                    name: pressed ? .easeOut : .easeInEaseOut)
             layer.add(move, forKey: "activeLift")
             layer.transform =
                 CATransform3DMakeTranslation(
