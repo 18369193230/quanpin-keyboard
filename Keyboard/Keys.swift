@@ -102,8 +102,8 @@ enum KeyStyle {
         themed("rod", darkMode
             ? UIColor(red: 0.78, green: 0.80,
                       blue: 0.82, alpha: 1)
-            : UIColor(red: 0.23, green: 0.24,
-                      blue: 0.25, alpha: 1))
+            : UIColor(red: 0.29, green: 0.30,
+                      blue: 0.31, alpha: 1))
     }
     /// Typewriter rod hook: the mechanism underlay
     /// registers here to lift the pressed letter's
@@ -126,8 +126,8 @@ enum KeyStyle {
         themed("holeRod", darkMode
             ? UIColor(red: 0.85, green: 0.87,
                       blue: 0.88, alpha: 1)
-            : UIColor(red: 0.60, green: 0.62,
-                      blue: 0.64, alpha: 1))
+            : UIColor(red: 0.79, green: 0.80,
+                      blue: 0.82, alpha: 1))
     }
     static var glyphColor: UIColor {
         themed("glyph", darkMode
@@ -269,14 +269,14 @@ final class TypewriterCapLayer: CAShapeLayer {
     /// 55); pressed pulls it in by ratio.
     func applyShadow(animated: Bool) {
         let offsetY = KeyStyle.param(
-            "shadowOffsetY", 4)
+            "shadowOffsetY", 3.5)
         let radius = KeyStyle.param(
-            "shadowRadius", 6)
+            "shadowRadius", 5)
         let opacity = KeyStyle.param(
             KeyStyle.darkMode
                 ? "shadowOpacityDark"
                 : "shadowOpacity",
-            KeyStyle.darkMode ? 55 : 32) / 100
+            KeyStyle.darkMode ? 45 : 26) / 100
         CATransaction.begin()
         if animated {
             CATransaction.setAnimationDuration(
@@ -336,8 +336,9 @@ final class TypewriterCapLayer: CAShapeLayer {
         // touch. Old height-4 cap floated in a
         // 51pt row pitch -- the device/preview gap.
         let grow = KeyStyle.param("capGrow", 0)
+            - KeyStyle.param("capShrink", 2)
         let height = min(bounds.height + 2,
-                         KeyStyle.param("capHeight", 37))
+                         KeyStyle.param("capHeight", 36))
         let rect: CGRect
         if !forceCapsule,
            bounds.width <= bounds.height * 1.15 {
@@ -356,7 +357,7 @@ final class TypewriterCapLayer: CAShapeLayer {
         wall.path = UIBezierPath(
             roundedRect: rect.offsetBy(
                 dx: 0,
-                dy: KeyStyle.param("wallOffset", 2.2)),
+                dy: KeyStyle.param("wallOffset", 2.6)),
             cornerRadius: rect.height / 2).cgPath
         path = UIBezierPath(roundedRect: rect,
                             cornerRadius: rect.height / 2).cgPath
@@ -448,9 +449,9 @@ final class TypewriterMechanismView: UIView {
         // params. Default theme restores 0/0/10.
         let themed = KeyStyle.typewriter
         let inset: CGFloat = themed
-            ? KeyStyle.param("topInset", 46) : 0
+            ? KeyStyle.param("topInset", 38) : 0
         let bottom: CGFloat = themed
-            ? -KeyStyle.param("bottomInset", 14) : 0
+            ? -KeyStyle.param("bottomInset", 52) : 0
         let spacing: CGFloat = themed
             ? KeyStyle.param("rowSpacing", 8) : 10
         var dirty = false
@@ -491,12 +492,12 @@ final class TypewriterMechanismView: UIView {
             // fixed hole (preview G). Lifting only
             // the in-hole segment by 6pt read as no
             // lift at all on device (2026-12-30).
-            let top = KeyStyle.param("holeTop", 8)
-            let holeH = KeyStyle.param("holeHeight", 28)
+            let top = KeyStyle.param("holeTop", 18)
+            let holeH = KeyStyle.param("holeHeight", 20)
             activeRod.strokeColor =
                 KeyStyle.metalDarkColor.cgColor
             activeRod.lineWidth =
-                KeyStyle.param("liftWidth", 2.6)
+                KeyStyle.param("liftWidth", 2.2)
             let body = UIBezierPath()
             body.move(to: CGPoint(
                 x: rodX, y: top + holeH - 2))
@@ -506,7 +507,7 @@ final class TypewriterMechanismView: UIView {
             activeTip.strokeColor =
                 KeyStyle.holeRodColor.cgColor
             activeTip.lineWidth =
-                KeyStyle.param("liftWidth", 2.6)
+                KeyStyle.param("liftWidth", 2.2)
             activeTip.shadowColor =
                 UIColor.black.cgColor
             activeTip.shadowOpacity = 0.35
@@ -521,7 +522,7 @@ final class TypewriterMechanismView: UIView {
             activeTip.path = tip.cgPath
             // Cover the static rod in the slot so
             // the lifted rod does not duplicate it.
-            let holeW = KeyStyle.param("holeWidth", 7)
+            let holeW = KeyStyle.param("holeWidth", 4.6)
             activeHole.fillColor = UIColor(
                 white: KeyStyle.darkMode ? 0.02 : 0.05,
                 alpha: 1).cgColor
@@ -533,7 +534,7 @@ final class TypewriterMechanismView: UIView {
         }
         activeHole.opacity = pressed ? 1 : 0
         let lift: CGFloat = pressed
-            ? -KeyStyle.param("lift", 12) : 0
+            ? -KeyStyle.param("lift", 10) : 0
         for layer in [activeRod, activeTip] {
             let move = CABasicAnimation(
                 keyPath: "transform.translation.y")
@@ -541,7 +542,7 @@ final class TypewriterMechanismView: UIView {
                 .value(forKeyPath:
                     "transform.translation.y")
                 ?? (pressed ? 0
-                    : -KeyStyle.param("lift", 12))
+                    : -KeyStyle.param("lift", 10))
             move.toValue = lift
             move.duration = pressed ? 0.07 : 0.12
             layer.add(move, forKey: "activeLift")
@@ -592,7 +593,7 @@ final class TypewriterMechanismView: UIView {
             path.lineCapStyle = .round
             path.stroke()
         }
-        let rodW = KeyStyle.param("rodWidth", 1.9)
+        let rodW = KeyStyle.param("rodWidth", 1.7)
         func vRod(x: CGFloat, y0: CGFloat, y1: CGFloat,
                   width: CGFloat? = nil) {
             let w = width ?? rodW
@@ -633,31 +634,37 @@ final class TypewriterMechanismView: UIView {
             Int(($0.midY / 10).rounded())
         }
         let topMidY = frames.map(\.midY).min() ?? 0
-        let pinW = KeyStyle.param("pinWidth", 16)
-        let pinDrop = KeyStyle.param("pinDrop", 5)
+        let pinW = KeyStyle.param("pinWidth", 8)
+        let pinDrop = KeyStyle.param("pinDrop", 4)
         for (_, row) in rows {
             let sorted = row.sorted { $0.midX < $1.midX }
             guard sorted.count > 2,
-                  sorted[0].midY - topMidY > 10
+                  sorted[0].midY - topMidY > 10,
+                  sorted[0].midY < bottomMidY - 10
             else { continue }
             let y = sorted[0].midY + pinDrop
-            // Preview pins sit at row ends only
-            // (A left, L/M right); a pin in every
-            // gap read as messy horizontal lines
-            // on device (2026-12-30).
-            let pinX = [sorted[0].minX - 2,
+            // Preview link traces: a small pin in
+            // every cap gap (clearest beside M and
+            // between C/V), ends hidden behind the
+            // caps. Big row-end-only pins (pinWidth
+            // 16) read as horizontal bars on device.
+            var pinX = [sorted[0].minX - 2,
                         sorted[sorted.count - 1].maxX + 2]
+            for i in 0..<(sorted.count - 1) {
+                pinX.append((sorted[i].midX
+                    + sorted[i + 1].midX) / 2)
+            }
             for x in pinX {
                 let pin = UIBezierPath(
                     roundedRect: CGRect(
-                        x: x - pinW / 2, y: y - 2.2,
-                        width: pinW, height: 4.4),
-                    cornerRadius: 2.2)
+                        x: x - pinW / 2, y: y - 1.3,
+                        width: pinW, height: 2.6),
+                    cornerRadius: 1.3)
                 KeyStyle.metalColor.setFill()
                 pin.fill()
                 let rivet = UIBezierPath(ovalIn: CGRect(
-                    x: x - 1.4, y: y - 1.4,
-                    width: 2.8, height: 2.8))
+                    x: x - 0.9, y: y - 0.9,
+                    width: 1.8, height: 1.8))
                 rod.setFill()
                 rivet.fill()
             }
@@ -669,15 +676,15 @@ final class TypewriterMechanismView: UIView {
         if topRow.count >= 2 {
             let pitch = topRow[1].midX - topRow[0].midX
             let startX = topRow[0].midX + pitch
-                * KeyStyle.param("hairpinStart", 1.48)
+                * KeyStyle.param("hairpinStart", 1.50)
             hairpinX = (0..<17).map {
                 startX + CGFloat($0) * pitch
                     * KeyStyle.param(
                         "hairpinSpacing", 0.40)
             }
-            let holeW = KeyStyle.param("holeWidth", 7)
-            let holeH = KeyStyle.param("holeHeight", 28)
-            let holeTop = KeyStyle.param("holeTop", 8)
+            let holeW = KeyStyle.param("holeWidth", 4.6)
+            let holeH = KeyStyle.param("holeHeight", 20)
+            let holeTop = KeyStyle.param("holeTop", 18)
             for x in hairpinX {
                 let hole = UIBezierPath(
                     roundedRect: CGRect(
@@ -691,14 +698,14 @@ final class TypewriterMechanismView: UIView {
                 // inside the slot, dark steel below it,
                 // tip below the hole top.
                 vRod(x: x, y0: holeTop + holeH,
-                     y1: bottomMidY - 6)
+                     y1: bottomMidY - 16)
                 let inHole = UIBezierPath()
                 inHole.move(to: CGPoint(
                     x: x, y: holeTop + 3))
                 inHole.addLine(to: CGPoint(
                     x: x, y: holeTop + holeH))
                 stroke(inHole, KeyStyle.holeRodColor,
-                       rodW * 0.9)
+                       rodW * 0.75)
             }
         }
         // Space-bar springs (user 2026-12-30:
@@ -908,10 +915,10 @@ final class KeyButton: UIControl {
         altLabel.textColor = glyph.withAlphaComponent(0.65)
         hintLabel.textColor = glyph.withAlphaComponent(0.65)
         altLabel.font = themed
-            ? KeyStyle.serifFont(size: 9.5, bold: false)
+            ? KeyStyle.serifFont(size: 10.5, bold: false)
             : .systemFont(ofSize: 11)
         hintLabel.font = themed
-            ? KeyStyle.serifFont(size: 9.5, bold: false)
+            ? KeyStyle.serifFont(size: 10.5, bold: false)
             : .systemFont(ofSize: 10)
         mainLabel.font = themed
             ? KeyStyle.serifFont(
