@@ -539,8 +539,8 @@ final class TypewriterMechanismView: UIView {
     /// 2026-12-30): the cap sinks and swings, the
     /// vertical rod under that key travels DOWN
     /// with it, and the matching top rod rises in
-    /// its slot -- a visible lifting process over
-    /// ~0.12s, springing back over ~0.18s. Same
+    /// its slot -- vertical only, timed to the
+    /// cap swing so the press visibly drives it. Same
     /// rod colour/width as the static rods; the
     /// motion is the effect, not a recolour.
     private func setActive(key: UIView, pressed: Bool) {
@@ -597,34 +597,59 @@ final class TypewriterMechanismView: UIView {
             activeKeyRod.path = keyRod.cgPath
         }
         activeHole.opacity = pressed ? 1 : 0
+        // Pure vertical linkage, locked to the cap
+        // swing (user 2026-12-30: no tilt, must feel
+        // driven by the press): press 0.08s easeOut
+        // exactly like KeyStyle.swing, with a small
+        // overshoot before settling; release springs
+        // back on the same 0.42s spring as the cap.
         let lift = KeyStyle.param("lift", 12)
+        let sink = KeyStyle.param("swingDrop", 3) + 2
         let moves: [(CAShapeLayer, CGFloat)] = [
             (activeRod, pressed ? -lift : 0),
-            (activeKeyRod, pressed ? 5 : 0),
+            (activeKeyRod, pressed ? sink : 0),
         ]
         for (layer, target) in moves {
-            let move = CABasicAnimation(
-                keyPath: "transform.translation.y")
-            move.fromValue = layer.presentation()?
-                .value(forKeyPath:
-                    "transform.translation.y")
-                ?? 0
-            move.toValue = target
-            move.duration = pressed ? 0.06 : 0.22
-            move.beginTime = pressed ? 0 : CACurrentMediaTime() + 0.06
-            move.timingFunction =
-                CAMediaTimingFunction(
-                    name: pressed ? .easeOut : .easeInEaseOut)
-            layer.add(move, forKey: "activeLift")
+            let from = layer.presentation()?
+                .transform.m42 ?? 0
+            if pressed {
+                let move = CAKeyframeAnimation(
+                    keyPath: "transform.translation.y")
+                move.values = [from,
+                               target * 1.18, target]
+                move.keyTimes = [0, 0.65, 1]
+                move.duration = 0.08
+                move.timingFunctions = [
+                    CAMediaTimingFunction(
+                        name: .easeOut),
+                    CAMediaTimingFunction(
+                        name: .easeInEaseOut),
+                ]
+                layer.add(move, forKey: "activeLift")
+            } else {
+                let move = CASpringAnimation(
+                    keyPath: "transform.translation.y")
+                move.fromValue = from
+                move.toValue = target
+                move.mass = 1
+                move.stiffness = 220
+                move.damping = 16
+                move.initialVelocity = 0.6
+                move.duration = move.settlingDuration
+                layer.add(move, forKey: "activeLift")
+            }
             layer.transform =
                 CATransform3DMakeTranslation(
                     0, target, 0)
-            let fade = CABasicAnimation(
+            // Stay visible through the whole travel,
+            // fade only at the very end of release.
+            let fade = CAKeyframeAnimation(
                 keyPath: "opacity")
-            fade.fromValue = layer.presentation()?
-                .opacity ?? layer.opacity
-            fade.toValue = pressed ? 1 : 0
-            fade.duration = pressed ? 0.03 : 0.18
+            fade.values = pressed
+                ? [layer.opacity, 1] : [1, 1, 0]
+            fade.keyTimes = pressed
+                ? [0, 1] : [0, 0.82, 1]
+            fade.duration = pressed ? 0.02 : 0.42
             layer.add(fade, forKey: "activeFade")
             layer.opacity = pressed ? 1 : 0
         }
