@@ -1865,6 +1865,8 @@ struct KeyDecorLayers {
     private let leavesLayer = CAShapeLayer()
     private let bulbGlow = CAGradientLayer()
     private let bulbLayer = CAShapeLayer()
+    private let bulbDetailLayer = CAShapeLayer()
+    private let snowSplashLayer = CAShapeLayer()
     private var signature = ""
 
     func install(in layer: CALayer) {
@@ -1891,6 +1893,13 @@ struct KeyDecorLayers {
         bulbLayer.isHidden = true
         bulbLayer.zPosition = 43
         layer.addSublayer(bulbLayer)
+        bulbDetailLayer.isHidden = true
+        bulbDetailLayer.zPosition = 45
+        layer.addSublayer(bulbDetailLayer)
+        snowSplashLayer.isHidden = true
+        snowSplashLayer.opacity = 0
+        snowSplashLayer.zPosition = 46
+        layer.addSublayer(snowSplashLayer)
     }
 
     func layout(_ bounds: CGRect) {
@@ -1899,6 +1908,8 @@ struct KeyDecorLayers {
         snowGrainLayer.frame = bounds
         leavesLayer.frame = bounds
         bulbLayer.frame = bounds
+        bulbDetailLayer.frame = bounds
+        snowSplashLayer.frame = bounds
         bulbGlow.frame = bounds
     }
 
@@ -1922,27 +1933,97 @@ struct KeyDecorLayers {
             to: decorLayer, shade: snowShadeLayer,
             grains: snowGrainLayer,
             leaves: leavesLayer,
-            bulb: bulbLayer, glow: bulbGlow,
+            bulb: bulbLayer, detail: bulbDetailLayer,
+            splash: snowSplashLayer, glow: bulbGlow,
             bounds: bounds, seed: hash,
             chromeHidden: chromeHidden)
     }
 
-    /// Bulb lights on press. KeyButton fades the
-    /// glow; DeleteKey switches instantly
-    /// (pre-existing behaviour, kept as-is).
+    /// Press effect (user 2026-12-30): night
+    /// bulb glow ripples out from the bulb over
+    /// ~0.35s, holds, fades ~0.5s after release
+    /// (not a flash); day snow shatters -- grains
+    /// splash outward from the pile top ~0.4s
+    /// while the pile briefly sinks. Both are
+    /// interruptible for fast typing.
     func setLit(_ lit: Bool, animated: Bool) {
-        guard !bulbGlow.isHidden else { return }
-        if animated {
-            let fade = CABasicAnimation(
-                keyPath: "opacity")
-            fade.fromValue = bulbGlow.presentation()?
-                .opacity ?? bulbGlow.opacity
-            fade.toValue = lit ? 1 : 0
-            fade.duration = lit ? 0.03 : 0.3
-            bulbGlow.add(fade, forKey: "bulbGlow")
+        if !bulbGlow.isHidden {
+            bulbGlow.removeAnimation(forKey: "ripple")
+            bulbGlow.removeAnimation(forKey: "bulbFade")
+            if lit {
+                bulbGlow.opacity = 1
+                let ripple = CABasicAnimation(
+                    keyPath: "transform.scale")
+                ripple.fromValue = 0.12
+                ripple.toValue = 1
+                ripple.duration = 0.35
+                ripple.timingFunction =
+                    CAMediaTimingFunction(
+                        name: .easeOut)
+                bulbGlow.add(ripple, forKey: "ripple")
+                bulbGlow.transform =
+                    CATransform3DIdentity
+            } else {
+                let fade = CABasicAnimation(
+                    keyPath: "opacity")
+                fade.fromValue = bulbGlow
+                    .presentation()?.opacity
+                    ?? bulbGlow.opacity
+                fade.toValue = 0
+                fade.duration = 0.5
+                fade.timingFunction =
+                    CAMediaTimingFunction(
+                        name: .easeOut)
+                bulbGlow.add(fade, forKey: "bulbFade")
+                bulbGlow.opacity = 0
+            }
+            bulbLayer.opacity = lit ? 1 : 0.55
+            bulbDetailLayer.opacity =
+                lit ? 1 : 0.7
+            return
         }
-        bulbGlow.opacity = lit ? 1 : 0
-        bulbLayer.opacity = lit ? 1 : 0.55
+        guard lit, !snowSplashLayer.isHidden
+        else { return }
+        // Snow shatter: dots pre-scattered near
+        // the pile top scale outward from the
+        // top centre and fade; pile sinks 1.5pt.
+        snowSplashLayer.removeAllAnimations()
+        snowSplashLayer.opacity = 1
+        let spread = CABasicAnimation(
+            keyPath: "transform")
+        spread.fromValue = NSValue(
+            caTransform3D: CATransform3DIdentity)
+        var end = CATransform3DIdentity
+        end = CATransform3DTranslate(
+            end, 0, 6, 0)
+        end = CATransform3DScale(end, 1.9, 2.6, 1)
+        spread.toValue = NSValue(
+            caTransform3D: end)
+        spread.duration = 0.4
+        spread.timingFunction =
+            CAMediaTimingFunction(name: .easeOut)
+        snowSplashLayer.add(
+            spread, forKey: "splash")
+        let fade = CABasicAnimation(
+            keyPath: "opacity")
+        fade.fromValue = 1
+        fade.toValue = 0
+        fade.duration = 0.4
+        fade.timingFunction =
+            CAMediaTimingFunction(name: .easeIn)
+        snowSplashLayer.add(fade, forKey: "splashFade")
+        snowSplashLayer.opacity = 0
+        for layer in [decorLayer, snowShadeLayer,
+                      snowGrainLayer]
+        where !layer.isHidden {
+            layer.removeAnimation(forKey: "sink")
+            let sink = CAKeyframeAnimation(
+                keyPath: "transform.translation.y")
+            sink.values = [0, 1.5, 0]
+            sink.keyTimes = [0, 0.25, 1]
+            sink.duration = 0.4
+            layer.add(sink, forKey: "sink")
+        }
     }
 }
 
@@ -1974,7 +2055,9 @@ enum ThemeDecorRenderer {
         to decor: CAShapeLayer,
         shade: CAShapeLayer, grains: CAShapeLayer,
         leaves: CAShapeLayer,
-        bulb: CAShapeLayer, glow: CAGradientLayer,
+        bulb: CAShapeLayer, detail: CAShapeLayer,
+        splash: CAShapeLayer,
+        glow: CAGradientLayer,
         bounds: CGRect, seed: UInt64,
         chromeHidden: Bool
     ) {
@@ -1983,6 +2066,8 @@ enum ThemeDecorRenderer {
         grains.isHidden = true
         leaves.isHidden = true
         bulb.isHidden = true
+        detail.isHidden = true
+        splash.isHidden = true
         glow.isHidden = true
         guard KeyStyle.hasDecor, !chromeHidden,
               bounds.width > 20, bounds.height > 20
@@ -2016,6 +2101,33 @@ enum ThemeDecorRenderer {
             grains.fillColor = snowColor
                 .withAlphaComponent(0.9).cgColor
             grains.isHidden = pile.grains == nil
+            // Splash dots for the press shatter:
+            // clustered at the pile top, scaled
+            // outward on press (setLit).
+            let dots = UIBezierPath()
+            var splashRng = rng
+            for _ in 0..<16 {
+                let r = CGFloat(
+                    splashRng.range(0.7, 1.8))
+                let cx = bounds.midX
+                    + CGFloat(splashRng.range(
+                        -0.32, 0.32)) * bounds.width
+                let cy = CGFloat(
+                    splashRng.range(-1, 5))
+                dots.append(UIBezierPath(ovalIn:
+                    CGRect(x: cx - r, y: cy - r,
+                           width: r * 2,
+                           height: r * 2)))
+            }
+            splash.path = dots.cgPath
+            splash.fillColor = snowColor
+                .withAlphaComponent(0.95).cgColor
+            splash.anchorPoint = CGPoint(
+                x: 0.5, y: 0)
+            splash.position = CGPoint(
+                x: bounds.midX, y: 0)
+            splash.bounds = bounds
+            splash.isHidden = pile.main == nil
         }
         if let element = KeyStyle.decor("leaves"),
            element.showsIn(dark: dark, defaultMode: 1),
@@ -2046,21 +2158,63 @@ enum ThemeDecorRenderer {
                 red: pick.0, green: pick.1,
                 blue: pick.2, alpha: 1)
             let cx = bounds.maxX - 8
-            let cy: CGFloat = 9
-            let wire = UIBezierPath()
-            wire.move(to: CGPoint(x: cx, y: 1))
-            wire.addLine(to: CGPoint(x: cx, y: cy - 3))
-            let dot = UIBezierPath(ovalIn: CGRect(
-                x: cx - 3, y: cy - 3.5,
-                width: 6, height: 7))
-            wire.append(dot)
-            bulb.path = wire.cgPath
-            bulb.fillColor = bulbColor.cgColor
-            bulb.strokeColor = UIColor(
-                white: 0.35, alpha: 1).cgColor
-            bulb.lineWidth = 1.1
+            let cy: CGFloat = 10
+            // Glass teardrop bulb: narrow neck at
+            // the socket, round body below.
+            let body = UIBezierPath()
+            body.move(to: CGPoint(x: cx - 1.6, y: cy - 4))
+            body.addCurve(
+                to: CGPoint(x: cx, y: cy + 4.6),
+                controlPoint1: CGPoint(
+                    x: cx - 3.6, y: cy - 1),
+                controlPoint2: CGPoint(
+                    x: cx - 3.2, y: cy + 3.4))
+            body.addCurve(
+                to: CGPoint(x: cx + 1.6, y: cy - 4),
+                controlPoint1: CGPoint(
+                    x: cx + 3.2, y: cy + 3.4),
+                controlPoint2: CGPoint(
+                    x: cx + 3.6, y: cy - 1))
+            body.close()
+            bulb.path = body.cgPath
+            bulb.fillColor = bulbColor
+                .withAlphaComponent(0.92).cgColor
+            bulb.strokeColor = bulbColor
+                .withAlphaComponent(0.55).cgColor
+            bulb.lineWidth = 0.8
             bulb.opacity = 0.55
             bulb.isHidden = false
+            // Detail: hanging wire, ribbed socket,
+            // filament, glass highlight.
+            let det = UIBezierPath()
+            det.move(to: CGPoint(x: cx, y: 0))
+            det.addLine(to: CGPoint(x: cx, y: cy - 6.5))
+            det.append(UIBezierPath(
+                roundedRect: CGRect(
+                    x: cx - 2, y: cy - 6.5,
+                    width: 4, height: 3),
+                cornerRadius: 0.8))
+            det.move(to: CGPoint(
+                x: cx - 2, y: cy - 5.2))
+            det.addLine(to: CGPoint(
+                x: cx + 2, y: cy - 5.2))
+            det.move(to: CGPoint(
+                x: cx - 1, y: cy - 3.5))
+            det.addLine(to: CGPoint(
+                x: cx - 0.6, y: cy + 0.5))
+            det.addLine(to: CGPoint(
+                x: cx + 0.6, y: cy + 0.5))
+            det.addLine(to: CGPoint(
+                x: cx + 1, y: cy - 3.5))
+            detail.path = det.cgPath
+            detail.fillColor = UIColor(
+                white: 0.32, alpha: 1).cgColor
+            detail.strokeColor = UIColor(
+                white: 0.25, alpha: 1).cgColor
+            detail.lineWidth = 0.9
+            detail.opacity = 0.7
+            detail.isHidden = false
+
             // Press lights the whole glass key:
             // radial wash from the bulb across
             // the full cap (user 2026-12-30).
@@ -2077,6 +2231,11 @@ enum ThemeDecorRenderer {
                 x: cx / bounds.width,
                 y: cy / bounds.height)
             glow.endPoint = CGPoint(x: 0, y: 1)
+            glow.anchorPoint = CGPoint(
+                x: cx / bounds.width,
+                y: cy / bounds.height)
+            glow.position = CGPoint(x: cx, y: cy)
+            glow.bounds = bounds
             glow.opacity = 0
             glow.isHidden = false
         }
