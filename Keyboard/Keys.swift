@@ -1849,18 +1849,33 @@ struct KeyDecorLayers {
     private let bulbLayer = CAShapeLayer()
     private let bulbDetailLayer = CAShapeLayer()
     private let snowSplashLayer = CAShapeLayer()
+    /// One rounded-rect mask per snow layer: a
+    /// shape layer's own path is not clipped by
+    /// masksToBounds (that only clips sublayers),
+    /// so without masks a wide nine-grid key's
+    /// pile spilled over neighbouring keys.
+    private let snowClipLayers = [
+        CAShapeLayer(), CAShapeLayer(),
+        CAShapeLayer(),
+    ]
     private var signature = ""
 
     func install(in layer: CALayer) {
         decorLayer.fillColor = UIColor.white.cgColor
         decorLayer.isHidden = true
         decorLayer.zPosition = 40
+        decorLayer.masksToBounds = true
+        decorLayer.mask = snowClipLayers[0]
         layer.addSublayer(decorLayer)
         snowShadeLayer.isHidden = true
         snowShadeLayer.zPosition = 39
+        snowShadeLayer.masksToBounds = true
+        snowShadeLayer.mask = snowClipLayers[1]
         layer.addSublayer(snowShadeLayer)
         snowGrainLayer.isHidden = true
         snowGrainLayer.zPosition = 44
+        snowGrainLayer.masksToBounds = true
+        snowGrainLayer.mask = snowClipLayers[2]
         layer.addSublayer(snowGrainLayer)
         leavesLayer.isHidden = true
         leavesLayer.zPosition = 41
@@ -1888,6 +1903,20 @@ struct KeyDecorLayers {
         decorLayer.frame = bounds
         snowShadeLayer.frame = bounds
         snowGrainLayer.frame = bounds
+        // Snow stays inside the keycap's rounded
+        // rect (radius 11, same as the cap).
+        if snowClipLayers.first?.frame.size
+            != bounds.size {
+            let clipPath = UIBezierPath(
+                roundedRect: CGRect(
+                    origin: .zero, size: bounds.size),
+                cornerRadius: 11).cgPath
+            for clip in snowClipLayers {
+                clip.frame = CGRect(
+                    origin: .zero, size: bounds.size)
+                clip.path = clipPath
+            }
+        }
         leavesLayer.frame = bounds
         bulbLayer.frame = bounds
         bulbDetailLayer.frame = bounds
@@ -2088,12 +2117,16 @@ enum ThemeDecorRenderer {
             // outward on press (setLit).
             let dots = UIBezierPath()
             var splashRng = rng
+            // Spread capped at a normal key's
+            // width: on a wide nine-grid key the
+            // splash must not scale with the key.
+            let splashWidth = min(bounds.width, 42)
             for _ in 0..<16 {
                 let r = CGFloat(
                     splashRng.range(0.7, 1.8))
                 let cx = bounds.midX
                     + CGFloat(splashRng.range(
-                        -0.32, 0.32)) * bounds.width
+                        -0.32, 0.32)) * splashWidth
                 let cy = CGFloat(
                     splashRng.range(-1, 5))
                 dots.append(UIBezierPath(ovalIn:
@@ -2247,6 +2280,16 @@ enum ThemeDecorRenderer {
         thickness: CGFloat
     ) -> (shade: CGPath?, main: CGPath?,
           grains: CGPath?) {
+        // Mound size is capped at a normal letter
+        // key's width: nine-grid keys are ~2x as
+        // wide, and width-proportional mounds
+        // became giant white blobs burying the
+        // letters and overlapping neighbours
+        // (device screenshot 2026-12-30). Wide
+        // keys also get a tighter thickness cap;
+        // letter keys keep the existing look.
+        let referenceWidth = min(bounds.width, 42)
+        let wideKey = bounds.width > 48
         let amount = rng.next()
         let grains = UIBezierPath()
         let grainCount = 3 + Int(rng.next() * 12)
@@ -2255,7 +2298,8 @@ enum ThemeDecorRenderer {
             let cx = bounds.minX + bounds.width
                 * CGFloat(rng.range(0.06, 0.94))
             let cy = CGFloat(rng.range(
-                5, Double(bounds.height) * 0.55))
+                5, Double(min(
+                    bounds.height * 0.55, 24))))
             grains.append(UIBezierPath(ovalIn:
                 CGRect(x: cx - r, y: cy - r,
                        width: r * 2, height: r * 2)))
@@ -2267,7 +2311,8 @@ enum ThemeDecorRenderer {
             let cx = bounds.minX + bounds.width
                 * CGFloat(rng.range(0.08, 0.92))
             let cy = CGFloat(rng.range(
-                -1, Double(bounds.height) * 0.3))
+                -1, Double(min(
+                    bounds.height * 0.3, 14))))
             let r = CGFloat(rng.range(1.6, 3.2))
             let star = UIBezierPath()
             star.move(to: CGPoint(x: cx, y: cy - r))
@@ -2289,20 +2334,30 @@ enum ThemeDecorRenderer {
         guard amount > 0.18 else {
             return (nil, nil, grains.cgPath)
         }
-        let scale = thickness
+        let rolledScale = thickness
             * CGFloat(rng.range(0.18, 2.1)) / 6
+        let scale = wideKey
+            ? min(rolledScale, 1) : rolledScale
         let main = UIBezierPath()
         let shade = UIBezierPath()
         let baseline: CGFloat = 4
         let mounds = 2 + Int(rng.next() * 4)
         var covered: [CGFloat] = []
         for _ in 0..<mounds {
-            let cx = bounds.minX + bounds.width
+            let rolledCX = bounds.minX + bounds.width
                 * CGFloat(rng.range(0.08, 0.92))
-            let rx = bounds.width
+            let rx = referenceWidth
                 * CGFloat(rng.range(0.14, 0.34))
-            let ry = max(2.2, CGFloat(
+            // Centres stay a radius inside the
+            // key so mounds never spill sideways
+            // (the layer mask is the backstop).
+            let cx = min(
+                max(rolledCX, bounds.minX + rx + 1),
+                bounds.maxX - rx - 1)
+            let rolledRY = max(2.2, CGFloat(
                 rng.range(3, 8.5)) * scale)
+            let ry = wideKey
+                ? min(rolledRY, 8) : rolledRY
             covered.append(cx)
             // Mound: ellipse sitting on the
             // baseline, top above the key edge.
@@ -2340,13 +2395,27 @@ enum ThemeDecorRenderer {
                 cornerRadius: driftH))
         }
         // Translucent melt edge where snow
-        // meets glass: thin wide shade band.
+        // meets glass: thin shade band. On wide
+        // keys it spans only the pile, not the
+        // whole key width.
+        let bandLo = wideKey
+            ? max(bounds.minX + 1,
+                  (covered.min() ?? bounds.midX)
+                      - referenceWidth * 0.34)
+            : bounds.minX + 1
+        let bandHi = wideKey
+            ? min(bounds.maxX - 1,
+                  (covered.max() ?? bounds.midX)
+                      + referenceWidth * 0.34)
+            : bounds.maxX - 1
         shade.append(UIBezierPath(ovalIn: CGRect(
-            x: bounds.minX + 1, y: baseline - 1,
-            width: bounds.width - 2, height: 5)))
+            x: bandLo, y: baseline - 1,
+            width: max(0, bandHi - bandLo),
+            height: 5)))
         // Occasional overhang drooping past a
-        // side edge of the cap.
-        if rng.next() < 0.3 {
+        // side edge of the cap (letter keys
+        // only; wide keys keep snow inside).
+        if !wideKey, rng.next() < 0.3 {
             let left = rng.next() < 0.5
             let ex = left ? bounds.minX + 1
                 : bounds.maxX - 1
@@ -2359,9 +2428,13 @@ enum ThemeDecorRenderer {
         // the baseline at irregular spots.
         let drips = Int(rng.next() * 4)
         for _ in 0..<drips {
-            let cx = bounds.minX + bounds.width
+            let rolledCX = bounds.minX + bounds.width
                 * CGFloat(rng.range(0.1, 0.9))
             let w = CGFloat(rng.range(2.6, 5.5))
+            let cx = min(
+                max(rolledCX,
+                    bounds.minX + w / 2 + 1),
+                bounds.maxX - w / 2 - 1)
             let len = CGFloat(rng.range(3, 9))
                 * max(0.6, scale)
             let drip = UIBezierPath()

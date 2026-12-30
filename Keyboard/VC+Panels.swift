@@ -101,8 +101,19 @@ final class NineGridReturnBlock: UIView {
         // glass the fill stays clear and the glass is
         // the cap; without glass the function fill
         // shows (thinned over a background image).
+        // Decor themes (Christmas) turn the glass
+        // off and use a translucent cap colour --
+        // this block missed that branch, so the L
+        // return was clear fill + clear glass and
+        // vanished into the body (device screenshot
+        // 2026-12-30).
         shape.fillColor = KeyStyle.typewriter
             ? KeyStyle.capColor
+                .resolvedColor(with: traitCollection)
+                .cgColor
+            : KeyStyle.hasDecor
+            ? KeyStyle.capColor.withAlphaComponent(
+                KeyStyle.darkMode ? 0.38 : 0.45)
                 .resolvedColor(with: traitCollection)
                 .cgColor
             : glassView != nil
@@ -122,6 +133,7 @@ final class NineGridReturnBlock: UIView {
         if let glassView {
             glassView.frame = bounds
             glassView.alpha = KeyStyle.typewriter
+                || KeyStyle.hasDecor
                 ? 0 : KeyStyle.glassAlpha
             glassMask.frame = bounds
             glassMask.path = path.cgPath
