@@ -557,15 +557,16 @@ final class TypewriterMechanismView: UIView {
             activeTip.shadowRadius = 1
             let tip = UIBezierPath()
             tip.move(to: CGPoint(
-                x: rodX, y: top + 6))
+                x: rodX, y: top + 11))
             tip.addLine(to: CGPoint(
                 x: rodX, y: top + holeH))
             activeTip.path = tip.cgPath
             // Cover the static rod head so the
             // lifted rod does not duplicate it.
             let holeW: CGFloat = 5
-            activeHole.fillColor =
-                KeyStyle.paperColor.cgColor
+            activeHole.fillColor = UIColor(
+                white: KeyStyle.darkMode ? 0.20 : 0.16,
+                alpha: 0.95).cgColor
             activeHole.path = UIBezierPath(
                 roundedRect: CGRect(
                     x: rodX - holeW / 2, y: top,
