@@ -560,6 +560,7 @@ final class TypewriterMechanismView: UIView {
             for layer in [activeRod, activeKeyRod] {
                 layer.strokeColor = color.cgColor
                 layer.lineWidth = rodW
+                layer.lineCap = .round
             }
             // Top rod: head mid-slot down through
             // the rows, one continuous bar.
@@ -567,7 +568,7 @@ final class TypewriterMechanismView: UIView {
             body.move(to: CGPoint(
                 x: rodX, y: top + 11))
             body.addLine(to: CGPoint(
-                x: rodX, y: bounds.height - 44))
+                x: rodX, y: top + holeH + 20))
             activeRod.path = body.cgPath
             // Cover the static slot+head so the
             // rising rod does not duplicate it;
@@ -592,7 +593,7 @@ final class TypewriterMechanismView: UIView {
             keyRod.move(to: CGPoint(
                 x: frame.midX, y: frame.midY))
             keyRod.addLine(to: CGPoint(
-                x: frame.midX, y: frame.maxY + 20))
+                x: frame.midX, y: frame.maxY + 8))
             activeKeyRod.path = keyRod.cgPath
         }
         activeHole.opacity = pressed ? 1 : 0
