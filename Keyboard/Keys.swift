@@ -443,6 +443,7 @@ final class TypewriterMechanismView: UIView {
     private let activeKeyRod = CAShapeLayer()
     private let activeKeyCover = CAShapeLayer()
     private var hairpinX: [CGFloat] = []
+    private var topCapY: CGFloat = 60
     private var letterFrame: [ObjectIdentifier: CGRect] = [:]
     weak var stackTopConstraint: NSLayoutConstraint?
     weak var stackBottomConstraint: NSLayoutConstraint?
@@ -550,7 +551,7 @@ final class TypewriterMechanismView: UIView {
             body.move(to: CGPoint(
                 x: rodX, y: top + 11))
             body.addLine(to: CGPoint(
-                x: rodX, y: top + holeH + 9))
+                x: rodX, y: topCapY - 12))
             activeRod.path = body.cgPath
             // Cover the static slot+head so the
             // rising rod does not duplicate it;
@@ -564,18 +565,18 @@ final class TypewriterMechanismView: UIView {
             activeHole.lineWidth = 1
             activeHole.path = UIBezierPath(
                 roundedRect: CGRect(
-                    x: rodX - 2.5, y: top,
-                    width: 5, height: holeH),
-                cornerRadius: 2.5).cgPath
+                    x: rodX - 3.5, y: top,
+                    width: 7, height: holeH),
+                cornerRadius: 3.5).cgPath
             // Rod under the pressed key: from cap
             // centre down past the row gap, sinking
             // with the cap. Cover hides the static
             // segment behind it.
             let keyRod = UIBezierPath()
             keyRod.move(to: CGPoint(
-                x: frame.midX, y: frame.maxY - 7))
+                x: frame.midX, y: frame.maxY - 12))
             keyRod.addLine(to: CGPoint(
-                x: frame.midX, y: frame.maxY + 9))
+                x: frame.midX, y: frame.maxY + 14))
             activeKeyRod.path = keyRod.cgPath
         }
         activeHole.opacity = pressed ? 1 : 0
@@ -585,7 +586,7 @@ final class TypewriterMechanismView: UIView {
         // exactly like KeyStyle.swing, with a small
         // overshoot before settling; release springs
         // back on the same 0.42s spring as the cap.
-        let lift = max(KeyStyle.param("lift", 18), 18)
+        let lift = min(max(KeyStyle.param("lift", 10), 8), 10)
         let sink = max(KeyStyle.param("swingDrop", 5), 5) + 2
         let moves: [(CAShapeLayer, CGFloat)] = [
             (activeRod, pressed ? -lift : 0),
@@ -735,8 +736,8 @@ final class TypewriterMechanismView: UIView {
         for f in frames {
             guard let pitch = pitchBelow(f.midY)
             else { continue }
-            vRod(x: f.midX, y0: f.midY + 14,
-                 y1: f.midY + pitch - 14)
+            vRod(x: f.midX, y0: f.midY + 10,
+                 y1: f.midY + pitch - 10)
         }
         // Hinge knuckles at the rod joints in the
         // row gaps (reference zoom, user
@@ -749,17 +750,17 @@ final class TypewriterMechanismView: UIView {
             let y = f.midY + pitch / 2
             let barrel = UIBezierPath(
                 roundedRect: CGRect(
-                    x: f.midX - 2.1, y: y - 3.5,
-                    width: 4.2, height: 7),
-                cornerRadius: 2.1)
+                    x: f.midX - 2.8, y: y - 4.5,
+                    width: 5.6, height: 9),
+                cornerRadius: 2.8)
             rod.withAlphaComponent(0.95).setFill()
             barrel.fill()
             let groove = UIBezierPath()
             groove.move(to: CGPoint(
-                x: f.midX - 2.1, y: y))
+                x: f.midX - 2.8, y: y))
             groove.addLine(to: CGPoint(
-                x: f.midX + 2.1, y: y))
-            stroke(groove, KeyStyle.paperColor, 0.8)
+                x: f.midX + 2.8, y: y))
+            stroke(groove, KeyStyle.holeRodColor.withAlphaComponent(0.5), 0.8)
             let rivet = UIBezierPath(ovalIn: CGRect(
                 x: f.midX - 0.8, y: y - 0.8,
                 width: 1.6, height: 1.6))
@@ -771,6 +772,7 @@ final class TypewriterMechanismView: UIView {
         // rounded head and a small dark slot near
         // the top -- not a double-leg hairpin loop.
         let topY = frames.map(\.midY).min() ?? 0
+        topCapY = topY
         let topRow = frames.filter { abs($0.midY - topY) < 10 }
             .sorted { $0.midX < $1.midX }
         if topRow.count >= 2 {
@@ -794,9 +796,9 @@ final class TypewriterMechanismView: UIView {
                 // of it, head inside the slot.
                 let slot = UIBezierPath(
                     roundedRect: CGRect(
-                        x: x - 2.5, y: holeTop,
-                        width: 5, height: holeH),
-                    cornerRadius: 2.5)
+                        x: x - 3.5, y: holeTop,
+                        width: 7, height: holeH),
+                    cornerRadius: 3.5)
                 UIColor(white: dark ? 0.20 : 0.16,
                         alpha: 0.95)
                     .setFill()
@@ -805,7 +807,7 @@ final class TypewriterMechanismView: UIView {
                 // the dark night body too.
                 stroke(slot, KeyStyle.metalColor, 1)
                 vRod(x: x, y0: holeTop + 11,
-                     y1: holeTop + holeH + 9)
+                     y1: topY - 12)
             }
         }
         // Under-space spring hinges (reference zoom
