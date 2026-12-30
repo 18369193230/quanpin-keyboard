@@ -46,14 +46,15 @@ final class ThemeTests: XCTestCase {
         {"id":"typewriter","name":"打字机",
          "version":"2","mechanism":"typewriter",
          "palette":{"rod":"#5C5E61"},
-         "params":{"holeWidth":3.6,"holeHeight":20}}
+         "params":{"holeWidth":7,"holeHeight":28,"capGrow":3,"rowSpacing":2}}
         """
         let pack = try JSONDecoder().decode(
             ThemePack.self, from: Data(json.utf8))
         XCTAssertTrue(pack.isValid)
-        XCTAssertEqual(pack.params?["holeWidth"], 3.6)
+        XCTAssertEqual(pack.params?["holeWidth"], 7)
+        XCTAssertEqual(pack.params?["capGrow"], 3)
         let bad = json.replacingOccurrences(
-            of: "3.6", with: "999")
+            of: "\"holeWidth\":7", with: "\"holeWidth\":999")
         let badPack = try JSONDecoder().decode(
             ThemePack.self, from: Data(bad.utf8))
         XCTAssertFalse(badPack.isValid)

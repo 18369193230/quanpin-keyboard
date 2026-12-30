@@ -1512,6 +1512,10 @@ extension KeyboardViewController {
         let stackTop = stack.topAnchor.constraint(
             equalTo: container.topAnchor)
         mechanism.stackTopConstraint = stackTop
+        let stackBottom = stack.bottomAnchor
+            .constraint(equalTo: container.bottomAnchor)
+        mechanism.stackBottomConstraint = stackBottom
+        mechanism.keyStack = stack
         NSLayoutConstraint.activate([
             mechanism.topAnchor.constraint(
                 equalTo: container.topAnchor),
@@ -1522,8 +1526,7 @@ extension KeyboardViewController {
             mechanism.trailingAnchor.constraint(
                 equalTo: container.trailingAnchor),
             stackTop,
-            stack.bottomAnchor.constraint(
-                equalTo: container.bottomAnchor),
+            stackBottom,
             stack.leadingAnchor.constraint(
                 equalTo: container.leadingAnchor),
             stack.trailingAnchor.constraint(

@@ -26,7 +26,7 @@
 ```
 - `mechanism` 选内置渲染器：`typewriter`（圆键帽+连杆）/ `glass`（默认键帽换色）。主题包只带数据不带代码；新形状/新动效仍需发版加渲染器。
 - palette 键：body/cap/glyph/metal/rod/holeRod/delete，夜间变体加 `Dark` 后缀，缺失时夜间沿用白天值，未给的键用内置配色。`holeRod` 是洞内那段杆的亮钢色（深色杆画在黑洞上会糊成粗黑胶囊，2026-12-30 真机截图）。
-- `params` 几何参数（数字，0–100，缺失用内置预览值）：`holeWidth`/`holeHeight`/`holeTop`（洞口宽/高/顶距，pt）、`rodWidth`、`hairpinStart`/`hairpinSpacing`（首杆位置/杆距，键距倍数）、`topInset`（顶排上方留白）、`lift`/`liftWidth`（按下升杆幅度/杆粗，亮钢色）。洞口/连杆尺寸位置由此走推送，不再写死。
+- `params` 几何参数（数字，0–100，缺失用内置预览值，2026-12-30 按效果图逐项量）：`holeWidth`7/`holeHeight`28/`holeTop`8（洞口宽/高/顶距，pt）、`rodWidth`1.9、`hairpinStart`1.48/`hairpinSpacing`0.40（首杆位置/杆距，键距倍数）、`topInset`46（顶排上方发卡杆区）、`bottomInset`14（空格钩脚区）、`rowSpacing`2（行距，预览行距≈45pt 而非默认 51）、`capGrow`3（键帽径=键宽+3，近乎贴边）、`capHeight`40、`pinWidth`16/`pinDrop`5（间隙链接销）、`lift`6/`liftWidth`2.6（按下升杆）。洞口/连杆/键帽/行距尺寸位置由此走推送，不再写死；新形状仍需发版。
 
 ## 流程
 1. App 主题页打开时拉 manifest，列出 theme-pack 卡片（一行两个，预览图缩小）。
