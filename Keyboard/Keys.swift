@@ -391,12 +391,20 @@ final class TypewriterMechanismView: UIView {
                   abs($0 - x) < abs($1 - x)
               }) else { return }
         if pressed {
-            // Lifted rod: dark, thicker, and shifted
-            // up so its tip rises out of the fixed
-            // hole. The old overlay redrew the static
-            // rod in place -- pressing showed nothing.
+            // Lifted rod: light steel, thicker, tip
+            // rises above the fixed hole. A dark rod
+            // on the black hole was invisible on
+            // device (user 2026-12-30: no lift seen).
             activeRod.strokeColor =
-                KeyStyle.glyphColor.cgColor
+                KeyStyle.holeRodColor.cgColor
+            activeRod.lineWidth =
+                KeyStyle.param("liftWidth", 2.4)
+            activeRod.shadowColor =
+                UIColor.black.cgColor
+            activeRod.shadowOpacity = 0.35
+            activeRod.shadowOffset =
+                CGSize(width: 0, height: 1)
+            activeRod.shadowRadius = 1
             let path = UIBezierPath()
             let top = KeyStyle.param("holeTop", 7)
             path.move(to: CGPoint(
@@ -408,13 +416,13 @@ final class TypewriterMechanismView: UIView {
             activeRod.path = path.cgPath
         }
         let lift: CGFloat = pressed
-            ? -KeyStyle.param("lift", 5) : 0
+            ? -KeyStyle.param("lift", 8) : 0
         let move = CABasicAnimation(
             keyPath: "transform.translation.y")
         move.fromValue = activeRod.presentation()?
             .value(forKeyPath: "transform.translation.y")
             ?? (pressed ? 0
-                : -KeyStyle.param("lift", 5))
+                : -KeyStyle.param("lift", 8))
         move.toValue = lift
         move.duration = pressed ? 0.07 : 0.12
         activeRod.add(move, forKey: "activeLift")
