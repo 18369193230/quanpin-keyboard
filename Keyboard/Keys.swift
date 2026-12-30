@@ -556,18 +556,169 @@ final class TypewriterMechanismView: UIView {
             activeTip.path = tip.cgPath
             // Cover the static rod in the slot so
             // the lifted rod does not duplicate it.
+            let holeW = KeyStyle.param("holeWidth", 4.6)
+            activeHole.fillColor = UIColor(
+                white: KeyStyle.darkMode ? 0.02 : 0.05,
+                alpha: 1).cgColor
+            activeHole.path = UIBezierPath(
+                roundedRect: CGRect(
+                    x: rodX - holeW / 2, y: top,
+                    width: holeW, height: holeH),
+                cornerRadius: holeW / 2).cgPath
+        }
+        activeHole.opacity = pressed ? 1 : 0
+        let lift: CGFloat = pressed
+            ? -KeyStyle.param("lift", 10) : 0
+        for layer in [activeRod, activeTip] {
+            let move = CABasicAnimation(
+                keyPath: "transform.translation.y")
+            move.fromValue = layer.presentation()?
+                .value(forKeyPath:
+                    "transform.translation.y")
+                ?? (pressed ? 0
+                    : -KeyStyle.param("lift", 10))
+            move.toValue = lift
+            move.duration = pressed ? 0.07 : 0.12
+            layer.add(move, forKey: "activeLift")
+            layer.transform =
+                CATransform3DMakeTranslation(0, lift, 0)
+            let fade = CABasicAnimation(
+                keyPath: "opacity")
+            fade.fromValue = layer.presentation()?
+                .opacity ?? layer.opacity
+            fade.toValue = pressed ? 1 : 0
+            fade.duration = pressed ? 0.07 : 0.12
+            layer.add(fade, forKey: "activeFade")
+            layer.opacity = pressed ? 1 : 0
+        }
+    }
+
+    override func draw(_ rect: CGRect) {
+        guard KeyStyle.typewriter,
+              let container = superview else { return }
+        var frames: [CGRect] = []
+        var letters: [(ObjectIdentifier, CGRect)] = []
+        func walk(_ view: UIView) {
+            if view === self { return }
+            if let key = view as? KeyButton {
+                let f = key.convert(key.bounds, to: self)
+                if f.width > 0 { frames.append(f) }
+                if let t = key.titleText, t.count == 1,
+                   t.first?.isASCII == true,
+                   t.first?.isLetter == true {
+                    letters.append((ObjectIdentifier(key), f))
+                }
+            } else if let key = view as? DeleteKey {
+                let f = key.convert(key.bounds, to: self)
+                if f.width > 0 { frames.append(f) }
+            }
+            view.subviews.forEach(walk)
+        }
+        walk(container)
+        guard frames.count > 10 else { return }
+        letterX = Dictionary(uniqueKeysWithValues:
+            letters.map { ($0.0, $0.1.midX) })
+        let rod = KeyStyle.metalDarkColor
+        let dark = KeyStyle.darkMode
+        func stroke(_ path: UIBezierPath, _ color: UIColor,
+                    _ width: CGFloat) {
+            color.setStroke()
+            path.lineWidth = width
+            path.lineCapStyle = .round
+            path.stroke()
+        }
+        let rodW = KeyStyle.param("rodWidth", 1.7)
+        func vRod(x: CGFloat, y0: CGFloat, y1: CGFloat,
+                  width: CGFloat? = nil) {
+            let w = width ?? rodW
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: x, y: y0))
+            path.addLine(to: CGPoint(x: x, y: y1))
+            stroke(path, rod, w)
+            // Steel highlight down the left edge
+            // (preview rods are round bar, not flat
+            // lines).
+            let hi = UIBezierPath()
+            hi.move(to: CGPoint(x: x - w * 0.22, y: y0))
+            hi.addLine(to: CGPoint(x: x - w * 0.22, y: y1))
+            stroke(hi, KeyStyle.holeRodColor
+                .withAlphaComponent(0.55), 0.6)
+        }
+        // Per-key rods behind caps, continuous
+        // through the row gaps to the next row.
+        let bottomMidY = frames.map(\.midY).max() ?? 0
+        for f in frames {
+            // Bottom-row rods end behind their cap:
+            // extending past it left a row of loose
+            // line ends under the keyboard (device
+            // 2026-12-30); preview rods hide behind
+            // the next row's caps.
+            let end = f.midY > bottomMidY - 10
+                ? f.maxY - 2 : f.maxY + 20
+            vRod(x: f.midX, y0: f.midY, y1: end)
+        }
+        // Link pins in every gap between caps
+        // (clearest beside M / between C-V in the
+        // reference), ends hidden behind the caps,
+        // rivet in the middle. Top row has none
+        // visible in the preview. Removing these
+        // to row ends only (1.0.118) was one of
+        // the device/preview gaps.
+        let rows = Dictionary(grouping: frames) {
+            Int(($0.midY / 10).rounded())
+        }
+        let topMidY = frames.map(\.midY).min() ?? 0
+        let pinW = KeyStyle.param("pinWidth", 8)
+        let pinDrop = KeyStyle.param("pinDrop", 4)
+        for (_, row) in rows {
+            let sorted = row.sorted { $0.midX < $1.midX }
+            guard sorted.count > 2,
+                  sorted[0].midY - topMidY > 10,
+                  sorted[0].midY < bottomMidY - 10
+            else { continue }
+            let y = sorted[0].midY + pinDrop
+            // Preview link traces: a small pin in
+            // every cap gap (clearest beside M and
+            // between C/V), ends hidden behind the
+            // caps. Big row-end-only pins (pinWidth
+            // 16) read as horizontal bars on device.
+            let pinX = [sorted[0].minX - 2,
+                        sorted[sorted.count - 1].maxX + 2]
+            for x in pinX {
+                let pin = UIBezierPath(
+                    roundedRect: CGRect(
+                        x: x - pinW / 2, y: y - 1.3,
+                        width: pinW, height: 2.6),
+                    cornerRadius: 1.3)
+                KeyStyle.metalColor.setFill()
+                pin.fill()
+                let rivet = UIBezierPath(ovalIn: CGRect(
+                    x: x - 0.9, y: y - 0.9,
+                    width: 1.8, height: 1.8))
+                rod.setFill()
+                rivet.fill()
+            }
+        }
+        // 17 hairpin rods + fixed holes, middle band.
+        let topY = frames.map(\.midY).min() ?? 0
+        let topRow = frames.filter { abs($0.midY - topY) < 10 }
+            .sorted { $0.midX < $1.midX }
+        if topRow.count >= 2 {
+            let pitch = topRow[1].midX - topRow[0].midX
+            let startX = topRow[0].midX + pitch
+                * KeyStyle.param("hairpinStart", 1.50)
+            hairpinX = (0..<17).map {
+                startX + CGFloat($0) * pitch
+                    * KeyStyle.param(
+                        "hairpinSpacing", 0.40)
+            }
             let holeW = KeyStyle.param("holeWidth", 7)
             let holeH = KeyStyle.param("holeHeight", 26)
             let holeTop = KeyStyle.param("holeTop", 10)
             for x in hairpinX {
-                // Clear reference: inverted-U hairpin
-                // loop, two dark steel legs joined by
-                // a round bend at the top; the right
-                // leg runs down behind the caps.
                 let loop = UIBezierPath()
-                loop.move(to: CGPoint(
-                    x: x - holeW / 2,
-                    y: holeTop + holeH))
+                loop.move(to: CGPoint(x: x - holeW / 2,
+                                      y: holeTop + holeH))
                 loop.addLine(to: CGPoint(
                     x: x - holeW / 2,
                     y: holeTop + holeW / 2))
@@ -583,10 +734,7 @@ final class TypewriterMechanismView: UIView {
                 stroke(loop, rod, rodW)
             }
         }
-        // Space-bar hook feet + comb (clear
-        // reference): two assemblies under the bar,
-        // each a pair of J hooks under a toothed
-        // horizontal comb.
+        // Space-bar hook feet + comb (clear ref).
         if let space = frames.max(by: { $0.width < $1.width }),
            space.width > 100 {
             for fx in [space.midX - space.width * 0.28,
@@ -606,12 +754,10 @@ final class TypewriterMechanismView: UIView {
                 for hx in [fx - 9, fx + 9] {
                     let hook = UIBezierPath()
                     hook.move(to: CGPoint(x: hx, y: top))
-                    hook.addLine(to: CGPoint(
-                        x: hx, y: bottom - 4))
+                    hook.addLine(to: CGPoint(x: hx, y: bottom - 4))
                     hook.addQuadCurve(
                         to: CGPoint(x: hx + 5, y: bottom - 4),
-                        controlPoint: CGPoint(
-                            x: hx, y: bottom + 1))
+                        controlPoint: CGPoint(x: hx, y: bottom + 1))
                     stroke(hook, rod, 1.7)
                 }
             }
