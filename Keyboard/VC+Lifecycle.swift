@@ -600,6 +600,13 @@ extension KeyboardViewController {
             }
             Engine.shared.clearCaches()
             LibimeBridge.shared.clearCaches()
+            // Typewriter 3D linkage is decoration:
+            // shed the SceneKit scene under pressure
+            // (2D static rods carry the theme, rebuild
+            // suppressed 60s). Hide needs no branch:
+            // viewWillDisappear tears the whole tree
+            // down, scene included.
+            teardownTypewriterScene()
             // Pressure release: no immediate reload (its
             // load peak would land while memory is short).
             VimeMLReranker.shared.release(cooldown: 60)
@@ -663,6 +670,22 @@ extension KeyboardViewController {
             ClipboardStore.shared.unload()
         }
         ArenaRelief.boundary()
+    }
+
+    /// Find the letters panel's typewriter mechanism
+    /// (same tree-walk shape as applyKeyStyleToTree)
+    /// and shed its 3D scene. Never force-load the
+    /// view from a pressure callback.
+    private func teardownTypewriterScene() {
+        guard viewTreeBuilt else { return }
+        func walk(_ view: UIView) {
+            if let mechanism = view
+                as? TypewriterMechanismView {
+                mechanism.teardownForMemoryPressure()
+            }
+            view.subviews.forEach(walk)
+        }
+        walk(view)
     }
 
     /// Occupancy line for PerfLog, published by the gear
