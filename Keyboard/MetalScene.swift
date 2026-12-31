@@ -80,6 +80,22 @@ final class MetalSceneRenderer: NSObject {
     /// current time; return true while more
     /// frames are owed.
     var onTick: ((CFTimeInterval) -> Bool)?
+    /// Display-link rate while animating.
+    /// Press-driven scenes run 60; a scene
+    /// with a continuous ambient animation
+    /// (Christmas snowfall) drops to 30 so
+    /// the always-on link costs half.
+    private(set) var preferredFPS = 60
+    func setPreferredFPS(_ fps: Int) {
+        preferredFPS = fps
+        displayLink?.preferredFramesPerSecond = fps
+    }
+    /// Pause/resume the link (covered by an
+    /// opaque overlay / off-panel): a paused
+    /// link renders nothing.
+    func setPaused(_ paused: Bool) {
+        displayLink?.isPaused = paused
+    }
     /// Fired once after the first presented
     /// frame (memory probe point).
     var onFirstFrame: (() -> Void)?
@@ -249,7 +265,7 @@ final class MetalSceneRenderer: NSObject {
         let link = CADisplayLink(
             target: self,
             selector: #selector(tick))
-        link.preferredFramesPerSecond = 60
+        link.preferredFramesPerSecond = preferredFPS
         link.add(to: .main, forMode: .common)
         displayLink = link
     }

@@ -375,6 +375,10 @@ extension KeyboardViewController {
         updateReturnKeyTitle()
         updateToggleTitles()
         refreshTopBar()
+        // Panel visibility decides whether 3D
+        // snowfall or the 2D layer is on
+        // screen (numbers keep 2D snow).
+        applyLeavesSetting()
         refreshCatVisibility()
         // Idle relief was only scheduled from the typing
         // path (scheduleCandidateRefresh): a session that
@@ -1557,6 +1561,12 @@ extension KeyboardViewController {
         in container: UIView
     ) {
         let overlay = ChristmasSceneView()
+        // 3D snowfall up/down flips the 2D
+        // falling layer (hide / resume).
+        overlay.onSnowfallStateChanged = {
+            [weak self] in
+            self?.applyLeavesSetting()
+        }
         overlay.translatesAutoresizingMaskIntoConstraints
             = false
         container.addSubview(overlay)

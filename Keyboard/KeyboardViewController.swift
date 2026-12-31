@@ -482,6 +482,10 @@ var rerankWork: DispatchWorkItem?
     let expandSidebar = UIScrollView()
     let contentView = UIView()
     let leavesView = FallingLeavesView()
+    /// Last Christmas-scene pause state, so
+    /// the per-keystroke expand refresh only
+    /// walks the tree on an actual change.
+    var christmasSnowPaused = false
     /// Background image + dim overlay, bottom of the
     /// tree under every key. Exactly one decoded image
     /// (<=900px, KeyboardBackground), released on

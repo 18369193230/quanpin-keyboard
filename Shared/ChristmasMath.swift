@@ -64,8 +64,8 @@ enum ChristmasMath {
     ) -> [Mound] {
         var rng = RNG(state: seed | 1)
         guard rng.next() < density else { return [] }
-        let amount = rng.range(0.35, 1)
-        let count = 2 + Int(rng.next() * 3)
+        let amount = rng.range(0.7, 1.1)
+        let count = 3 + Int(rng.next() * 3)
         var mounds: [Mound] = []
         for i in 0..<count {
             let slot = count > 1
@@ -73,13 +73,20 @@ enum ChristmasMath {
                 : 0.5
             let x = -0.36 + slot * 0.72
                 + rng.range(-0.07, 0.07)
-            let radius = rng.range(0.16, 0.30)
-                * (0.7 + amount * 0.5)
-            let height = thickness * amount
-                * rng.range(0.55, 1.15)
+            let radius = rng.range(0.20, 0.36)
+                * (0.75 + amount * 0.45)
+            // Real pile height (user 2026-12-31
+            // device verdict: thin white smear,
+            // no volume): at the shipped
+            // thickness 6 a carrying key piles
+            // roughly 6-12pt, stacked spheres
+            // in the scene add the rest.
+            let base = thickness * 1.55
+            let height = base * amount
+                * rng.range(0.85, 1.15)
             mounds.append(Mound(
                 xFrac: x, radiusFrac: radius,
-                height: max(height, 1.2)))
+                height: max(height, 3)))
         }
         return mounds
     }
@@ -113,16 +120,16 @@ enum ChristmasMath {
                     &* 0x9E3779B97F4A7C15))
         var out: [Particle] = []
         for _ in 0..<max(count, 0) {
-            let dx = rng.range(-0.36, 0.36)
+            let dx = rng.range(-0.42, 0.42)
             let side = dx >= 0 ? 1.0 : -1.0
             out.append(Particle(
                 dx: dx,
-                dy: rng.range(-2, 3),
-                vx: side * rng.range(14, 52),
-                vy: rng.range(38, 86),
-                vz: rng.range(6, 30),
-                radius: rng.range(0.9, 2.3),
-                life: rng.range(0.38, 0.58)))
+                dy: rng.range(-4, 3),
+                vx: side * rng.range(24, 95),
+                vy: rng.range(70, 150),
+                vz: rng.range(10, 55),
+                radius: rng.range(1.8, 3.6),
+                life: rng.range(0.55, 0.85)))
         }
         return out
     }
@@ -166,19 +173,22 @@ enum ChristmasMath {
     }
 
     /// Keyboard-wide light wave (user
-    /// 2026-12-30): neighbours light ring by
+    /// 2026-12-30, strengthened 2026-12-31
+    /// after device video showed the wave
+    /// invisible): neighbours light ring by
     /// ring, delay and peak both from distance.
-    /// Same numbers the 2D wave shipped with
-    /// (middle strength: readable, not a wash).
+    /// Middle-strong: pressed key near full,
+    /// neighbours clearly lit, far keys keep
+    /// a visible floor.
     static func waveDelay(distance: Double)
         -> Double {
-        max(distance, 0) / 700
+        max(distance, 0) / 560
     }
 
     static func waveStrength(distance: Double)
         -> Double {
-        let fall = max(distance, 0) / 520
-        return max(0.08, 0.65 - fall)
+        let fall = max(distance, 0) / 430
+        return max(0.14, 0.95 - fall)
     }
 
     /// Glow envelope over the wave's life:
@@ -188,20 +198,190 @@ enum ChristmasMath {
     static func glowEnvelope(_ u: Double)
         -> Double {
         let t = min(max(u, 0), 1)
-        if t < 0.2 { return t / 0.2 }
-        if t < 0.38 { return 1 }
-        return 1 - (t - 0.38) / 0.62
+        if t < 0.15 { return t / 0.15 }
+        if t < 0.45 { return 1 }
+        return 1 - (t - 0.45) / 0.55
     }
 
     /// Snow pile recovery after a press: the
     /// pile sinks on press and re-accumulates
     /// smoothly (ease-out, no pop). u is
     /// normalised time since release; returns
-    /// the pile height scale 0.45 -> 1.
+    /// the pile height scale 0.28 -> 1.
     static func pileRecovery(_ u: Double)
         -> Double {
         let t = min(max(u, 0), 1)
         let eased = 1 - (1 - t) * (1 - t)
-        return 0.45 + 0.55 * eased
+        return 0.28 + 0.72 * eased
+    }
+
+    // MARK: - Falling snowfall (3D)
+
+    /// One depth lane of the falling snowfall
+    /// (user 2026-12-31: redraw the falling
+    /// snow in the 3D engine). Far flakes are
+    /// small and solid, near flakes large and
+    /// translucent -- the size/alpha/speed
+    /// gradient across lanes is the depth cue,
+    /// z only separates them from the caps.
+    struct FlakeLane {
+        var share: Double
+        var diameterLo: Double
+        var diameterHi: Double
+        var alpha: Double
+        var speedLo: Double
+        var speedHi: Double
+        var sway: Double
+        var z: Double
+    }
+
+    /// Far / mid / near lanes. Diameters in
+    /// points, speeds in points per second,
+    /// sway amplitude in points.
+    static let flakeLanes: [FlakeLane] = [
+        FlakeLane(
+            share: 0.47, diameterLo: 3,
+            diameterHi: 6, alpha: 0.95,
+            speedLo: 22, speedHi: 34,
+            sway: 6, z: 14),
+        FlakeLane(
+            share: 0.34, diameterLo: 6,
+            diameterHi: 10, alpha: 0.8,
+            speedLo: 36, speedHi: 52,
+            sway: 10, z: 24),
+        FlakeLane(
+            share: 0.19, diameterLo: 10,
+            diameterHi: 16, alpha: 0.5,
+            speedLo: 55, speedHi: 80,
+            sway: 16, z: 38),
+    ]
+
+    /// Default flake population. The scene may
+    /// ask for fewer when the static decor
+    /// instance count leaves less headroom
+    /// under the renderer's instance ceiling.
+    static let snowfallCount = 118
+
+    /// One falling flake's seeded spec.
+    /// Positions are fractions of the keyboard
+    /// bounds; motion is a pure function of
+    /// time (flakeState), so flakes recycle by
+    /// wrapping, never by respawn allocation.
+    struct Flake {
+        var lane: Int
+        var xFrac: Double
+        var yFrac: Double
+        var diameter: Double
+        var speed: Double
+        var swayAmp: Double
+        var swayFreq: Double
+        var phase: Double
+        var flipSpeed: Double
+        var spin: Double
+        var shaded: Bool
+    }
+
+    /// Seeded flake population, lane counts
+    /// scaled from `total` by lane share
+    /// (rounding keeps the sum exact).
+    static func snowfallFlakes(
+        total: Int = snowfallCount
+    ) -> [Flake] {
+        let wanted = max(total, 0)
+        var counts: [Int] = []
+        var assigned = 0
+        for (index, lane) in flakeLanes.enumerated() {
+            let count: Int
+            if index == flakeLanes.count - 1 {
+                count = wanted - assigned
+            } else {
+                let raw = Double(wanted) * lane.share
+                count = Int(raw.rounded())
+            }
+            counts.append(max(count, 0))
+            assigned += max(count, 0)
+        }
+        var rng = RNG(state: 0x534E4F57464C414B)
+        var flakes: [Flake] = []
+        for (laneIndex, lane) in flakeLanes.enumerated() {
+            for _ in 0..<counts[laneIndex] {
+                let diameter = rng.range(
+                    lane.diameterLo, lane.diameterHi)
+                let speed = rng.range(
+                    lane.speedLo, lane.speedHi)
+                let swayAmp = lane.sway
+                    * rng.range(0.6, 1.15)
+                flakes.append(Flake(
+                    lane: laneIndex,
+                    xFrac: rng.next(),
+                    yFrac: rng.next(),
+                    diameter: diameter,
+                    speed: speed,
+                    swayAmp: swayAmp,
+                    swayFreq: rng.range(0.5, 1.1),
+                    phase: rng.range(0, 6.283185307),
+                    flipSpeed: rng.range(0.7, 2.0)
+                        * (rng.next() < 0.5 ? -1 : 1),
+                    spin: rng.range(-0.6, 0.6),
+                    shaded: rng.next() < 0.35))
+            }
+        }
+        return flakes
+    }
+
+    /// Flake position/appearance at time `t`
+    /// (seconds, any epoch) inside bounds of
+    /// the given size, y down in view points.
+    /// Falls at lane speed, wraps past the
+    /// bottom back to the top, sways sideways
+    /// on its own sine phase, and flips about
+    /// its horizontal axis: brightness follows
+    /// |cos(flip)| so a flake dims edge-on and
+    /// flashes face-on, like real snow.
+    static func flakeState(
+        _ flake: Flake, time t: Double,
+        width: Double, height: Double
+    ) -> (x: Double, y: Double, flip: Double,
+          spinAngle: Double, brightness: Double) {
+        let margin = 24.0
+        let spanY = max(height, 1) + margin * 2
+        var y = flake.yFrac * spanY
+            + flake.speed * t
+        y = y.truncatingRemainder(dividingBy: spanY)
+        if y < 0 { y += spanY }
+        y -= margin
+        let sway = sin(t * flake.swayFreq
+            + flake.phase) * flake.swayAmp
+        // Slow shared drift so the whole fall
+        // leans, wrapped across the width.
+        let spanX = max(width, 1) + margin * 2
+        var x = flake.xFrac * spanX + t * 5
+        x = x.truncatingRemainder(dividingBy: spanX)
+        if x < 0 { x += spanX }
+        x -= margin
+        x += sway
+        let flip = flake.phase + t * flake.flipSpeed
+        let face = abs(cos(flip))
+        let brightness = 0.62 + 0.38 * face
+        let spinAngle = flake.phase + t * flake.spin
+        return (x, y, flip, spinAngle, brightness)
+    }
+
+    /// Instance budget split under the
+    /// renderer's ceiling: static decor is
+    /// already placed, burst particles keep a
+    /// reserve, flakes take what remains up
+    /// to the default population. Guarantees
+    /// static + flakes + pool <= ceiling.
+    static func snowfallBudget(
+        staticCount: Int, ceiling: Int
+    ) -> (flakes: Int, particlePool: Int) {
+        let reserve = 150
+        let room = ceiling - max(staticCount, 0)
+        let flakes = min(
+            snowfallCount,
+            max(room - reserve, 0))
+        let pool = max(room - flakes, 0)
+        return (flakes, min(pool, 360))
     }
 }

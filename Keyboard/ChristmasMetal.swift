@@ -26,8 +26,15 @@ import simd
 /// in the same order (middle strength, the
 /// 1.0.129-too-strong / 1.0.130-too-weak
 /// lesson). Leaves, frost, cat hat, tree icon
-/// and the four candy glyphs stay 2D decor;
-/// while this scene is up it suppresses the
+/// and the four candy glyphs stay 2D decor.
+/// Falling snow also runs here (user
+/// 2026-12-31): three depth lanes of flipping
+/// flakes on the shared renderer while the
+/// falling-leaves switch is on, replacing the
+/// 2D falling layer (the controller hides it
+/// only while this scene truly has flakes up,
+/// so a 3D fallback never leaves no snow).
+/// While this scene is up it suppresses the
 /// 2D snow/bulb on the keys it covers so
 /// nothing double-draws, and teardown (theme
 /// switch, memory pressure, low headroom)
@@ -51,6 +58,7 @@ final class ChristmasSceneView: UIView {
         var moundBase: [(pos: SIMD3<Float>,
                          scale: SIMD3<Float>)] = []
         var bulb: MetalNode?
+        var halo: MetalNode?
         var glow: MetalNode?
         var glowRadius: Float = 20
     }
@@ -71,9 +79,38 @@ final class ChristmasSceneView: UIView {
     private var particles: [ParticleState] = []
     private var waves: [(origin: CGPoint,
                          start: CFTimeInterval)] = []
+    private var flakeNodes: [(node: MetalNode,
+                              spec: ChristmasMath
+                                  .Flake)] = []
+
+    /// Fired when 3D snowfall starts/stops
+    /// being up, so the controller can hide /
+    /// restore the 2D falling layer.
+    var onSnowfallStateChanged: (() -> Void)?
+
+    /// Falling snow wanted: Christmas theme
+    /// plus the falling-leaves switch (the
+    /// switch is the user's one control for
+    /// falling decor; typewriter forbids it
+    /// via `themed` already).
+    private var snowfallWanted: Bool {
+        themed && Settings.fallingLeaves
+    }
+
+    /// True only while flakes are actually
+    /// rendering in 3D. Any fallback (Metal
+    /// failure, low headroom, cooldown, not
+    /// built yet) reads false and the 2D
+    /// snowfall layer carries on.
+    var snowfall3DActive: Bool {
+        renderer != nil && snowfallWanted
+            && !flakeNodes.isEmpty
+    }
 
     private enum Mat: Int {
         case snow = 1, particle = 2, socket = 3
+        case snowShadow = 4
+        case flake = 5, flakeShade = 6
         // Per-key bulb/glow materials start here.
         case bulbBase = 100
     }
@@ -149,7 +186,10 @@ final class ChristmasSceneView: UIView {
                 renderer.resize(to: bounds)
                 buildNodes()
                 applySuppression()
+                renderer.setPreferredFPS(
+                    snowfallWanted ? 30 : 60)
                 renderer.requestFrame()
+                onSnowfallStateChanged?()
             }
             return
         }
@@ -168,6 +208,7 @@ final class ChristmasSceneView: UIView {
                 Date().addingTimeInterval(60)
             building = false
             clearSuppression()
+            onSnowfallStateChanged?()
             return
         }
         renderer = built
@@ -183,7 +224,10 @@ final class ChristmasSceneView: UIView {
         buildNodes()
         applySuppression()
         building = false
+        built.setPreferredFPS(
+            snowfallWanted ? 30 : 60)
         built.requestFrame()
+        onSnowfallStateChanged?()
     }
 
     private func scheduleEnsureEngine() {
@@ -209,6 +253,7 @@ final class ChristmasSceneView: UIView {
         entries = [:]
         particles = []
         particlePool = []
+        flakeNodes = []
         waves = []
         pressedKeys = []
         pileScale = [:]
@@ -222,6 +267,8 @@ final class ChristmasSceneView: UIView {
             PerfLog.recordLifecycle(
                 "christmas3dTeardown")
         }
+        // 2D snowfall resumes if still wanted.
+        onSnowfallStateChanged?()
     }
 
     /// Memory warning / pressure (trimMemory
@@ -231,6 +278,17 @@ final class ChristmasSceneView: UIView {
     /// the keyboard and rebuilds on appear.
     func teardownForMemoryPressure() {
         teardownEngine(probe: true, cooldown: 60)
+    }
+
+    /// Covered / off-panel pause, mirroring
+    /// the 2D falling layer: snowfall must
+    /// not render unseen. Resume re-arms the
+    /// link when flakes are up.
+    func setPaused(_ paused: Bool) {
+        renderer?.setPaused(paused)
+        if !paused, snowfall3DActive {
+            renderer?.requestFrame()
+        }
     }
 
     // MARK: - 2D decor suppression
@@ -293,6 +351,10 @@ final class ChristmasSceneView: UIView {
             &+ Int(bounds.height)
         hash = hash &* 131
             &+ (KeyStyle.darkMode ? 1 : 0)
+        // Falling-snow switch: toggling it
+        // rebuilds with / without flakes.
+        hash = hash &* 131
+            &+ (Settings.fallingLeaves ? 1 : 0)
         // Pack-driven snow params / version: a
         // pushed pack update must rebuild piles.
         let snow = KeyStyle.decor("snow")
@@ -336,10 +398,15 @@ final class ChristmasSceneView: UIView {
         entries = [:]
         particles = []
         particlePool = []
+        flakeNodes = []
         waves = []
         let dark = KeyStyle.darkMode
-        renderer.ambient = dark ? 0.42 : 0.58
-        renderer.keyIntensity = dark ? 0.7 : 0.72
+        // Stronger key light / lower ambient
+        // than the first cut: snow needs real
+        // top-vs-side shading to read as volume
+        // (device video 2026-12-31: flat smear).
+        renderer.ambient = dark ? 0.34 : 0.46
+        renderer.keyIntensity = dark ? 0.85 : 1.05
 
         let snowDecor = KeyStyle.decor("snow")
         let snowOn = snowDecor?.showsIn(
@@ -363,10 +430,33 @@ final class ChristmasSceneView: UIView {
         renderer.setMaterial(
             Mat.particle.rawValue, color: snowColor,
             specular: 0.2, exponent: 10)
+        // Blue-grey snow shade for pile bases
+        // and the soft contact shadow under
+        // each pile.
+        renderer.setMaterial(
+            Mat.snowShadow.rawValue,
+            color: SIMD4(0.58, 0.68, 0.85, 1),
+            specular: 0.1, exponent: 8)
         renderer.setMaterial(
             Mat.socket.rawValue,
             color: SIMD4(0.22, 0.22, 0.24, 1),
             specular: 0.4, exponent: 24)
+        // Falling flakes: day white with a
+        // blue-grey shaded face, night warm
+        // white as if catching the bulb light,
+        // kept dim so it never glares.
+        renderer.setMaterial(
+            Mat.flake.rawValue,
+            color: dark
+                ? SIMD4(1, 0.93, 0.84, 1)
+                : SIMD4(1, 1, 1, 1),
+            specular: 0.2, exponent: 10)
+        renderer.setMaterial(
+            Mat.flakeShade.rawValue,
+            color: dark
+                ? SIMD4(0.82, 0.75, 0.66, 1)
+                : SIMD4(0.70, 0.81, 0.95, 1),
+            specular: 0.1, exponent: 8)
 
         // Stable per-key order for material ids.
         let sorted = keyFrames.sorted {
@@ -392,27 +482,69 @@ final class ChristmasSceneView: UIView {
                 let mounds = ChristmasMath.snowMounds(
                     seed: seed, density: density,
                     thickness: thickness)
-                for mound in mounds {
-                    let node = renderer.root.add(
+                if !mounds.isEmpty {
+                    // Soft contact shadow on the
+                    // cap face under the pile.
+                    let shadow = renderer.root.add(
                         MetalNode(
-                            geo: .sphere,
-                            mat: Mat.snow.rawValue))
+                            geo: .disc,
+                            mat: Mat.snowShadow
+                                .rawValue))
+                    shadow.pos = SIMD3(
+                        wx(frame.midX),
+                        wy(frame.minY + 9), 3)
+                    shadow.scale = SIMD3(
+                        Float(spread) * 0.52,
+                        8, 1)
+                    shadow.alpha = 0.5
+                    shadow.shade = .glow
+                }
+                for mound in mounds {
+                    // Three stacked spheres per
+                    // mound: wide blue-grey base,
+                    // body, bright cap -- a real
+                    // fluffy pile 8-12pt tall on
+                    // the top edge, glyph centre
+                    // left clear.
                     let rx = Float(
                         mound.radiusFrac
                             * Double(spread))
                     let h = Float(mound.height)
-                    let pos = SIMD3<Float>(
-                        wx(frame.midX + CGFloat(
-                            mound.xFrac
-                                * Double(spread))),
-                        wy(frame.minY + 3),
-                        6)
-                    let scale = SIMD3<Float>(
-                        rx, h, rx * 0.72)
-                    node.pos = pos
-                    node.scale = scale
-                    entry.mounds.append(node)
-                    entry.moundBase.append((pos, scale))
+                    let cx = wx(frame.midX + CGFloat(
+                        mound.xFrac
+                            * Double(spread)))
+                    let layers: [(
+                        mat: Int, wide: Float,
+                        tall: Float, lift: Float
+                    )] = [
+                        (Mat.snowShadow.rawValue,
+                         1.0, 0.55, 0),
+                        (Mat.snow.rawValue,
+                         0.74, 0.52, 0.48),
+                        (Mat.snow.rawValue,
+                         0.46, 0.44, 0.88),
+                    ]
+                    for layer in layers {
+                        let node = renderer.root.add(
+                            MetalNode(
+                                geo: .sphere,
+                                mat: layer.mat))
+                        let pos = SIMD3<Float>(
+                            cx,
+                            wy(frame.minY + 2
+                                - CGFloat(
+                                    h * layer.lift)),
+                            7)
+                        let scale = SIMD3<Float>(
+                            rx * layer.wide,
+                            h * layer.tall,
+                            rx * layer.wide * 0.72)
+                        node.pos = pos
+                        node.scale = scale
+                        entry.mounds.append(node)
+                        entry.moundBase.append(
+                            (pos, scale))
+                    }
                 }
             }
 
@@ -437,30 +569,50 @@ final class ChristmasSceneView: UIView {
                 renderer.setMaterial(
                     matId, color: rgba,
                     specular: 0.9, exponent: 64)
-                let cx = frame.maxX - 8
+                let cx = frame.maxX - 10
                 let socket = renderer.root.add(
                     MetalNode(
                         geo: .cylinder,
                         mat: Mat.socket.rawValue))
                 socket.pos = SIMD3(
                     wx(cx), wy(frame.minY + 3), 7)
-                socket.scale = SIMD3(1.9, 3.2, 1.9)
+                socket.scale = SIMD3(2.6, 4.2, 2.6)
                 let bulb = renderer.root.add(
                     MetalNode(geo: .sphere, mat: matId))
                 bulb.pos = SIMD3(
-                    wx(cx), wy(frame.minY + 10), 8)
-                bulb.scale = SIMD3(3.1, 3.9, 3.1)
-                bulb.alpha = 0.62
+                    wx(cx), wy(frame.minY + 12), 9)
+                // ~9pt diameter bulb (was ~6pt at
+                // 0.62 alpha: a coloured speck on
+                // device), near-opaque.
+                bulb.scale = SIMD3(4.6, 5.6, 4.6)
+                bulb.alpha = 0.88
                 entry.bulb = bulb
+                // Standing halo so the bulb reads
+                // as a light source at rest.
+                let halo = renderer.root.add(
+                    MetalNode(geo: .disc, mat: matId))
+                halo.pos = SIMD3(
+                    wx(cx), wy(frame.minY + 12),
+                    5 + Float(index) * 0.02)
+                halo.scale = SIMD3(16, 16, 1)
+                halo.alpha = 0.4
+                halo.shade = .glow
+                entry.halo = halo
                 let glow = renderer.root.add(
                     MetalNode(geo: .disc, mat: matId))
-                let radius = Float(
-                    min(frame.width, 46) * 0.95)
+                // Whole-key wash: disc centred on
+                // the key, radius covering the
+                // full cap (was centred on the
+                // bulb corner and fell off before
+                // reaching the glyph).
+                let radius = Float(min(
+                    max(frame.width, frame.height)
+                        * 0.95, 64))
                 // Stagger depth per key so
                 // overlapping glows blend instead
                 // of depth-rejecting each other.
                 glow.pos = SIMD3(
-                    wx(cx), wy(frame.minY + 12),
+                    wx(frame.midX), wy(frame.midY),
                     4 + Float(index) * 0.02)
                 glow.scale = SIMD3(radius, radius, 1)
                 glow.alpha = 0
@@ -471,18 +623,86 @@ final class ChristmasSceneView: UIView {
             entries[id] = entry
         }
 
+        // Instance budget: static decor is
+        // placed; flakes and the burst pool
+        // split what remains under the ceiling
+        // (over it the renderer drops the whole
+        // frame, so this is a hard budget).
+        let staticCount = renderer.root.children
+            .filter { $0.geo != nil }.count
+        let budget = ChristmasMath.snowfallBudget(
+            staticCount: staticCount,
+            ceiling: MetalSceneRenderer
+                .maxInstances)
+
+        // Falling snowfall: three depth lanes
+        // of soft discs flipping about their
+        // horizontal axis (tick drives them;
+        // positions are a pure function of
+        // time, wrapping at the bounds).
+        if snowfallWanted, budget.flakes > 0 {
+            let specs = ChristmasMath
+                .snowfallFlakes(total: budget.flakes)
+            for spec in specs {
+                let node = renderer.root.add(
+                    MetalNode(
+                        geo: .disc,
+                        mat: spec.shaded
+                            ? Mat.flakeShade.rawValue
+                            : Mat.flake.rawValue))
+                let radius = Float(spec.diameter) / 2
+                node.scale = SIMD3(radius, radius, 1)
+                node.shade = .glow
+                flakeNodes.append((node, spec))
+            }
+            updateFlakes(CACurrentMediaTime())
+        }
+
         // Particle pool: fixed nodes, reused for
         // every burst, no per-press allocation.
         // Inactive particles carry no geometry so
-        // they cost no instance.
+        // they cost no instance; the pool size
+        // is the budget remainder so a burst
+        // storm can never push the frame over
+        // the instance ceiling either.
         if snowOn {
-            for _ in 0..<240 {
+            for _ in 0..<budget.particlePool {
                 let node = renderer.root.add(
                     MetalNode())
                 node.mat = Mat.particle.rawValue
                 node.alpha = 0
                 particlePool.append(node)
             }
+        }
+    }
+
+    /// Place every flake for time `now`.
+    /// Flip is a real rotation about the
+    /// horizontal axis (the disc foreshortens
+    /// edge-on) and alpha follows the flip
+    /// brightness, so flakes flash and dim
+    /// as they tumble.
+    private func updateFlakes(
+        _ now: CFTimeInterval
+    ) {
+        let width = Double(bounds.width)
+        let height = Double(bounds.height)
+        let dim = KeyStyle.darkMode ? 0.82 : 1.0
+        for (node, spec) in flakeNodes {
+            let state = ChristmasMath.flakeState(
+                spec, time: now,
+                width: width, height: height)
+            let lane = ChristmasMath
+                .flakeLanes[spec.lane]
+            node.pos = SIMD3(
+                wx(CGFloat(state.x)),
+                wy(CGFloat(state.y)),
+                Float(lane.z))
+            node.eulerX = Float(state.flip)
+            node.eulerZ = Float(state.spinAngle)
+            let alpha = lane.alpha
+                * state.brightness * dim
+            node.alpha = Float(alpha)
         }
     }
 
@@ -537,7 +757,7 @@ final class ChristmasSceneView: UIView {
             burstCount[id] = burst
             let specs = ChristmasMath.burstParticles(
                 seed: entry.seed, burst: burst,
-                count: 14)
+                count: 30)
             let spread = Double(
                 min(frame.width, 110))
             for spec in specs {
@@ -557,9 +777,9 @@ final class ChristmasSceneView: UIView {
                 let origin = SIMD3<Float>(
                     wx(frame.midX + CGFloat(
                         spec.dx * spread)),
-                    wy(frame.minY + 2
+                    wy(frame.minY - 2
                         + CGFloat(spec.dy)),
-                    9)
+                    10)
                 node.pos = origin
                 let r = Float(spec.radius)
                 node.scale = SIMD3(r, r, r)
@@ -576,6 +796,15 @@ final class ChristmasSceneView: UIView {
     /// Returns true while anything still moves.
     private func tick(_ now: CFTimeInterval) -> Bool {
         var active = false
+
+        // Snowfall is continuous while wanted:
+        // the link stays up at 30fps (set in
+        // ensureEngine) and flakes wrap by
+        // pure time function, no allocation.
+        if !flakeNodes.isEmpty {
+            active = true
+            updateFlakes(now)
+        }
 
         if !particles.isEmpty {
             active = true
@@ -598,7 +827,7 @@ final class ChristmasSceneView: UIView {
         }
 
         waves = waves.filter {
-            now - $0.start < 1.6
+            now - $0.start < 2.2
         }
         if !waves.isEmpty {
             active = true
@@ -619,7 +848,7 @@ final class ChristmasSceneView: UIView {
                         - ChristmasMath.waveDelay(
                             distance: dist)
                     if age < 0 { continue }
-                    let u = age / 0.85
+                    let u = age / 1.15
                     if u > 1 { continue }
                     let strength = ChristmasMath
                         .waveStrength(distance: dist)
@@ -630,17 +859,27 @@ final class ChristmasSceneView: UIView {
                                 .glowEnvelope(u))
                 }
                 let f = Float(level)
-                bulb.alpha = 0.62 + 0.38 * min(f / 0.65, 1)
-                let pulse = 1 + 0.28 * min(f / 0.65, 1)
+                let norm = min(f / 0.95, 1)
+                bulb.alpha = 0.88 + 0.12 * norm
+                let pulse = 1 + 0.45 * norm
                 bulb.scale = SIMD3(
-                    3.1 * pulse, 3.9 * pulse,
-                    3.1 * pulse)
-                // Middle strength: pressed key peak
-                // glow alpha ~0.42, neighbours fall
-                // off by ring, never a full wash.
-                glow.alpha = 0.65 * f
+                    4.6 * pulse, 5.6 * pulse,
+                    4.6 * pulse)
+                if let halo = entry.halo {
+                    halo.alpha = 0.4 + 0.5 * norm
+                    let hr = 16 + 10 * norm
+                    halo.scale = SIMD3(hr, hr, 1)
+                }
+                // Middle-strong (user 2026-12-31:
+                // wave was invisible; 1.0.129 too
+                // strong / 1.0.130 too weak, take
+                // middle leaning strong): pressed
+                // key whole-cap wash peaks ~0.86
+                // alpha at centre, neighbours lit
+                // ring by ring, far floor visible.
+                glow.alpha = 0.9 * f
                 let grow = entry.glowRadius
-                    * (0.55 + 0.45 * min(f / 0.65, 1))
+                    * (0.6 + 0.4 * norm)
                 glow.scale = SIMD3(grow, grow, 1)
             }
 
@@ -650,10 +889,10 @@ final class ChristmasSceneView: UIView {
                 let current = pileScale[id] ?? 1
                 var next = current
                 if pressedKeys.contains(id) {
-                    next = max(0.45, current - 0.09)
+                    next = max(0.28, current - 0.12)
                 } else if let released =
                     releaseTime[id] {
-                    let u = (now - released) / 0.9
+                    let u = (now - released) / 1.4
                     next = ChristmasMath
                         .pileRecovery(u)
                     if u >= 1 {
@@ -676,8 +915,7 @@ final class ChristmasSceneView: UIView {
                             base.pos.x,
                             base.pos.y
                                 - base.scale.y
-                                    * Float(1 - next)
-                                    * 0.5,
+                                    * Float(1 - next),
                             base.pos.z)
                     }
                 }

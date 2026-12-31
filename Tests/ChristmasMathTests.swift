@@ -36,11 +36,13 @@ final class ChristmasMathTests: XCTestCase {
                 seed: seed, density: 1,
                 thickness: 6)
             XCTAssertTrue(
-                (2...4).contains(mounds.count))
+                (3...5).contains(mounds.count))
             for mound in mounds {
                 XCTAssertGreaterThan(mound.height, 0)
+                XCTAssertGreaterThanOrEqual(
+                    mound.height, 5.0)
                 XCTAssertLessThanOrEqual(
-                    mound.height, 7.0)
+                    mound.height, 13.0)
                 XCTAssertTrue(
                     abs(mound.xFrac) <= 0.45)
                 XCTAssertGreaterThan(
@@ -80,19 +82,19 @@ final class ChristmasMathTests: XCTestCase {
         let seed = ChristmasMath.seed(
             title: "H", width: 36)
         let specs = ChristmasMath.burstParticles(
-            seed: seed, burst: 1, count: 14)
-        XCTAssertEqual(specs.count, 14)
+            seed: seed, burst: 1, count: 30)
+        XCTAssertEqual(specs.count, 30)
         for spec in specs {
-            XCTAssertTrue(abs(spec.dx) <= 0.36)
+            XCTAssertTrue(abs(spec.dx) <= 0.42)
             XCTAssertGreaterThan(spec.vy, 0)
             XCTAssertTrue(
-                (0.38...0.58).contains(spec.life))
+                (0.55...0.85).contains(spec.life))
             XCTAssertTrue(
-                (0.9...2.3).contains(spec.radius))
+                (1.8...3.6).contains(spec.radius))
         }
         // A later burst on the same key differs.
         let again = ChristmasMath.burstParticles(
-            seed: seed, burst: 2, count: 14)
+            seed: seed, burst: 2, count: 30)
         XCTAssertNotEqual(
             specs.map(\.vx), again.map(\.vx))
     }
@@ -148,13 +150,13 @@ final class ChristmasMathTests: XCTestCase {
         // faint floor, never negative.
         XCTAssertEqual(
             ChristmasMath.waveStrength(distance: 0),
-            0.65, accuracy: 0.001)
+            0.95, accuracy: 0.001)
         XCTAssertLessThan(
             ChristmasMath.waveStrength(distance: 120),
             ChristmasMath.waveStrength(distance: 0))
         XCTAssertEqual(
             ChristmasMath.waveStrength(distance: 900),
-            0.08, accuracy: 0.001)
+            0.14, accuracy: 0.001)
         // Envelope: dark, rise, hold, fade.
         XCTAssertEqual(
             ChristmasMath.glowEnvelope(0),
@@ -170,10 +172,121 @@ final class ChristmasMathTests: XCTestCase {
                 && ChristmasMath.glowEnvelope(0.7) < 1)
     }
 
+    func testSnowfall_lanesAndPopulation() {
+        let flakes = ChristmasMath.snowfallFlakes()
+        XCTAssertEqual(
+            flakes.count,
+            ChristmasMath.snowfallCount)
+        XCTAssertTrue((90...140).contains(flakes.count))
+        let lanes = ChristmasMath.flakeLanes
+        XCTAssertEqual(lanes.count, 3)
+        // Depth gradient: near flakes bigger,
+        // faster, more translucent than far.
+        XCTAssertGreaterThan(
+            lanes[2].diameterLo, lanes[0].diameterHi)
+        XCTAssertGreaterThan(
+            lanes[2].speedLo, lanes[0].speedHi)
+        XCTAssertLessThan(lanes[2].alpha, lanes[0].alpha)
+        XCTAssertTrue(
+            (10...16).contains(lanes[2].diameterLo))
+        XCTAssertTrue(
+            (3...6).contains(lanes[0].diameterHi))
+        var perLane = [0, 0, 0]
+        for flake in flakes {
+            perLane[flake.lane] += 1
+            let lane = lanes[flake.lane]
+            XCTAssertTrue(
+                (lane.diameterLo...lane.diameterHi)
+                    .contains(flake.diameter))
+            XCTAssertTrue(
+                (lane.speedLo...lane.speedHi)
+                    .contains(flake.speed))
+            XCTAssertTrue(
+                (0...1).contains(flake.xFrac))
+            XCTAssertTrue(
+                (0...1).contains(flake.yFrac))
+        }
+        XCTAssertTrue(perLane.allSatisfy { $0 > 0 })
+        XCTAssertGreaterThan(perLane[0], perLane[2])
+        // Scaled population keeps the sum exact.
+        XCTAssertEqual(
+            ChristmasMath.snowfallFlakes(total: 74)
+                .count, 74)
+        XCTAssertEqual(
+            ChristmasMath.snowfallFlakes(total: 0)
+                .count, 0)
+        // Deterministic: same specs every call.
+        let again = ChristmasMath.snowfallFlakes()
+        XCTAssertEqual(
+            flakes.map(\.diameter),
+            again.map(\.diameter))
+    }
+
+    func testFlakeState_wrapsAndFlips() {
+        let flakes = ChristmasMath.snowfallFlakes()
+        for flake in flakes {
+            for t in [0.0, 3.7, 41.0, 1000.0] {
+                let state = ChristmasMath.flakeState(
+                    flake, time: t,
+                    width: 390, height: 260)
+                // Wrapped inside bounds + margin
+                // (sway may push x a little past).
+                XCTAssertTrue(
+                    state.y >= -24 && state.y <= 284)
+                XCTAssertTrue(
+                    state.x >= -48 && state.x <= 438)
+                XCTAssertTrue(
+                    (0.62...1.0)
+                        .contains(state.brightness))
+            }
+            // Falls: later sample lower or wrapped
+            // back to the top, never sideways-only.
+            let a = ChristmasMath.flakeState(
+                flake, time: 10,
+                width: 390, height: 260)
+            let b = ChristmasMath.flakeState(
+                flake, time: 11,
+                width: 390, height: 260)
+            XCTAssertTrue(
+                b.y > a.y || b.y < 0)
+            if b.y > a.y {
+                XCTAssertEqual(
+                    b.y - a.y, flake.speed,
+                    accuracy: 0.001)
+            }
+        }
+    }
+
+    func testSnowfallBudget_neverOverCeiling() {
+        for staticCount in [0, 136, 300, 500, 544,
+                            618, 700, 768] {
+            let budget = ChristmasMath
+                .snowfallBudget(
+                    staticCount: staticCount,
+                    ceiling: 768)
+            XCTAssertLessThanOrEqual(
+                staticCount + budget.flakes
+                    + budget.particlePool,
+                768)
+            XCTAssertGreaterThanOrEqual(
+                budget.flakes, 0)
+            XCTAssertGreaterThanOrEqual(
+                budget.particlePool, 0)
+        }
+        // Typical day scene: full population.
+        let typical = ChristmasMath.snowfallBudget(
+            staticCount: 300, ceiling: 768)
+        XCTAssertEqual(
+            typical.flakes,
+            ChristmasMath.snowfallCount)
+        XCTAssertGreaterThanOrEqual(
+            typical.particlePool, 150)
+    }
+
     func testPileRecovery_smoothNoPop() {
         XCTAssertEqual(
             ChristmasMath.pileRecovery(0),
-            0.45, accuracy: 0.001)
+            0.28, accuracy: 0.001)
         XCTAssertEqual(
             ChristmasMath.pileRecovery(1),
             1, accuracy: 0.001)

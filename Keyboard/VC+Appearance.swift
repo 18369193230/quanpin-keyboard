@@ -54,14 +54,72 @@ extension KeyboardViewController {
             || !(panel == .letters || panel == .numbers)
     }
 
+    /// Christmas decor theme up (same gate
+    /// the 3D scene uses).
+    var christmasThemed: Bool {
+        KeyStyle.hasDecor && !KeyStyle.typewriter
+            && (KeyStyle.decor("snow") != nil
+                || KeyStyle.decor("bulb") != nil)
+    }
+
+    /// True while a visible Christmas scene
+    /// is actually rendering 3D snowfall.
+    /// Hidden panels do not count: their snow
+    /// is not on screen.
+    func christmasSnowfall3DActive() -> Bool {
+        var found = false
+        func walk(_ view: UIView) {
+            if found || view.isHidden { return }
+            if let christmas = view
+                as? ChristmasSceneView,
+               christmas.snowfall3DActive {
+                found = true
+                return
+            }
+            view.subviews.forEach(walk)
+        }
+        walk(view)
+        return found
+    }
+
+    /// Pause/resume every Christmas scene
+    /// (letters + nine-grid overlays) with
+    /// the 2D falling layer. Change-guarded:
+    /// callers run per keystroke.
+    func setChristmasPaused(_ paused: Bool) {
+        guard paused != christmasSnowPaused
+        else { return }
+        christmasSnowPaused = paused
+        func walk(_ view: UIView) {
+            if let christmas = view
+                as? ChristmasSceneView {
+                christmas.setPaused(paused)
+            }
+            view.subviews.forEach(walk)
+        }
+        walk(view)
+    }
+
     func applyLeavesSetting() {
-        leavesView.setStyle(.saved)
         // Typewriter theme: falling leaves are
         // forbidden, even if already enabled
         // before switching (user 2026-12-30).
+        // Christmas: falling snow runs in the
+        // 3D scene when it is up; the 2D layer
+        // hides then (no double snow) and
+        // carries the snowfall in snow style
+        // whenever 3D is not up, so fallback
+        // never means no snow (2026-12-31).
         if Settings.fallingLeaves
             && !KeyStyle.typewriter {
-            leavesView.start()
+            if christmasThemed
+                && christmasSnowfall3DActive() {
+                leavesView.stop()
+            } else {
+                leavesView.setStyle(
+                    christmasThemed ? .snow : .saved)
+                leavesView.start()
+            }
         } else {
             leavesView.stop()
         }

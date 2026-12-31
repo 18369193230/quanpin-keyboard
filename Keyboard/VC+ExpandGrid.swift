@@ -297,6 +297,11 @@ extension KeyboardViewController {
         leavesView.setPaused(
             show || !(panel == .letters
                       || panel == .numbers))
+        // 3D snowfall pauses with it (change-
+        // guarded inside; this runs per
+        // keystroke).
+        setChristmasPaused(
+            show || panel != .letters)
         // Expanded grid must be frontmost on EVERY refresh, not
         // only when the signature changes: the expand marker was
         // brought to front above, and leaving it over the collapse
