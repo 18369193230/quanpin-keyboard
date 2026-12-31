@@ -132,14 +132,13 @@ final class ChristmasSceneView: UIView {
     /// falling decor; typewriter forbids it
     /// via `themed` already).
     private var snowfallWanted: Bool {
-        // Night ambient snow is carried
-        // by the front 2D falling layer
-        // (user 2026-12-31: falling-leaves
-        // style snow at night); this scene
-        // sits behind the caps at night,
-        // so 3D flakes would hide.
-        themed && Settings.fallingLeaves
-            && !KeyStyle.darkMode
+        // Ambient falling decor is its own
+        // effect, independent of theme
+        // (user 2026-12-31): the front
+        // falling layer carries it in every
+        // theme, so this scene builds no
+        // ambient flakes of its own.
+        false
     }
 
     /// True only while flakes are actually
@@ -344,13 +343,13 @@ final class ChristmasSceneView: UIView {
     }
 
     private func layoutSignature() -> Int {
-        // Dark mode, falling-snow switch and
-        // pack snow params/version all rebuild.
+        // Dark mode and pack snow
+        // params/version rebuild. Falling
+        // decor is independent, not here.
         let snow = KeyStyle.decor("snow")
         var values = [
             Int(bounds.width), Int(bounds.height),
             KeyStyle.darkMode ? 1 : 0,
-            Settings.fallingLeaves ? 1 : 0,
             Int((snow?.param("density", 0.62)
                 ?? 0) * 100),
             Int((snow?.param("thickness", 6)

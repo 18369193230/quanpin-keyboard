@@ -97,31 +97,16 @@ extension KeyboardViewController {
     }
 
     func applyLeavesSetting() {
-        // Typewriter theme: falling leaves are
-        // forbidden, even if already enabled
-        // before switching (user 2026-12-30).
-        // Christmas: falling snow runs in the
-        // 3D scene when it is up; the 2D layer
-        // hides then (no double snow) and
-        // carries the snowfall in snow style
-        // whenever 3D is not up, so fallback
-        // never means no snow (2026-12-31).
-        // Christmas night: ambient falling
-        // snow runs on this front layer
-        // (user 2026-12-31); the 3D scene
-        // is behind the caps at night and
-        // its flakes stay off, so no
-        // double snow.
-        if Settings.fallingLeaves
-            && !KeyStyle.typewriter {
-            if christmasThemed
-                && christmasSnowfall3DActive() {
-                leavesView.stop()
-            } else {
-                leavesView.setStyle(
-                    christmasThemed ? .snow : .saved)
-                leavesView.start()
-            }
+        // Falling decor is its own effect,
+        // independent of theme (user
+        // 2026-12-31): the switch and the
+        // saved style (snow included) apply
+        // in every theme, day and night.
+        // No theme forces, replaces or
+        // forbids it.
+        if Settings.fallingLeaves {
+            leavesView.setStyle(.saved)
+            leavesView.start()
         } else {
             leavesView.stop()
         }
