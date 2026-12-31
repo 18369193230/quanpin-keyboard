@@ -1,34 +1,36 @@
 import Foundation
 
 /// Pure linkage math for the typewriter
-/// mechanism, kept in Shared so the comb
-/// placement, nearest-hairpin mapping, vertical
-/// rod segmentation, multi-finger reference
-/// counts and press/release curves are
-/// unit-testable (the Metal scene itself lives
-/// in the keyboard target and can only be
-/// verified by CI compile + device).
+/// mechanism, kept in Shared so the strip
+/// placement, S-bend shape, nearest-strip
+/// mapping, shaft rotation, link endpoints,
+/// multi-finger reference counts and
+/// press/release curves are unit-testable
+/// (the Metal scene itself lives in the
+/// keyboard target and can only be verified
+/// by CI compile + device).
 ///
-/// Layout (user reference videos, 2026-12-31):
-/// every rod is vertical and parallel -- zero
-/// diagonals, zero crossings. A comb of thin
-/// hairpin rods (inverted U: two legs + small
-/// bend) stands in the W-O band and hangs the
-/// full height behind the caps; every key owns
-/// one vertical rod from under its cap to the
-/// bottom strip. Pressing a key sinks its own
-/// rod and lifts the nearest hairpin.
+/// Structure (user-corrected 2026-12-31):
+/// 17 flat metal strips stand vertical and
+/// parallel in the W-O band, heads resting in
+/// front of dark slot holes, feet riding one
+/// common transverse shaft hidden behind the
+/// space row. Each key stem drives the
+/// nearest strip through a short middle link;
+/// the strip rotates rigidly about the shaft
+/// and its head arcs out of the slot toward
+/// the viewer. No hairpins, no fan, no
+/// segmented hinges.
 enum TypewriterLeverMath {
-    /// Hairpin count in the comb (reference:
-    /// about 17 across the W-O band).
+    /// Flat strip count in the band (reference:
+    /// about 17 across W-O).
     static let combCount = 17
 
-    /// Comb hairpin centre x positions: evenly
-    /// spaced from bandStart to bandEnd
-    /// inclusive (the W and O key centres), so
-    /// the comb sits in the middle band exactly
-    /// like the reference, never reaching the
-    /// edge keys.
+    /// Strip centre x positions: evenly spaced
+    /// from bandStart to bandEnd inclusive (the
+    /// W and O key centres), so the strips sit
+    /// in the middle band exactly like the
+    /// reference, never reaching the edge keys.
     static func combCenters(
         count: Int, bandStart: Double,
         bandEnd: Double
@@ -44,12 +46,12 @@ enum TypewriterLeverMath {
         }
     }
 
-    /// Index of the hairpin nearest to a key
-    /// centre x: the one that lifts when the key
-    /// is pressed. Edge keys (Q/P, shift, enter)
-    /// clamp to the band-end hairpins; ties go
-    /// to the left hairpin so the mapping is
-    /// stable. Nil when the comb is empty.
+    /// Index of the strip nearest to a key
+    /// centre x: the one its link drives. Edge
+    /// keys (Q/P, shift, enter) clamp to the
+    /// band-end strips; ties go to the left
+    /// strip so the mapping is stable. Nil when
+    /// the band is empty.
     static func nearestCombIndex(
         x: Double, centers: [Double]
     ) -> Int? {
@@ -66,50 +68,113 @@ enum TypewriterLeverMath {
         return best
     }
 
-    /// Vertical rod segmentation in view points
-    /// (y down): split [topY, bottomY] at every
-    /// row-gap centre strictly inside, so hinge
-    /// joints land in the visible gaps between
-    /// cap rows and no segment is an over-long
-    /// plank (any piece still longer than 64pt
-    /// is halved). Returns (y0, y1) pieces top
-    /// to bottom, contiguous: the rod reads as
-    /// one line at rest, joints only mark the
-    /// segment boundaries.
-    static func verticalSegments(
-        topY: Double, bottomY: Double,
-        gapYs: [Double]
-    ) -> [(y0: Double, y1: Double)] {
-        guard bottomY > topY else { return [] }
-        var cuts: [Double] = [topY]
-        for gapY in gapYs.sorted()
-        where gapY > topY + 6 && gapY < bottomY - 6 {
-            cuts.append(gapY)
-        }
-        cuts.append(bottomY)
-        var pieces: [(y0: Double, y1: Double)] = []
-        for i in 1..<cuts.count {
-            let start = cuts[i - 1]
-            let end = cuts[i]
-            let length = end - start
-            let count = max(
-                1, Int((length / 64).rounded(.up)))
-            let step = length / Double(count)
-            for j in 0..<count {
-                let y0 = start + step * Double(j)
-                let y1 = j == count - 1
-                    ? end : y0 + step
-                pieces.append((y0, y1))
+    /// S-bend centreline of one flat strip in
+    /// view points (y down), head to foot:
+    /// (xOffset from strip centre, y). The two
+    /// subtle bends are the strip's own shape
+    /// (reference), offsetting the mid body by
+    /// ~2.2pt so it clears the cap rows while
+    /// head and foot stay on the strip axis.
+    static func stripPoints(
+        topY: Double, pivotY: Double
+    ) -> [(x: Double, y: Double)] {
+        let h = max(pivotY - topY, 1)
+        let bend: Double = 2.2
+        let y1 = topY + h * 0.38
+        let y2 = topY + h * 0.52
+        let y3 = topY + h * 0.72
+        let y4 = topY + h * 0.86
+        return [
+            (x: 0, y: topY),
+            (x: 0, y: y1),
+            (x: bend, y: y2),
+            (x: bend, y: y3),
+            (x: 0, y: y4),
+            (x: 0, y: pivotY),
+        ]
+    }
+
+    /// Strip centreline x offset at a view y
+    /// (linear between S-bend points), so a
+    /// link attach point lands on the strip
+    /// body wherever it joins.
+    static func stripOffsetX(
+        atY y: Double, topY: Double,
+        pivotY: Double
+    ) -> Double {
+        let points = stripPoints(
+            topY: topY, pivotY: pivotY)
+        guard let first = points.first,
+              let last = points.last
+        else { return 0 }
+        if y <= first.y { return first.x }
+        if y >= last.y { return last.x }
+        for i in 1..<points.count {
+            let a = points[i - 1]
+            let b = points[i]
+            if y <= b.y {
+                let span = b.y - a.y
+                guard span > 0 else { return b.x }
+                let t = (y - a.y) / span
+                return a.x + (b.x - a.x) * t
             }
         }
-        return pieces
+        return last.x
+    }
+
+    /// Shaft rotation for press travel k
+    /// (0 rest, 1 pressed): rigid strip about
+    /// the horizontal shaft axis. ~0.085 rad
+    /// brings a head ~210pt above the shaft
+    /// ~18pt toward the viewer -- out of its
+    /// slot, not a plank slide.
+    static func pivotAngle(k: Double) -> Double {
+        let maxAngle: Double = 0.085
+        return maxAngle * k
+    }
+
+    /// Head arc for a point `height` above the
+    /// shaft at press travel k: z toward the
+    /// viewer and dy downward in view points
+    /// (the arc's own drop; the scene adds a
+    /// touch of lift so the head still rises).
+    static func headArc(
+        height: Double, k: Double
+    ) -> (z: Double, dy: Double) {
+        let angle = pivotAngle(k: k)
+        let z = height * sin(angle)
+        let dy = height * (1 - cos(angle))
+        return (z: z, dy: dy)
+    }
+
+    /// Middle-link endpoints under press: a is
+    /// the key-stem end (sinks 3pt with the
+    /// key), b is the strip attach point riding
+    /// the shaft rotation (y drops on the arc,
+    /// z comes toward the viewer). View points,
+    /// y down; b.z is toward the viewer.
+    static func linkEndpoints(
+        stemEnd: (x: Double, y: Double),
+        attach: (x: Double, y: Double),
+        pivotY: Double,
+        keyK: Double, stripK: Double
+    ) -> (a: (x: Double, y: Double),
+          b: (x: Double, y: Double, z: Double)) {
+        let a = (x: stemEnd.x,
+                 y: stemEnd.y + 3 * keyK)
+        let height = pivotY - attach.y
+        let arc = headArc(height: height, k: stripK)
+        let b = (x: attach.x,
+                 y: attach.y + arc.dy - 1.5 * stripK,
+                 z: arc.z)
+        return (a: a, b: b)
     }
 
     /// Press travel k: 0 rest, 1 pressed.
     /// Ease-out-back with a slight overshoot
-    /// (peak ~1.03) so the hairpin rises,
-    /// settles into place, and never snaps
-    /// stiffly.
+    /// (peak ~1.03) so the strip head comes
+    /// out of its slot, settles, and never
+    /// snaps stiffly.
     static func pressK(_ u: Double) -> Double {
         let t = min(max(u, 0), 1)
         let c1 = 0.9
@@ -119,54 +184,19 @@ enum TypewriterLeverMath {
     }
 
     /// Release travel k from 1 back to 0 with a
-    /// small spring overshoot below 0 (the rod
-    /// dips a touch past rest, then settles).
-    /// Damped cosine: k(0)=1, k(1)=0, min ~-0.14.
+    /// small spring overshoot below 0 (the head
+    /// dips a touch past rest into its slot,
+    /// then settles). Damped cosine: k(0)=1,
+    /// k(1)=0, min ~-0.14.
     static func releaseK(_ u: Double) -> Double {
         let t = min(max(u, 0), 1)
         return cos(t * Double.pi * 1.15)
             * pow(1 - t, 1.5)
     }
-
-    /// Phase lag per segment: segment 0 (foot)
-    /// leads, each higher segment starts 7% of
-    /// the animation later, and the top segment
-    /// still finishes exactly at u=1. The press
-    /// travels up the rod as a wave instead of
-    /// the whole rod moving as one plank.
-    static func segmentPhase(
-        _ u: Double, segment: Int, count: Int
-    ) -> Double {
-        guard count > 1 else {
-            return min(max(u, 0), 1)
-        }
-        let lagPer = 0.07
-        let lag = lagPer * Double(segment)
-        let total = lagPer * Double(count - 1)
-        let v = (u - lag) / (1 - total)
-        return min(max(v, 0), 1)
-    }
-
-    /// Angle share per segment, foot-heavy: the
-    /// lower segments flex most, the top segment
-    /// least, shares sum to 1.
-    static func segmentWeights(
-        count: Int
-    ) -> [Double] {
-        guard count > 0 else { return [] }
-        guard count > 1 else { return [1] }
-        var raw: [Double] = []
-        for i in 0..<count {
-            let f = Double(i) / Double(count - 1)
-            raw.append(1 - 0.45 * f)
-        }
-        let sum = raw.reduce(0, +)
-        return raw.map { $0 / sum }
-    }
 }
 
-/// Reference counts for pressed keys/hairpins:
-/// two fingers mapping to one hairpin must not
+/// Reference counts for pressed keys/strips:
+/// two fingers mapping to one strip must not
 /// drop it when only one releases. press/release
 /// report whether the caller should start the
 /// press/release animation (count crossed

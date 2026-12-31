@@ -25,13 +25,13 @@
 }
 ```
 - `mechanism` 选内置渲染器：`typewriter`（圆键帽+连杆）/ `glass`（默认键帽换色）。主题包只带数据不带代码；新形状/新动效仍需发版加渲染器。
-- palette 键：body/cap/glyph/metal/rod/holeRod/wall/delete，夜间变体加 `Dark` 后缀，缺失时夜间沿用白天值，未给的键用内置配色。`holeRod` 是空格弹簧圈/铆钉的亮钢色。打字机机身昼夜都是浅灰（2026-12-31 参考视频：夜间黑帽+浅机身），包的 `bodyDark` 对打字机不生效、只读 `body`；删除键白天亮红、夜间深红。
-- `params` 几何参数（数字，0–100，缺失用内置预览值，2026-12-30 按效果图逐项量）：`rodWidth`1.6（细杆，代码钳制≤1.7，旧包粗杆值忽略）、`hairpinStart`/`hairpinSpacing` 已废弃不读（2026-12-31 参考视频 1:1：全部竖直平行杆，W–O 带约 17 根细发卡梳、顶部小弯头、无孔无斜线，旧包带了忽略）、`topInset`34（顶排上方发卡弯头区）、`bottomInset`44（空格弹簧区；按效果图比例行距约44pt、帽径约36pt，效果图行距约43pt/帽径约35.5pt）、`rowSpacing`8、`capGrow`0/`capShrink`2、`capHeight`36、`shadowOffsetY`4/`shadowRadius`6/`shadowOpacity`32/`shadowOpacityDark`45（键帽投影偏移/模糊半径 pt、不透明度百分比，按下按比例收影，2026-12-30 参数化）、`wallOffset`1.8（键帽侧壁厚度）。连杆/键帽/行距尺寸位置由此走推送，不再写死；新形状仍需发版。
+- palette 键：body/cap/glyph/metal/rod/holeRod/wall/delete，夜间变体加 `Dark` 后缀，缺失时夜间沿用白天值，未给的键用内置配色。`holeRod` 是空格铰链铆钉/连杆的亮钢色。打字机机身昼夜都是浅灰（2026-12-31 参考视频：夜间黑帽+浅机身），包的 `bodyDark` 对打字机不生效、只读 `body`；删除键白天亮红、夜间深红。
+- `params` 几何参数（数字，0–100，缺失用内置预览值）：`rodWidth`/`hairpinStart`/`hairpinSpacing` 已废弃不读（2026-12-31 定版：扁条宽约 5pt 写死、W–O 带 17 根竖直扁条，旧包带了忽略）、`topInset`34（顶排上方槽孔/杆头区）、`bottomInset`44（空格铰链区；按效果图比例行距约44pt、帽径约36pt）、`rowSpacing`8、`capGrow`0/`capShrink`2、`capHeight`36、`shadowOffsetY`4/`shadowRadius`6/`shadowOpacity`32/`shadowOpacityDark`45（键帽投影偏移/模糊半径 pt、不透明度百分比，按下按比例收影）、`wallOffset`1.8（键帽侧壁厚度）。新形状仍需发版。
 
 ## 打字机连杆引擎（2026-12-31，用户亲定加引擎）
 
-- `mechanism: typewriter` 的连杆是真 3D：自写 Metal 场景（`Keyboard/TypewriterMetal.swift`，实例化单位几何+Blinn 光照）在键帽下层，参考视频竖直布局（2026-12-31 用户亲定 1:1，推翻扇形斜杆/孔排）：全部杆竖直平行零交叉；W–O 带约 17 根细发卡杆（杆径约 1.6pt、两腿间距约 3.8pt、顶部小半圆弯头在 Q 行上方预留带），全高垂下穿过各行键帽背后、行间缝隙露段并分段加小铰链关节、末端钩脚落底部带；每键（字母/shift/删除/底栏）一根竖直杆从键帽正下方垂到底部带，边缘键杆在侧边缝隙全程可见不悬空；空格两组弹簧铰链。按下该键竖杆下压后退、离它最近的发卡杆整根上抬约 3pt 且弯头朝屏幕外 Z 轴抬出、铰链段脚先头后相位滞后，按下 0.17s 柔和曲线带轻微过冲、松手弹簧回弹；空格按下弹簧真压缩。活动杆永不画到键帽前面（场景整层在键帽下）。键帽、字形、触控几何不变。旧包 `hairpinStart`/`hairpinSpacing` 参数不再读取。
-- 内存：SceneKit 原型真机探针实测增量 +27–32MB（2026-12-31 日志：37.3→69.7MB、37.5→64.5MB，mallocInUse 只涨约 2MB，涨的是框架/GPU/IOSurface），超 >20MB 门，已整套换自写轻量 Metal：contentsScale 2、双 drawable、depth16、无 MSAA、无 shadow map（后平面影子几何）、实例缓冲几百实例，目标增量 <8MB。场景仅打字机主题激活时懒建，静止停渲染（动画期间才 CADisplayLink），PerfLog 探针 `typewriter3dBuildStart` / `typewriter3dFirstFrame` / `typewriter3dTeardown` 同名同口径复测。切走主题、内存警告/压力（`trimMemory(full:true)`）完整拆除并抑制重建 60 秒；隐藏拆树场景随之销毁；avail≤56MB、冷却期或 Metal/shader 初始化失败回退 2D 静态绘制（同一竖直发卡梳+竖杆+铰链点，弹簧静态），参数口径与 3D 一致。
+- `mechanism: typewriter` 的连杆是真 3D：自写 Metal 场景（`Keyboard/TypewriterMetal.swift`，实例化单位几何+Blinn 光照）在键帽下层，结构按 2026-12-31 用户逐条纠正定版（参考视频外观+真实打字机传力）：W–O 带 17 根独立金属扁条（宽约 5pt、厚约 2pt，非圆杆）竖直平行零交叉，杆身两道 subtle S 弯折（形状非分段铰链），杆头圆头贴在机身竖槽孔前（深色竖椭圆槽、槽比杆头高一截；无发卡回环、无孔沿圆环、无关节球）；扁条脚套在空格排后同一根公共横轴上，杆脚不露到空格排以下。每键键帽杆下垂约一行，经中间连杆（两头隐藏转轴，行间缝隙可见）顶推最近扁条；按下键帽杆下压、连杆随动摆转、扁条整根绕底部横轴转动，杆头沿弧线往屏幕外 Z 轴转出槽外并略上抬，按下 0.17s 柔和曲线带轻微过冲、松手 0.42s 弹簧落回槽里；多指同杆引用计数。空格下两组小铰链（安装板+两铆钉+中间连杆节+两侧扁条钩脚），按下同步下压摆动。活动杆永不画到键帽前面（场景整层在键帽下）。键帽、字形、触控几何不变。
+- 内存：SceneKit 原型真机探针实测增量 +27–32MB（2026-12-31 日志：37.3→69.7MB、37.5→64.5MB，mallocInUse 只涨约 2MB，涨的是框架/GPU/IOSurface），超 >20MB 门，已整套换自写轻量 Metal：contentsScale 2、双 drawable、depth16、无 MSAA、无 shadow map（后平面影子几何）、实例缓冲几百实例，目标增量 <8MB。场景仅打字机主题激活时懒建，静止停渲染（动画期间才 CADisplayLink），PerfLog 探针 `typewriter3dBuildStart` / `typewriter3dFirstFrame` / `typewriter3dTeardown` 同名同口径复测。切走主题、内存警告/压力（`trimMemory(full:true)`）完整拆除并抑制重建 60 秒；隐藏拆树场景随之销毁；avail≤56MB、冷却期或 Metal/shader 初始化失败回退 2D 静态绘制（同一槽孔+扁条+键帽杆/连杆+空格铰链组），参数口径与 3D 一致。
 - 主题包仍只带数据：palette/params 照常驱动 3D 材质颜色与几何参数，包格式不变。
 - 渲染器已抽共享件 `Keyboard/MetalScene.swift`（实例化单位几何+Blinn 管线+静止停渲染+拆除），打字机与圣诞共用，不平行再写一套。
 

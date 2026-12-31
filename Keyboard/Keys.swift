@@ -39,8 +39,8 @@ enum KeyStyle {
     /// is Liquid Glass; "typewriter" is the retro
     /// typewriter skin (round caps, metal ring,
     /// serif glyphs, red delete capsule, vertical
-    /// hairpin comb in the W-O band + one vertical
-    /// rod per key, real 3D linkage). Touch geometry
+    /// flat strips in the W-O band + stem/link per
+    /// key, real 3D linkage). Touch geometry
     /// never changes with theme.
     static var theme = "default"
     /// Downloaded theme pack for the current id,
@@ -175,8 +175,8 @@ enum KeyStyle {
     /// press is mild/normal only. The visible
     /// action is the linkage itself: the key's
     /// stem segment sinks back under the press
-    /// while the nearest comb hairpin lifts
-    /// toward the viewer (TypewriterScene).
+    /// while the nearest flat strip rotates out
+    /// of its slot toward the viewer.
     static func lift(_ view: UIView,
                      pressed: Bool) {
         guard typewriter else {
@@ -207,7 +207,7 @@ enum KeyStyle {
             }
         }
     }
-    /// Light steel for spring-coil / rivet detail
+    /// Light steel for rivet / link detail
     /// under the space bar.
     static var holeRodColor: UIColor {
         // Same dark steel family as the rods;
@@ -489,31 +489,32 @@ final class TypewriterCapLayer: CAShapeLayer {
     }
 }
 
-/// Typewriter mechanism (user 2026-12-31,
-/// reference videos 1:1): every rod vertical
-/// and parallel. A comb of ~17 thin hairpin
-/// rods stands in the W-O band, bends in the
-/// strip above the Q row, legs hanging behind
-/// the caps to hook feet in the bottom strip;
-/// every key owns one vertical rod from under
-/// its cap to the bottom strip. Pressing a key
-/// sinks its rod and lifts the nearest hairpin
-/// toward the viewer (true Z). Space
-/// compresses its springs. The motion is a
+/// Typewriter mechanism (user-corrected
+/// 2026-12-31): 17 flat metal strips vertical
+/// and parallel in the W-O band, heads resting
+/// in front of dark slot holes, feet on one
+/// common transverse shaft hidden behind the
+/// space row. Each key stem drops about one
+/// row and a middle link drives the nearest
+/// strip; pressing rotates the strip about
+/// the shaft so its head arcs out of the slot
+/// toward the viewer (true Z). Space drives
+/// two small hinge groups. The motion is a
 /// real Metal 3D scene (TypewriterMetal.swift)
 /// sitting behind the caps; this view keeps
-/// the body gradient, the key/comb geometry
+/// the body gradient, the key/strip geometry
 /// collection, the stack insets, and a static
-/// 2D drawing of the same comb/rods/springs as
-/// the low-memory / pressure fallback. No
-/// active overlay ever paints over a key face.
+/// 2D drawing of the same layout as the
+/// low-memory / pressure fallback. No active
+/// overlay ever paints over a key face.
 /// No touch.
 final class TypewriterMechanismView: UIView {
     private var bandStart: CGFloat = 0
     private var bandEnd: CGFloat = 0
-    private var gapYs: [CGFloat] = []
-    private var combTopY: CGFloat = 16
-    private var footY: CGFloat = 238
+    private var stripTopY: CGFloat = 16
+    private var slotTopY: CGFloat = 7
+    private var pivotY: CGFloat = 226
+    private var rowPitch: CGFloat = 45
     private var letterFrame: [ObjectIdentifier: CGRect] = [:]
     private var keyList:
         [(id: ObjectIdentifier, frame: CGRect)] = []
@@ -559,19 +560,13 @@ final class TypewriterMechanismView: UIView {
             owner: ObjectIdentifier(self))
     }
 
-    /// Thin rod only (~1.6pt, reference): pushed
-    /// packs still carry the old thick-bar
-    /// rodWidth, clamp it.
-    private var rodWidth: CGFloat {
-        min(KeyStyle.param("rodWidth", 1.6), 1.7)
-    }
-
     func refresh() {
         // Preview row pitch is ~45pt, not the
-        // default 51: reserve the comb strip
-        // on top, hook-foot strip at the bottom,
-        // and tighten row spacing, all by push
-        // params. Default theme restores 0/0/10.
+        // default 51: reserve the slot/strip
+        // strip on top, space-hinge strip at the
+        // bottom, and tighten row spacing, all
+        // by push params. Default theme restores
+        // 0/0/10.
         let themed = KeyStyle.typewriter
         let inset: CGFloat = themed
             ? KeyStyle.param("topInset", 34) : 0
@@ -700,10 +695,10 @@ final class TypewriterMechanismView: UIView {
     private func sceneLayout() -> TypewriterSceneLayout {
         TypewriterSceneLayout(
             bounds: bounds, bandStart: bandStart,
-            bandEnd: bandEnd, combTopY: combTopY,
-            footY: footY, gapYs: gapYs,
-            keys: keyList, spaceFrame: spaceFrame,
-            rodWidth: rodWidth)
+            bandEnd: bandEnd, stripTopY: stripTopY,
+            slotTopY: slotTopY, pivotY: pivotY,
+            rowPitch: rowPitch,
+            keys: keyList, spaceFrame: spaceFrame)
     }
 
     /// Rounded geometry fingerprint; the scene
@@ -714,12 +709,10 @@ final class TypewriterMechanismView: UIView {
             &+ Int(bounds.height)
         hash = hash &* 131 &+ Int(bandStart.rounded())
         hash = hash &* 131 &+ Int(bandEnd.rounded())
-        for y in gapYs {
-            hash = hash &* 131 &+ Int(y.rounded())
-        }
-        hash = hash &* 131 &+ Int(combTopY.rounded())
-        hash = hash &* 131 &+ Int(footY.rounded())
-        hash = hash &* 131 &+ Int(rodWidth * 10)
+        hash = hash &* 131 &+ Int(stripTopY.rounded())
+        hash = hash &* 131 &+ Int(slotTopY.rounded())
+        hash = hash &* 131 &+ Int(pivotY.rounded())
+        hash = hash &* 131 &+ Int(rowPitch.rounded())
         for key in keyList {
             hash = hash &* 131
                 &+ Int(key.frame.midX.rounded())
@@ -732,8 +725,8 @@ final class TypewriterMechanismView: UIView {
     }
 
     /// Pressed linkage: hand the key to the 3D
-    /// engine (its rod sinks, the nearest comb
-    /// hairpin rises toward the viewer). With
+    /// engine (its stem sinks, the link drives
+    /// the nearest strip out of its slot). With
     /// no engine (fallback/cooldown) the static
     /// rods simply stay put -- never an overlay.
     private func setActive(key: UIView, pressed: Bool) {
@@ -789,27 +782,29 @@ final class TypewriterMechanismView: UIView {
             .filter { $0.width > 100 }
             .max { $0.width < $1.width }
         let topY = frames.map(\.midY).min() ?? 0
-        // Rod feet land in the bottom strip below
-        // the space row; hairpin bends sit in the
-        // reserved strip above the Q row.
-        footY = bounds.height - 5
+        let bottomY = frames.map(\.midY).max()
+            ?? bounds.height - 30
+        // Common shaft hides behind the space
+        // row; strip feet never show below it.
+        pivotY = spaceFrame?.midY ?? bottomY
         let topRow = frames
             .filter { abs($0.midY - topY) < 10 }
             .sorted { $0.midX < $1.midX }
         if topRow.count >= 9 {
-            // Comb band (reference videos): W to O
-            // key centres (second to second-last
-            // top-row keys). Old packs'
-            // hairpinStart/hairpinSpacing params
-            // are simply no longer read.
+            // Strip band (reference videos): W to
+            // O key centres (second to second-last
+            // top-row keys). Strip heads sit in
+            // the reserved strip above the Q row;
+            // slots stand a little taller.
             bandStart = topRow[1].midX
             bandEnd = topRow[topRow.count - 2].midX
-            combTopY = max(
-                (topRow.map(\.minY).min() ?? 34) - 14,
-                6)
+            stripTopY = max(
+                (topRow.map(\.minY).min() ?? 34) - 13,
+                10)
+            slotTopY = max(stripTopY - 9, 2)
         }
-        // Row-gap centres: lever hinges sit here,
-        // visible between cap rows.
+        // Row pitch scales the key stem length
+        // (about one row, never past the shaft).
         var rowMids: [CGFloat] = []
         for y in frames.map(\.midY).sorted() {
             if rowMids.last.map({ abs($0 - y) > 10 })
@@ -817,8 +812,12 @@ final class TypewriterMechanismView: UIView {
                 rowMids.append(y)
             }
         }
-        gapYs = zip(rowMids, rowMids.dropFirst())
-            .map { ($0 + $1) / 2 }
+        let pitches = zip(
+            rowMids, rowMids.dropFirst()
+        ).map { $1 - $0 }.filter { $0 > 20 }
+        if let first = pitches.first {
+            rowPitch = first
+        }
     }
 
     override func draw(_ rect: CGRect) {
@@ -859,8 +858,8 @@ final class TypewriterMechanismView: UIView {
             || layoutSignature() != engineSignature {
             scheduleEnsureEngine()
         }
-        // 3D scene active: it draws comb, rods
-        // and springs; drawing them here too
+        // 3D scene active: it draws strips,
+        // links and space groups; drawing here
         // would double every line.
         guard engine == nil, bandEnd > bandStart
         else { return }
@@ -869,11 +868,11 @@ final class TypewriterMechanismView: UIView {
 
     /// 2D fallback (low headroom / pressure
     /// cooldown / scene not built yet): the same
-    /// hairpin comb, vertical key rods and space
-    /// springs, static (springs do not compress
-    /// here).
-    /// No active-rod overlay -- that sticker
-    /// motion is exactly what was rejected.
+    /// slot holes, S-bend flat strips, key stems
+    /// with middle links, and space hinge
+    /// groups, static. No active overlay --
+    /// that sticker motion is exactly what was
+    /// rejected.
     private func drawStaticMechanism() {
         let rod = KeyStyle.metalDarkColor
         func stroke(_ path: UIBezierPath, _ color: UIColor,
@@ -883,140 +882,137 @@ final class TypewriterMechanismView: UIView {
             path.lineCapStyle = .round
             path.stroke()
         }
-        let rodW = rodWidth
-        // Metal cylinder shading: dark steel body,
-        // specular line down the left, near-black
-        // edge down the right.
-        func vRod(x: CGFloat, y0: CGFloat, y1: CGFloat,
-                  width: CGFloat? = nil) {
-            let w = width ?? rodW
-            func line(_ dx: CGFloat, _ color: UIColor,
-                      _ lw: CGFloat) {
-                let path = UIBezierPath()
-                path.move(to: CGPoint(x: x + dx, y: y0))
-                path.addLine(to: CGPoint(
-                    x: x + dx, y: y1))
-                stroke(path, color, lw)
-            }
-            line(0, rod, w)
-            line(w * 0.30, KeyStyle.rodEdgeColor,
-                 w * 0.32)
-            line(-w * 0.22, KeyStyle.rodHighlightColor,
-                 w * 0.36)
-        }
-        // Same vertical layout as the 3D scene:
-        // one rod per key from under its cap to
-        // the bottom strip first (behind), then
-        // the hairpin comb in the W-O band.
-        func jointDot(_ c: CGPoint, _ r: CGFloat) {
-            let rect = CGRect(
-                x: c.x - r, y: c.y - r,
-                width: r * 2, height: r * 2)
-            KeyStyle.metalColor.setFill()
-            UIBezierPath(ovalIn: rect).fill()
-            stroke(UIBezierPath(ovalIn: rect),
-                   KeyStyle.metalDarkColor, 0.8)
-        }
-        func hookFoot(x: CGFloat) {
+        func flatBar(_ a: CGPoint, _ b: CGPoint,
+                     width: CGFloat) {
             let path = UIBezierPath()
-            path.move(to: CGPoint(x: x - 2.5,
-                                  y: footY + 1))
-            path.addLine(to: CGPoint(x: x + 2.5,
-                                     y: footY + 1))
-            stroke(path, rod, rodW * 0.9)
-            jointDot(CGPoint(x: x, y: footY), 1.7)
-        }
-        for key in keyList
-        where key.frame.width <= 110 {
-            let topY = key.frame.maxY - 3
-            guard footY > topY else { continue }
-            vRod(x: key.frame.midX, y0: topY,
-                 y1: footY)
-            for gapY in gapYs
-            where gapY > topY + 6
-                && gapY < footY - 6 {
-                jointDot(CGPoint(
-                    x: key.frame.midX, y: gapY), 1.7)
-            }
-            hookFoot(x: key.frame.midX)
+            path.move(to: a)
+            path.addLine(to: b)
+            stroke(path, rod, width)
+            let hi = UIBezierPath()
+            hi.move(to: CGPoint(
+                x: a.x - width * 0.22, y: a.y))
+            hi.addLine(to: CGPoint(
+                x: b.x - width * 0.22, y: b.y))
+            stroke(hi, KeyStyle.rodHighlightColor,
+                   width * 0.3)
         }
         let centers = TypewriterLeverMath
             .combCenters(
                 count: TypewriterLeverMath.combCount,
                 bandStart: Double(bandStart),
                 bandEnd: Double(bandEnd))
-        let legHalf: CGFloat = 1.9
+        // Slot holes behind the strip heads:
+        // dark vertical ellipses, taller than
+        // the heads resting in front.
+        let slotH = stripTopY - slotTopY + 22
         for center in centers {
             let cx = CGFloat(center)
-            for side in [-legHalf, legHalf] {
-                vRod(x: cx + side,
-                     y0: combTopY + legHalf,
-                     y1: footY)
-                for gapY in gapYs
-                where gapY > combTopY + 12
-                    && gapY < footY - 6 {
-                    jointDot(CGPoint(
-                        x: cx + side, y: gapY), 1.6)
-                }
-            }
-            // Bend: small semicircle over the legs.
-            let bend = UIBezierPath(
-                arcCenter: CGPoint(
-                    x: cx, y: combTopY + legHalf),
-                radius: legHalf,
-                startAngle: .pi, endAngle: 0,
-                clockwise: true)
-            stroke(bend, rod, rodW)
-            hookFoot(x: cx)
+            let slot = UIBezierPath(
+                roundedRect: CGRect(
+                    x: cx - 4.6, y: slotTopY,
+                    width: 9.2, height: slotH),
+                cornerRadius: 4.6)
+            UIColor(red: 0.03, green: 0.03,
+                    blue: 0.035, alpha: 1).setFill()
+            slot.fill()
         }
-
-        // Under-space spring hinges: two bracket
-        // plates with a coiled spring barrel
-        // between rivets, hanging rod each side.
+        // Flat strips: S-bend centreline, head
+        // to the shaft behind the space row.
+        let points = TypewriterLeverMath
+            .stripPoints(
+                topY: Double(stripTopY),
+                pivotY: Double(pivotY))
+        for center in centers {
+            let cx = CGFloat(center)
+            for i in 1..<points.count {
+                let a = points[i - 1]
+                let b = points[i]
+                flatBar(
+                    CGPoint(x: cx + CGFloat(a.x),
+                            y: CGFloat(a.y)),
+                    CGPoint(x: cx + CGFloat(b.x),
+                            y: CGFloat(b.y)),
+                    width: 5)
+            }
+            let head = UIBezierPath(ovalIn: CGRect(
+                x: cx - 2.5, y: stripTopY - 3.4,
+                width: 5, height: 6.8))
+            rod.setFill()
+            head.fill()
+        }
+        // Key stems (about one row) + middle
+        // links to the nearest strip, visible
+        // in the row gaps.
+        for key in keyList
+        where key.frame.width <= 110 {
+            guard let index = TypewriterLeverMath
+                .nearestCombIndex(
+                    x: Double(key.frame.midX),
+                    centers: centers)
+            else { continue }
+            let capBottom = key.frame.maxY - 3
+            let stemLen = min(
+                rowPitch * 0.62,
+                max(pivotY - capBottom - 4, 8))
+            let stemEndY = capBottom + stemLen
+            flatBar(
+                CGPoint(x: key.frame.midX,
+                        y: capBottom),
+                CGPoint(x: key.frame.midX,
+                        y: stemEndY),
+                width: 4.2)
+            let attachY = min(
+                max(stemEndY + 16, stripTopY + 60),
+                pivotY - 24)
+            let attachX = CGFloat(centers[index])
+                + CGFloat(TypewriterLeverMath
+                    .stripOffsetX(
+                        atY: Double(attachY),
+                        topY: Double(stripTopY),
+                        pivotY: Double(pivotY)))
+            flatBar(
+                CGPoint(x: key.frame.midX,
+                        y: stemEndY),
+                CGPoint(x: attachX, y: attachY),
+                width: 3.6)
+        }
+        // Two small space hinge groups: mount
+        // plate, two rivets, centre link, flat
+        // hook foot each side.
         if let space = spaceFrame {
             for fx in [space.midX - space.width * 0.28,
                        space.midX + space.width * 0.28] {
-                let top = space.maxY - 2
-                let bottom = top + 24
-                guard bottom > top + 14 else { continue }
-                for hx in [fx - 17, fx + 17] {
-                    vRod(x: hx, y0: top, y1: bottom - 2,
-                         width: rodW)
-                }
+                let top = space.maxY - 1
                 let plate = UIBezierPath(
                     roundedRect: CGRect(
-                        x: fx - 14, y: top,
-                        width: 28, height: 13),
+                        x: fx - 17, y: top,
+                        width: 34, height: 11),
                     cornerRadius: 3)
                 rod.withAlphaComponent(0.92).setFill()
                 plate.fill()
-                let plateHi = UIBezierPath()
-                plateHi.move(to: CGPoint(
-                    x: fx - 12, y: top + 1))
-                plateHi.addLine(to: CGPoint(
-                    x: fx + 12, y: top + 1))
-                stroke(plateHi,
-                       KeyStyle.rodHighlightColor, 0.9)
-                for i in 0..<5 {
-                    let cx = fx - 8 + CGFloat(i) * 4
-                    let loop = UIBezierPath(
-                        ovalIn: CGRect(
-                            x: cx - 2.5, y: top + 1.5,
-                            width: 5, height: 10))
-                    stroke(loop, KeyStyle.holeRodColor, 1.4)
-                    let loopHi = UIBezierPath(
-                        ovalIn: CGRect(
-                            x: cx - 3.1, y: top + 1.5,
-                            width: 5, height: 10))
-                    stroke(loopHi,
-                           KeyStyle.rodHighlightColor, 0.6)
-                }
                 for rx in [fx - 11.5, fx + 11.5] {
-                    let rivet = UIBezierPath(ovalIn: CGRect(
-                        x: rx - 1.4, y: top + 5.1,
-                        width: 2.8, height: 2.8))
+                    let rivet = UIBezierPath(
+                        ovalIn: CGRect(
+                            x: rx - 1.7, y: top + 3.8,
+                            width: 3.4, height: 3.4))
                     KeyStyle.holeRodColor.setFill()
                     rivet.fill()
+                }
+                flatBar(
+                    CGPoint(x: fx, y: top + 11),
+                    CGPoint(x: fx, y: top + 26),
+                    width: 7)
+                for hx in [fx - 15, fx + 15] {
+                    flatBar(
+                        CGPoint(x: hx, y: top),
+                        CGPoint(x: hx, y: top + 24),
+                        width: 4.5)
+                    flatBar(
+                        CGPoint(x: hx, y: top + 24),
+                        CGPoint(
+                            x: hx + (hx < fx ? 5 : -5),
+                            y: top + 24),
+                        width: 4)
                 }
             }
         }
