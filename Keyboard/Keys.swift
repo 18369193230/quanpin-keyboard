@@ -76,15 +76,15 @@ enum KeyStyle {
             : UIColor(red: 0.95, green: 0.94,
                       blue: 0.905, alpha: 1))
     }
-    /// Pressed = cap sunk into the body
-    /// (user 2026-12-31: top lifts, key end
-    /// presses down -- lever, opposite ends),
-    /// so the face darkens as it goes down.
+    /// Pressed face darkens only slightly
+    /// (user 2026-12-31: NOT cap sinking --
+    /// the ROD segment at the cap must move;
+    /// cap press stays mild/normal).
     static var capPressedColor: UIColor {
         darkMode
             ? UIColor(red: 0.055, green: 0.058,
                       blue: 0.062, alpha: 1)
-            : UIColor(red: 0.80, green: 0.785,
+            : UIColor(red: 0.88, green: 0.865,
                       blue: 0.74, alpha: 1)
     }
     static var metalColor: UIColor {
@@ -144,13 +144,12 @@ enum KeyStyle {
         else { return fallback }
         return CGFloat(v)
     }
-    /// Press travel (user 2026-12-31): lever,
-    /// opposite ends -- the cap end presses
-    /// DOWN into the body (shrink, sink 4pt,
-    /// shadow contracts, face darkens) while
-    /// the rod head at the top lifts out of
-    /// its hole. Never sideways swing. Release
-    /// springs back up with a small overshoot.
+    /// Press travel (user 2026-12-31): cap
+    /// press is mild/normal only. The visible
+    /// action is the linkage itself: the rod
+    /// segment AT the cap bends/pivots under
+    /// the press while the head lifts out of
+    /// its hole (see setActive).
     static func lift(_ view: UIView,
                      pressed: Bool) {
         guard typewriter else {
@@ -167,8 +166,8 @@ enum KeyStyle {
                 options: [.beginFromCurrentState,
                           .curveEaseOut]) {
                 view.transform = CGAffineTransform(
-                    scaleX: 0.90, y: 0.90)
-                    .translatedBy(x: 0, y: 4.5)
+                    scaleX: 0.96, y: 0.96)
+                    .translatedBy(x: 0, y: 1.5)
             }
         } else {
             UIView.animate(
@@ -350,23 +349,22 @@ final class TypewriterCapLayer: CAShapeLayer {
         } else {
             CATransaction.setDisableActions(true)
         }
-        // Sunk into the body: shadow pulls in
-        // tight under the cap, lighter and
-        // sharper -- the cap is down, not up.
+        // Mild press: shadow contracts a
+        // little only; rod does the acting.
         shadowOffset = CGSize(
             width: pressedState ? 0.5 : 1.5,
             height: pressedState
-                ? offsetY * 0.3 : offsetY)
+                ? offsetY * 0.65 : offsetY)
         shadowOpacity = Float(
             pressedState
-                ? opacity * 0.5 : opacity)
+                ? opacity * 0.8 : opacity)
         shadowRadius = pressedState
-            ? radius * 0.4 : radius
+            ? radius * 0.7 : radius
         CATransaction.commit()
     }
 
-    /// Press travel: cap sinks (button scale
-    /// + drop) and its shadow contracts.
+    /// Press travel: mild cap press; the rod
+    /// segment at the cap carries the motion.
     func setPressed(_ pressed: Bool) {
         pressedState = pressed
         applyShadow(animated: true)
@@ -450,10 +448,11 @@ final class TypewriterCapLayer: CAShapeLayer {
 /// caps, each from its hole above the first
 /// row straight down through every row gap,
 /// unbroken, rod head seated in the hole.
-/// Pressing a letter sinks its cap into the
-/// body while the matching rod head lifts
-/// out of its hole at the top -- lever,
-/// opposite ends, no sideways swing.
+/// Pressing a letter bends/pivots the rod
+/// segment AT that cap (hinges above/below
+/// the cap) while the rod head lifts out
+/// of its hole at the top -- one live lever,
+/// visibly deforming, not a static decal.
 /// Space bar keeps two
 /// spring hinges. Drawn behind the caps;
 /// static except the pressed rod overlay.
@@ -573,62 +572,105 @@ final class TypewriterMechanismView: UIView {
     }
 
     /// Pressed linkage (user 2026-12-31):
-    /// top end lifts while the cap end sinks
-    /// -- head scales up out of the hole, rod
-    /// rises/thickens/brightens, drop shadow
-    /// deepens. Nothing moves sideways.
+    /// the rod is a LIVE lever, not a decal.
+    /// Pressing bends/pivots the rod segment
+    /// AT the cap -- hinge points just above
+    /// and below the cap swing toward centre
+    /// and down under the press -- while the
+    /// head lifts out of its hole. The whole
+    /// path deforms (animated `path`, same
+    /// command count rest<->bent), in front
+    /// of the caps at high zPosition, so the
+    /// motion is unmissable. Release springs
+    /// back with a small overshoot.
     private func setActive(key: UIView, pressed: Bool) {
-        guard KeyStyle.typewriter,
-              let frame = letterFrame[
+        guard KeyStyle.typewriter else { return }
+        // letterFrame is filled by draw(); if a
+        // press lands before first draw (or the
+        // panel was rebuilt), collect frames
+        // synchronously so the trigger cannot
+        // silently miss.
+        if letterFrame[ObjectIdentifier(key)] == nil
+            || holeX.isEmpty {
+            collectFrames()
+        }
+        guard let frame = letterFrame[
                 ObjectIdentifier(key)],
               let rodX = holeX.min(by: {
                   abs($0 - frame.midX)
                       < abs($1 - frame.midX)
               }) else { return }
-        // Root cause of "dead linkage": active
-        // layers lived in this underlay, behind
-        // the key stack, so caps covered the
-        // moving rod. Hoist them onto the
-        // container layer (same bounds) in
-        // front of the caps.
+        // Active rod/head ride in FRONT of the
+        // caps (container layer, same bounds as
+        // this view -- mechanism is pinned to
+        // all container edges, so coordinates
+        // match 1:1). The paper cover stays in
+        // THIS underlay, behind the caps, where
+        // it hides the static rod copy in the
+        // row gaps without painting over caps.
         if let host = superview?.layer {
-            for l in [activeCover, activeRod,
-                      activeRodEdge, activeRodHi,
-                      activeHead]
+            for l in [activeRod, activeRodEdge,
+                      activeRodHi, activeHead]
             where l.superlayer !== host {
                 l.frame = bounds
+                l.zPosition = 900
                 host.addSublayer(l)
             }
         }
-        if pressed {
-            // Rod from its hole straight down
-            // behind the rows; cover hides the
-            // static copy so it does not double.
+        if activeCover.superlayer !== layer {
+            activeCover.frame = bounds
+            layer.addSublayer(activeCover)
+        }
+        // Bent-lever geometry. Sign bends the
+        // cap segment toward keyboard centre
+        // so edge keys never throw the rod
+        // off-screen. k=0 rest, k=1 pressed,
+        // k<0 release overshoot.
+        let sign: CGFloat = rodX < bounds.midX ? 1 : -1
+        func rodPath(_ k: CGFloat, dx: CGFloat = 0)
+            -> CGPath {
+            let pts: [CGPoint] = [
+                CGPoint(x: rodX + dx,
+                        y: holeY - 10 * k),
+                CGPoint(x: rodX + dx + sign * 2 * k,
+                        y: max(holeY + 14,
+                               frame.minY - 26)),
+                CGPoint(x: rodX + dx + sign * 6 * k,
+                        y: frame.minY - 5 + 3 * k),
+                CGPoint(x: rodX + dx + sign * 8 * k,
+                        y: frame.midY + 6 * k),
+                CGPoint(x: rodX + dx + sign * 4 * k,
+                        y: frame.maxY + 5 + 3 * k),
+                CGPoint(x: rodX + dx, y: bottomRowY),
+            ]
             let path = UIBezierPath()
-            path.move(to: CGPoint(x: rodX, y: holeY))
-            path.addLine(to: CGPoint(
-                x: rodX, y: bottomRowY))
-            activeRod.path = path.cgPath
-            activeRod.lineWidth = rodWidth
-            // Cylinder shading rides the lift:
-            // specular line left, dark edge right.
-            for (extra, dx) in
-                [(activeRodHi, -rodWidth * 0.22),
-                 (activeRodEdge, rodWidth * 0.30)] {
-                let p = UIBezierPath()
-                p.move(to: CGPoint(
-                    x: rodX + dx, y: holeY))
-                p.addLine(to: CGPoint(
-                    x: rodX + dx, y: bottomRowY))
-                extra.path = p.cgPath
+            path.move(to: pts[0])
+            for pt in pts.dropFirst() {
+                path.addLine(to: pt)
             }
+            return path.cgPath
+        }
+        if pressed {
+            // Start from the straight rod so the
+            // bend animates from the static pose.
+            activeRod.path = rodPath(0)
+            activeRodHi.path =
+                rodPath(0, dx: -rodWidth * 0.22)
+            activeRodEdge.path =
+                rodPath(0, dx: rodWidth * 0.30)
+            activeRod.lineWidth = rodWidth
             activeRodHi.lineWidth = rodWidth * 0.36
             activeRodEdge.lineWidth = rodWidth * 0.32
-            activeCover.path = path.cgPath
+            // Cover: straight, static, behind caps.
+            let cover = UIBezierPath()
+            cover.move(to: CGPoint(x: rodX, y: holeY))
+            cover.addLine(to: CGPoint(
+                x: rodX, y: bottomRowY))
+            activeCover.path = cover.cgPath
             activeCover.strokeColor =
                 KeyStyle.paperColor.cgColor
-            activeCover.lineWidth = rodWidth + 3
-            // Rod head seated in the hole.
+            activeCover.lineWidth = rodWidth + 3.5
+            activeCover.opacity = 1
             let headR: CGFloat = 3.4
             activeHead.path = UIBezierPath(
                 ovalIn: CGRect(
@@ -642,26 +684,52 @@ final class TypewriterMechanismView: UIView {
                 x: rodX, y: holeY)
         }
         let dur = pressed ? 0.12 : 0.42
-        // Z lift: head scales out of the hole,
-        // rod thickens/brightens, shadow grows.
-        let scale: CGFloat = pressed ? 2.6 : 1
-        let headFrom = activeHead.presentation()?
-            .transform ?? activeHead.transform
-        // Head rises out of the hole: scale
-        // (Z) plus 7pt up out of the bore.
+        // Deform the path itself: cap segment
+        // pivots, head end rises. Keyframes on
+        // release pass through a slight reverse
+        // bend (spring overshoot).
+        for (l, dx) in [(activeRod, 0),
+                        (activeRodHi,
+                         -rodWidth * 0.22),
+                        (activeRodEdge,
+                         rodWidth * 0.30)] {
+            let bend = CAKeyframeAnimation(
+                keyPath: "path")
+            bend.values = pressed
+                ? [rodPath(0, dx: dx),
+                   rodPath(1, dx: dx)]
+                : [rodPath(1, dx: dx),
+                   rodPath(-0.18, dx: dx),
+                   rodPath(0, dx: dx)]
+            bend.keyTimes = pressed
+                ? [0, 1] : [0, 0.55, 1]
+            bend.duration = dur
+            bend.timingFunction =
+                CAMediaTimingFunction(
+                    name: pressed ? .easeOut
+                        : .easeInEaseOut)
+            l.add(bend, forKey: "activeBend")
+            l.path = rodPath(pressed ? 1 : 0, dx: dx)
+            l.transform = CATransform3DIdentity
+        }
+        // Head lifts out of the hole (Z scale
+        // + rise), synced with the bend.
+        let scale: CGFloat = pressed ? 1.9 : 1
         var headTo = CATransform3DMakeScale(
             scale, scale, 1)
-        headTo.m42 = pressed ? -7 : 0
+        headTo.m42 = pressed ? -10 : 0
         let headMove = CABasicAnimation(
             keyPath: "transform")
-        headMove.fromValue =
-            NSValue(caTransform3D: headFrom)
+        headMove.fromValue = NSValue(caTransform3D:
+            activeHead.presentation()?.transform
+            ?? activeHead.transform)
         headMove.toValue =
             NSValue(caTransform3D: headTo)
         headMove.duration = dur
         headMove.timingFunction =
             CAMediaTimingFunction(
-                name: pressed ? .easeOut : .easeInEaseOut)
+                name: pressed ? .easeOut
+                    : .easeInEaseOut)
         activeHead.add(headMove, forKey: "activeLift")
         activeHead.transform = headTo
         activeHead.shadowOffset = CGSize(
@@ -669,60 +737,107 @@ final class TypewriterMechanismView: UIView {
             height: pressed ? 8 : 0)
         activeHead.shadowRadius = pressed ? 6 : 0
         activeHead.shadowOpacity = pressed ? 0.7 : 0
+        // Rod thickens + brightens + shadow as
+        // it comes toward the viewer.
         let widthMove = CABasicAnimation(
             keyPath: "lineWidth")
         widthMove.fromValue =
             activeRod.presentation()?.lineWidth
             ?? activeRod.lineWidth
         widthMove.toValue = pressed
-            ? rodWidth * 3.2 : rodWidth
+            ? rodWidth * 2.6 : rodWidth
         widthMove.duration = dur
         activeRod.add(widthMove, forKey: "activeWidth")
         activeRod.lineWidth = pressed
-            ? rodWidth * 3.2 : rodWidth
+            ? rodWidth * 2.6 : rodWidth
+        activeRodHi.lineWidth = rodWidth
+            * (pressed ? 0.95 : 0.36)
+        activeRodEdge.lineWidth = rodWidth
+            * (pressed ? 0.85 : 0.32)
         activeRod.strokeColor = (pressed
             ? KeyStyle.metalColor
             : KeyStyle.metalDarkColor).cgColor
-        // Whole rod rises, opposite the cap.
-        for l in [activeRod, activeRodHi,
-                  activeRodEdge, activeCover] {
-            let rise = CABasicAnimation(
-                keyPath: "transform")
-            rise.fromValue = NSValue(caTransform3D:
-                l.presentation()?.transform
-                ?? l.transform)
-            let to = CATransform3DMakeTranslation(
-                0, pressed ? -7 : 0, 0)
-            rise.toValue =
-                NSValue(caTransform3D: to)
-            rise.duration = dur
-            rise.timingFunction =
-                CAMediaTimingFunction(name:
-                    pressed ? .easeOut
-                        : .easeInEaseOut)
-            l.add(rise, forKey: "activeRise")
-            l.transform = to
-        }
-        activeRod.shadowColor =
-            UIColor.black.cgColor
+        activeRod.shadowColor = UIColor.black.cgColor
         activeRod.shadowOffset = CGSize(
             width: pressed ? 2 : 0,
             height: pressed ? 6 : 0)
         activeRod.shadowRadius = pressed ? 4 : 0
-        activeRod.shadowOpacity =
-            pressed ? 0.5 : 0
+        activeRod.shadowOpacity = pressed ? 0.5 : 0
         for layer in [activeRod, activeRodHi,
-                      activeRodEdge, activeCover,
-                      activeHead] {
+                      activeRodEdge, activeHead] {
             let fade = CAKeyframeAnimation(
                 keyPath: "opacity")
             fade.values = pressed
-                ? [layer.opacity, 1] : [1, 1, 0]
+                ? [1, 1] : [1, 1, 0]
             fade.keyTimes = pressed
                 ? [0, 1] : [0, 0.82, 1]
             fade.duration = pressed ? 0.02 : 0.42
             layer.add(fade, forKey: "activeFade")
             layer.opacity = pressed ? 1 : 0
+        }
+        if !pressed {
+            // Cover drops only after the rod has
+            // sprung back over the static copy.
+            let fade = CAKeyframeAnimation(
+                keyPath: "opacity")
+            fade.values = [1, 1, 0]
+            fade.keyTimes = [0, 0.82, 1]
+            fade.duration = 0.42
+            activeCover.add(fade, forKey: "coverFade")
+            activeCover.opacity = 0
+        }
+    }
+
+    /// Collect key frames/hole positions
+    /// without waiting for draw (press trigger
+    /// must never miss). draw() refreshes the
+    /// same data when it runs.
+    private func collectFrames() {
+        guard let container = superview else { return }
+        var frames: [CGRect] = []
+        var letters: [(ObjectIdentifier, CGRect)] = []
+        func walk(_ view: UIView) {
+            if view === self { return }
+            if let key = view as? KeyButton {
+                let f = key.convert(key.bounds, to: self)
+                if f.width > 0 {
+                    frames.append(f)
+                    letters.append(
+                        (ObjectIdentifier(key), f))
+                }
+            } else if let key = view as? DeleteKey {
+                let f = key.convert(key.bounds, to: self)
+                if f.width > 0 {
+                    frames.append(f)
+                    letters.append(
+                        (ObjectIdentifier(key), f))
+                }
+            }
+            view.subviews.forEach(walk)
+        }
+        walk(container)
+        guard frames.count > 10 else { return }
+        letterFrame = Dictionary(
+            uniqueKeysWithValues: letters)
+        let topY = frames.map(\.midY).min() ?? 0
+        topCapY = topY
+        bottomRowY = frames.map(\.midY).max()
+            ?? bottomRowY
+        let topRow = frames
+            .filter { abs($0.midY - topY) < 10 }
+            .sorted { $0.midX < $1.midX }
+        if topRow.count >= 2 {
+            let pitch = topRow[1].midX - topRow[0].midX
+            let firstX = topRow.first!.midX
+            let lastX = topRow.last!.midX
+            let step = pitch * min(max(KeyStyle.param(
+                "hairpinSpacing", 0.34), 0.25), 0.5)
+            let count = max(2, Int(((lastX - firstX)
+                / step).rounded()) + 1)
+            holeX = (0..<count).map {
+                firstX + (lastX - firstX)
+                    * CGFloat($0) / CGFloat(count - 1)
+            }
         }
     }
 
