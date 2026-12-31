@@ -45,13 +45,18 @@ import simd
 /// their own bulbs. Leaves,
 /// frost, cat hat, tree icon
 /// and the four candy glyphs stay 2D decor.
-/// Falling snow also runs here (user
-/// 2026-12-31): three depth lanes of flipping
-/// flakes on the shared renderer while the
-/// falling-leaves switch is on, replacing the
-/// 2D falling layer (the controller hides it
-/// only while this scene truly has flakes up,
-/// so a 3D fallback never leaves no snow).
+/// Falling decor also runs here (user
+/// 2026-12-31): the falling-leaves effect,
+/// every style (snow/maple/ginkgo/sakura/
+/// willow/mixed), is this scene's three
+/// depth lanes of flipping flakes on the
+/// shared renderer in every theme, day and
+/// night -- Christmas snow is the standard,
+/// not a Christmas-only set. Sole exception:
+/// the typewriter theme, where falling
+/// decor never runs. The 2D falling layer
+/// is fallback only (controller hides it
+/// while this scene truly has flakes up).
 /// While this scene is up it suppresses the
 /// 2D snow/glow on the keys it covers so
 /// nothing double-draws (bulb body/motifs
@@ -119,35 +124,37 @@ final class ChristmasSceneView: UIView {
                          start: CFTimeInterval)] = []
     private var flakeNodes: [(node: MetalNode,
                               spec: ChristmasMath
-                                  .Flake)] = []
+                                  .Flake,
+                              alpha: Float)] = []
 
-    /// Fired when 3D snowfall starts/stops
-    /// being up, so the controller can hide /
-    /// restore the 2D falling layer.
-    var onSnowfallStateChanged: (() -> Void)?
+    /// Fired when 3D falling decor starts/
+    /// stops being up, so the controller can
+    /// hide / restore the 2D falling layer.
+    var onFallingStateChanged: (() -> Void)?
 
-    /// Falling snow wanted: Christmas theme
-    /// plus the falling-leaves switch (the
-    /// switch is the user's one control for
-    /// falling decor; typewriter forbids it
-    /// via `themed` already).
-    private var snowfallWanted: Bool {
-        // Ambient falling decor is its own
-        // effect, independent of theme
-        // (user 2026-12-31): the front
-        // falling layer carries it in every
-        // theme, so this scene builds no
-        // ambient flakes of its own.
-        false
+    /// Falling decor wanted: the falling-
+    /// leaves switch, any style, any theme,
+    /// day or night (user 2026-12-31) --
+    /// except typewriter, where the effect
+    /// stays off entirely (user 2026-12-31).
+    private var fallingWanted: Bool {
+        Settings.fallingLeaves
+            && !KeyStyle.typewriter
+    }
+
+    /// Scene lives for Christmas decor, for
+    /// falling decor, or both.
+    private var active: Bool {
+        themed || fallingWanted
     }
 
     /// True only while flakes are actually
     /// rendering in 3D. Any fallback (Metal
     /// failure, low headroom, cooldown, not
     /// built yet) reads false and the 2D
-    /// snowfall layer carries on.
-    var snowfall3DActive: Bool {
-        renderer != nil && snowfallWanted
+    /// falling layer carries on.
+    var falling3DActive: Bool {
+        renderer != nil && fallingWanted
             && !flakeNodes.isEmpty
     }
 
@@ -162,6 +169,9 @@ final class ChristmasSceneView: UIView {
         // the halo stays vivid.
         case bulbBase = 100
         case glowBase = 300
+        // Falling-style palettes: one range
+        // per concrete style, 4 colours each.
+        case fallingBase = 500
     }
 
     override init(frame: CGRect) {
@@ -190,15 +200,17 @@ final class ChristmasSceneView: UIView {
         KeyStyle.christmasDecor
     }
 
-    /// Day: scene above caps (snow on
-    /// top). Night: scene behind the key
-    /// stack, halo/glow only through glass;
-    /// bulb body/motifs are 2D above it.
-    /// Sibling order only; the metal layer
-    /// slot inside this view is unchanged.
+    /// Christmas day: scene above caps
+    /// (snow on top). Christmas night:
+    /// scene behind the key stack, halo/
+    /// glow (and falling flakes) through
+    /// glass; bulb body/motifs are 2D above
+    /// it. Falling-only scenes (any other
+    /// theme) always sit above the caps,
+    /// day and night. Sibling order only.
     private func applyLayerSlot() {
         guard let superview else { return }
-        if KeyStyle.darkMode {
+        if themed && KeyStyle.darkMode {
             superview.sendSubviewToBack(self)
         } else {
             superview.bringSubviewToFront(self)
@@ -212,7 +224,7 @@ final class ChristmasSceneView: UIView {
 
     func refresh() {
         applyLayerSlot()
-        if !themed {
+        if !active {
             teardownEngine(probe: true, cooldown: 0)
             isHidden = true
             return
@@ -223,8 +235,8 @@ final class ChristmasSceneView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard themed else { return }
-        collectFrames()
+        guard active else { return }
+        if themed { collectFrames() }
         ensureEngine()
         if renderer == nil {
             // Key frames may not be laid out yet
@@ -238,37 +250,45 @@ final class ChristmasSceneView: UIView {
     // MARK: - Lifecycle (shared host)
 
     private func ensureEngine() {
-        guard themed,
+        // Falling-only scenes need no key
+        // frames; Christmas decor does.
+        guard active,
               bounds.width > 100, bounds.height > 100,
-              keyFrames.count > 8
+              !themed || keyFrames.count > 8
         else { return }
         host.ensure(
             host: self, signature: layoutSignature(),
-            // Day runs 30fps ambient: melt
-            // breathing/drips are continuous
-            // (press boosts to panel rate).
-            fps: KeyStyle.darkMode ? 60 : 30,
+            // 30fps ambient (melt breathing /
+            // falling flakes; press boosts to
+            // panel rate). Christmas night
+            // keeps 60 for bulb-glow tracking;
+            // falling-only nights stay 30.
+            fps: themed && KeyStyle.darkMode
+                ? 60 : 30,
             build: { [weak self] renderer in
                 guard let self else { return }
                 renderer.onTick = { [weak self] now in
                     self?.tick(now) ?? false
                 }
                 buildNodes()
-                setSuppression(true)
+                // Suppression is Christmas-only;
+                // falling-only scenes cover no
+                // key decor.
+                setSuppression(themed)
             },
             onChanged: { [weak self] in
-                self?.onSnowfallStateChanged?()
+                self?.onFallingStateChanged?()
             },
             onFailure: { [weak self] in
                 self?.setSuppression(false)
-                self?.onSnowfallStateChanged?()
+                self?.onFallingStateChanged?()
             })
     }
 
     private func scheduleEnsureEngine() {
         host.scheduleEnsure { [weak self] in
             guard let self else { return }
-            collectFrames()
+            if themed { collectFrames() }
             ensureEngine()
         }
     }
@@ -287,7 +307,7 @@ final class ChristmasSceneView: UIView {
             },
             onChanged: { [weak self] in
                 // 2D snowfall resumes if wanted.
-                self?.onSnowfallStateChanged?()
+                self?.onFallingStateChanged?()
             },
             onAbsent: { [weak self] in
                 self?.setSuppression(false)
@@ -301,8 +321,8 @@ final class ChristmasSceneView: UIView {
     func setPaused(_ paused: Bool) {
         host.setPaused(
             paused,
-            resumeFrame: snowfall3DActive
-                || !KeyStyle.darkMode)
+            resumeFrame: falling3DActive
+                || (themed && !KeyStyle.darkMode))
     }
 
     // MARK: - 2D decor suppression
@@ -343,12 +363,14 @@ final class ChristmasSceneView: UIView {
     }
 
     private func layoutSignature() -> Int {
-        // Dark mode and pack snow
-        // params/version rebuild. Falling
-        // decor is independent, not here.
+        // Theme, falling switch/style, dark
+        // mode and pack snow params/version
+        // all rebuild or tear down.
         let snow = KeyStyle.decor("snow")
         var values = [
             Int(bounds.width), Int(bounds.height),
+            themed ? 1 : 0,
+            fallingWanted ? 1 : 0,
             KeyStyle.darkMode ? 1 : 0,
             Int((snow?.param("density", 0.62)
                 ?? 0) * 100),
@@ -357,7 +379,13 @@ final class ChristmasSceneView: UIView {
         ]
         values += (KeyStyle.palette?.version
             ?? "").utf8.map { Int($0) }
-        let frames = keyFrames.values.sorted {
+        values += FallingLeavesStyle.saved
+            .rawValue.utf8.map { Int($0) }
+        // Key frames only shape Christmas
+        // decor; falling-only scenes must not
+        // rebuild when keys move.
+        let frames = (themed
+            ? Array(keyFrames.values) : []).sorted {
             if abs($0.midY - $1.midY) > 1 {
                 return $0.midY < $1.midY
             }
@@ -403,11 +431,11 @@ final class ChristmasSceneView: UIView {
         renderer.keyIntensity = dark ? 0.85 : 0.55
 
         let snowDecor = KeyStyle.decor("snow")
-        let snowOn = snowDecor?.showsIn(
-            dark: dark, defaultMode: 0) ?? false
+        let snowOn = themed && (snowDecor?.showsIn(
+            dark: dark, defaultMode: 0) ?? false)
         let bulbDecor = KeyStyle.decor("bulb")
-        let bulbOn = bulbDecor?.showsIn(
-            dark: dark, defaultMode: 1) ?? false
+        let bulbOn = themed && (bulbDecor?.showsIn(
+            dark: dark, defaultMode: 1) ?? false)
         let density = snowDecor?.param(
             "density", 0.62) ?? 0.62
         let thickness = snowDecor?.param(
@@ -462,7 +490,8 @@ final class ChristmasSceneView: UIView {
             }
             return $0.value.midX < $1.value.midX
         }
-        for (index, pair) in sorted.enumerated() {
+        for (index, pair) in sorted.enumerated()
+        where themed {
             let (id, frame) = pair
             let title = coveredKeys.first {
                 ObjectIdentifier($0) == id
@@ -729,25 +758,74 @@ final class ChristmasSceneView: UIView {
             ceiling: MetalSceneRenderer
                 .maxInstances)
 
-        // Falling snowfall: three depth lanes
+        // Falling decor: three depth lanes
         // of soft discs flipping about their
         // horizontal axis (tick drives them;
         // positions are a pure function of
         // time, wrapping at the bounds).
-        if snowfallWanted, budget.flakes > 0 {
+        // Snow style keeps the Christmas
+        // flake materials exactly; other
+        // styles take their 2D palette and
+        // their velocity/scale character
+        // (leaves faster, bigger, sparser,
+        // wider sway), mixed resolves per
+        // flake. Disc + flip only, no new
+        // shape geometry (user 2026-12-31).
+        if fallingWanted, budget.flakes > 0 {
+            let style = FallingLeavesStyle.saved
+            let total = min(budget.flakes,
+                            style.fallingCount)
+            let concrete = FallingLeavesStyle
+                .concreteStyles
+            for (si, leafStyle)
+                in concrete.enumerated()
+            where leafStyle != .snow {
+                for (ci, color)
+                    in leafStyle.colors.enumerated() {
+                    renderer.setMaterial(
+                        Mat.fallingBase.rawValue
+                            + si * 4 + ci,
+                        color: color.simd4,
+                        specular: 0.2, exponent: 10)
+                }
+            }
             let specs = ChristmasMath
-                .snowfallFlakes(total: budget.flakes)
-            for spec in specs {
+                .snowfallFlakes(total: total)
+            for (i, base) in specs.enumerated() {
+                let leafStyle = style == .mixed
+                    ? concrete[(i * 7) % concrete.count]
+                    : style
+                var spec = base
+                if leafStyle != .snow {
+                    spec.speed *= Double(
+                        leafStyle.velocity) / 50
+                    spec.diameter *= Double(
+                        leafStyle.scale) / 0.24 * 1.35
+                    spec.swayAmp *= 1.5
+                }
+                let matId: Int
+                if leafStyle == .snow {
+                    matId = spec.shaded
+                        ? Mat.flakeShade.rawValue
+                        : Mat.flake.rawValue
+                } else {
+                    let si = concrete.firstIndex(
+                        of: leafStyle) ?? 0
+                    matId = Mat.fallingBase.rawValue
+                        + si * 4
+                        + (i % leafStyle.colors.count)
+                }
                 let node = renderer.root.add(
-                    MetalNode(
-                        geo: .disc,
-                        mat: spec.shaded
-                            ? Mat.flakeShade.rawValue
-                            : Mat.flake.rawValue))
+                    MetalNode(geo: .disc, mat: matId))
                 let radius = Float(spec.diameter) / 2
                 node.scale = SIMD3(radius, radius, 1)
                 node.shade = .glow
-                flakeNodes.append((node, spec))
+                // Leaves/petals cap below snow
+                // alpha (2D: 0.85 vs snow to
+                // 0.95).
+                flakeNodes.append((
+                    node, spec,
+                    leafStyle == .snow ? 1 : 0.9))
             }
             updateFlakes(CACurrentMediaTime())
         }
@@ -763,7 +841,8 @@ final class ChristmasSceneView: UIView {
         // flurry (bare day keys, night
         // under glass), so it is built
         // even when snow decor is off.
-        for _ in 0..<budget.particlePool {
+        for _ in 0..<(themed
+            ? budget.particlePool : 0) {
             let node = renderer.root.add(
                 MetalNode())
             node.mat = Mat.particle.rawValue
@@ -787,7 +866,8 @@ final class ChristmasSceneView: UIView {
         // Night flakes render behind the
         // glass caps with the bulbs; no
         // extra dim or they vanish.
-        for (node, spec) in flakeNodes {
+        for (node, spec, alphaFactor)
+            in flakeNodes {
             let state = ChristmasMath.flakeState(
                 spec, time: now,
                 width: width, height: height)
@@ -801,6 +881,7 @@ final class ChristmasSceneView: UIView {
             node.eulerZ = Float(state.spinAngle)
             let alpha = lane.alpha
                 * state.brightness
+                * Double(alphaFactor)
             node.alpha = Float(alpha)
         }
     }

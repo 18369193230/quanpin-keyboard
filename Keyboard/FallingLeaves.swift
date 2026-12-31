@@ -34,7 +34,7 @@ enum FallingLeavesStyle: String, CaseIterable {
         return raw.flatMap(FallingLeavesStyle.init(rawValue:)) ?? .maple
     }
 
-    fileprivate var colors: [UIColor] {
+    var colors: [UIColor] {
         switch self {
         case .maple:
             return [
@@ -81,7 +81,7 @@ enum FallingLeavesStyle: String, CaseIterable {
     }
 
     /// Snow and petals drift slower than leaves.
-    fileprivate var velocity: CGFloat {
+    var velocity: CGFloat {
         switch self {
         case .snow: return 50
         case .sakura: return 60
@@ -91,11 +91,26 @@ enum FallingLeavesStyle: String, CaseIterable {
         }
     }
 
-    fileprivate var scale: CGFloat {
+    var scale: CGFloat {
         switch self {
         case .snow: return 0.24
         case .sakura: return 0.27
         case .maple, .ginkgo, .willow, .mixed: return 0.3
+        }
+    }
+
+    /// 3D falling population per style (user
+    /// 2026-12-31: every style runs the
+    /// Christmas three-lane 3D fall): snow
+    /// keeps its blizzard count, leaves and
+    /// petals are bigger and sparser so the
+    /// keyboard does not fill with confetti.
+    var fallingCount: Int {
+        switch self {
+        case .snow: return 118
+        case .sakura: return 64
+        case .mixed: return 72
+        case .maple, .ginkgo, .willow: return 48
         }
     }
 }

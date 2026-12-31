@@ -58,17 +58,19 @@ extension KeyboardViewController {
         KeyStyle.christmasDecor
     }
 
-    /// True while a visible Christmas scene
-    /// is actually rendering 3D snowfall.
-    /// Hidden panels do not count: their snow
-    /// is not on screen.
-    func christmasSnowfall3DActive() -> Bool {
+    /// True while a visible scene is
+    /// actually rendering 3D falling decor
+    /// (any theme/style). Hidden panels do
+    /// not count: their flakes are not on
+    /// screen, so the 2D layer carries
+    /// those panels.
+    func falling3DActive() -> Bool {
         var found = false
         func walk(_ view: UIView) {
             if found || view.isHidden { return }
             if let christmas = view
                 as? ChristmasSceneView,
-               christmas.snowfall3DActive {
+               christmas.falling3DActive {
                 found = true
                 return
             }
@@ -98,18 +100,24 @@ extension KeyboardViewController {
 
     func applyLeavesSetting() {
         // Falling decor is its own effect,
-        // independent of theme (user
-        // 2026-12-31): the switch and the
-        // saved style (snow included) apply
-        // in every theme, day and night.
-        // No theme forces, replaces or
-        // forbids it.
-        if Settings.fallingLeaves {
-            leavesView.setStyle(.saved)
-            leavesView.start()
-        } else {
+        // every style, every theme, day and
+        // night (user 2026-12-31) -- except
+        // typewriter, where it never runs.
+        // The 3D scene is the renderer; this
+        // 2D layer is fallback only: it runs
+        // the saved style when 3D is not up
+        // (Metal failure / cooldown / panels
+        // without an overlay) and stops
+        // while 3D flakes are on screen, so
+        // nothing double-falls.
+        guard Settings.fallingLeaves,
+              !KeyStyle.typewriter,
+              !falling3DActive() else {
             leavesView.stop()
+            return
         }
+        leavesView.setStyle(.saved)
+        leavesView.start()
     }
 
     /// Drop the decoded background image and restore
@@ -255,6 +263,8 @@ extension KeyboardViewController {
             Settings.keyboardBackgroundEnabled ? "bg" : "nobg",
             String(Settings.keyboardBackgroundDim),
             Settings.keyboardTheme,
+            Settings.fallingLeaves ? "fall" : "nofall",
+            Settings.fallingLeavesStyle,
             ThemeStore.stamp(
                 id: Settings.keyboardTheme),
             traitCollection.userInterfaceStyle == .dark

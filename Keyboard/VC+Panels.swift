@@ -1551,20 +1551,23 @@ extension KeyboardViewController {
         return container
     }
 
-    /// Christmas 3D scene (non-interactive;
-    /// hidden unless a snow/bulb decor theme
-    /// is up). It reorders itself by mode:
-    /// above the caps by day (snow), behind
-    /// the key stack at night (bulbs under
-    /// the glass). Same mount for the full
-    /// keyboard and nine-grid.
+    /// Christmas + falling-decor 3D scene
+    /// (non-interactive; hidden unless a
+    /// snow/bulb decor theme or the falling
+    /// effect is up). It reorders itself by
+    /// mode: above the caps by day and for
+    /// falling-only scenes, behind the key
+    /// stack on Christmas nights (bulbs and
+    /// flakes under the glass). Same mount
+    /// for the full keyboard and nine-grid;
+    /// numbers/symbols panels keep 2D.
     private func mountChristmasOverlay(
         in container: UIView
     ) {
         let overlay = ChristmasSceneView()
-        // 3D snowfall up/down flips the 2D
+        // 3D falling up/down flips the 2D
         // falling layer (hide / resume).
-        overlay.onSnowfallStateChanged = {
+        overlay.onFallingStateChanged = {
             [weak self] in
             self?.applyLeavesSetting()
         }
