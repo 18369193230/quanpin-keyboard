@@ -70,6 +70,11 @@ final class ChristmasSceneView: UIView {
         var mounds: [MetalNode] = []
         var moundBase: [(pos: SIMD3<Float>,
                          scale: SIMD3<Float>)] = []
+        // Melt drip per snow key, animated
+        // by tick (form/hang/detach/fall).
+        var drips: [MetalNode] = []
+        var dripBase: [(pos: SIMD3<Float>,
+                        scale: SIMD3<Float>)] = []
         // One bulb per key, three on the
         // wide bottom keys (space/123/
         // return, user 2026-12-31).
@@ -123,7 +128,10 @@ final class ChristmasSceneView: UIView {
     /// falling decor; typewriter forbids it
     /// via `themed` already).
     private var snowfallWanted: Bool {
+        // Night: no falling snow (user
+        // 2026-12-31) -- bulbs only.
         themed && Settings.fallingLeaves
+            && !KeyStyle.darkMode
     }
 
     /// True only while flakes are actually
@@ -229,7 +237,10 @@ final class ChristmasSceneView: UIView {
         else { return }
         host.ensure(
             host: self, signature: layoutSignature(),
-            fps: snowfallWanted ? 30 : 60,
+            // Day runs 30fps ambient: melt
+            // breathing/drips are continuous
+            // (press boosts to panel rate).
+            fps: KeyStyle.darkMode ? 60 : 30,
             build: { [weak self] renderer in
                 guard let self else { return }
                 renderer.onTick = { [weak self] now in
@@ -281,8 +292,10 @@ final class ChristmasSceneView: UIView {
     }
 
     func setPaused(_ paused: Bool) {
-        host.setPaused(paused,
-                       resumeFrame: snowfall3DActive)
+        host.setPaused(
+            paused,
+            resumeFrame: snowfall3DActive
+                || !KeyStyle.darkMode)
     }
 
     // MARK: - 2D decor suppression
@@ -392,63 +405,50 @@ final class ChristmasSceneView: UIView {
             "density", 0.62) ?? 0.62
         let thickness = snowDecor?.param(
             "thickness", 6) ?? 6
-        var snowColor = SIMD4<Float>(1, 1, 1, 1)
-        if let hex = snowDecor?.colors?.first,
-           let (r, g, b) = ThemePack.rgb(hex) {
-            // Snow is near-pure white whatever
-            // the pack tint says; a grey pack
-            // colour must not grey the piles.
-            _ = (r, g, b)
-            snowColor = SIMD4(1, 1, 1, 1)
-        }
+        // Snow is near-pure white whatever
+        // the pack tint says; a grey pack
+        // colour must not grey the piles.
+        let snowColor = SIMD4<Float>(1, 1, 1, 1)
         // Snow body/particles render unlit
         // pure white (user 2026-12-31: lit
         // top faces still shaded grey on
         // wide keys, grey lumps); the melt
         // material is only the translucent
         // drip, also unlit.
-        renderer.setMaterial(
-            Mat.snow.rawValue, color: snowColor,
-            specular: 0.9, exponent: 56)
-        renderer.setMaterial(
-            Mat.particle.rawValue, color: snowColor,
-            specular: 0.7, exponent: 48)
-        renderer.setMaterial(
-            Mat.melt.rawValue,
-            color: SIMD4(0.94, 0.98, 1, 0.85),
-            specular: 1.1, exponent: 80)
-        // No grey shade layer: it read as
-        // a grey ring around every pile
-        // (user 2026-12-31). Snow is white
-        // spheres only, fused.
-        renderer.setMaterial(
-            Mat.socket.rawValue,
-            color: SIMD4(0.30, 0.30, 0.32, 1),
-            specular: 0.4, exponent: 24)
-        // Snow side/contact shade: very pale
-        // blue, never grey -- volume cue only
-        // under the pure-white top (user
-        // 2026-12-31: flat cloud sticker).
-        renderer.setMaterial(
-            Mat.snowShade.rawValue,
-            color: SIMD4(0.86, 0.92, 1, 1),
-            specular: 0.5, exponent: 40)
-        // Falling flakes: day white with a
-        // blue-grey shaded face, night warm
-        // white as if catching the bulb light,
-        // kept dim so it never glares.
-        renderer.setMaterial(
-            Mat.flake.rawValue,
-            color: dark
+        // Wet specular (user 2026-12-31:
+        // melting feel from the engine):
+        // snow/melt run the wetSnow shade --
+        // diffuse clamped white, strong
+        // specular, fresnel translucent rim.
+        // One material table; day/night is a
+        // colour parameter (flakes warm at
+        // night), not parallel builds.
+        let materials: [(Mat, SIMD4<Float>,
+                         Float, Float)] = [
+            (.snow, snowColor, 1.4, 72),
+            (.particle, snowColor, 0.9, 56),
+            (.melt, SIMD4(0.94, 0.98, 1, 0.85),
+             1.6, 96),
+            (.socket, SIMD4(0.30, 0.30, 0.32, 1),
+             0.4, 24),
+            // Snow side shade: very pale blue,
+            // never grey (grey ring, user
+            // 2026-12-31).
+            (.snowShade, SIMD4(0.86, 0.92, 1, 1),
+             0.9, 56),
+            (.flake, dark
                 ? SIMD4(1, 0.93, 0.84, 1)
-                : SIMD4(1, 1, 1, 1),
-            specular: 0.2, exponent: 10)
-        renderer.setMaterial(
-            Mat.flakeShade.rawValue,
-            color: dark
+                : SIMD4(1, 1, 1, 1), 0.2, 10),
+            (.flakeShade, dark
                 ? SIMD4(0.82, 0.75, 0.66, 1)
                 : SIMD4(0.70, 0.81, 0.95, 1),
-            specular: 0.1, exponent: 8)
+             0.1, 8),
+        ]
+        for (mat, color, spec, exp) in materials {
+            renderer.setMaterial(
+                mat.rawValue, color: color,
+                specular: spec, exponent: exp)
+        }
 
         // Stable per-key order for material ids.
         let sorted = keyFrames.sorted {
@@ -501,6 +501,7 @@ final class ChristmasSceneView: UIView {
                     // Static (not in mounds) so
                     // press collapse leaves the
                     // contact patch behind.
+                    if mi == 0 {
                     let shadow = renderer.root.add(
                         MetalNode(
                             geo: .disc,
@@ -512,6 +513,8 @@ final class ChristmasSceneView: UIView {
                         rx * 1.08, 2.4, 1)
                     shadow.alpha = 0.16
                     shadow.shade = .pointGlow
+                    shadow.scale.x = Float(spread) * 0.46
+                    }
                     let layers: [(
                         mat: Int, wide: Float,
                         tall: Float, lift: Float,
@@ -522,15 +525,11 @@ final class ChristmasSceneView: UIView {
                         // slumped wide base.
                         (Mat.snowShade.rawValue,
                          1.0, 0.34, 0.32,
-                         0.10, 5, 1),
+                         0.10, 5, 0.94),
                         // Main crown: pure white.
                         (Mat.snow.rawValue,
                          0.96, 0.38, 0.48,
                          -0.08, 7, 1),
-                        // Uneven top skin, flat.
-                        (Mat.snow.rawValue,
-                         0.72, 0.26, 0.66,
-                         -0.04, 8, 1),
                     ]
                     for layer in layers {
                         let node = renderer.root.add(
@@ -549,21 +548,27 @@ final class ChristmasSceneView: UIView {
                         node.pos = pos
                         node.scale = scale
                         node.alpha = layer.alpha
-                        node.shade = .unlit
+                        node.shade = .wetSnow
+                        node.shadePhase = Float(mi)
+                            * 1.7
                         entry.mounds.append(node)
                         entry.moundBase.append(
                             (pos, scale))
                     }
-                    // Melt drip: a translucent
-                    // droplet hanging off the
-                    // pile edge on ~1/3 of mounds.
-                    // Rides entry.mounds so press
-                    // collapse/recovery scales it
-                    // with the pile.
-                    if let drip = ChristmasMath
-                        .meltDrip(
-                            seed: seed,
-                            moundIndex: mi) {
+                    // Melt drip: one per snow
+                    // key, tick-animated cycle
+                    // (form/hang/detach/fall,
+                    // user 2026-12-31 engine
+                    // melt feel).
+                    if mi == 0 {
+                        let drip = ChristmasMath
+                            .meltDrip(
+                                seed: seed,
+                                moundIndex: mi)
+                            ?? ChristmasMath.MeltDrip(
+                                dxFrac: 0.4,
+                                length: 5,
+                                width: 1.8)
                         let node = renderer.root.add(
                             MetalNode(
                                 geo: .sphere,
@@ -583,9 +588,9 @@ final class ChristmasSceneView: UIView {
                         node.pos = pos
                         node.scale = scale
                         node.alpha = 0.85
-                        node.shade = .unlit
-                        entry.mounds.append(node)
-                        entry.moundBase.append(
+                        node.shade = .wetSnow
+                        entry.drips.append(node)
+                        entry.dripBase.append(
                             (pos, scale))
                     }
                 }
@@ -594,8 +599,6 @@ final class ChristmasSceneView: UIView {
             if bulbOn {
               let bulbCount = ChristmasMath
                 .bulbCount(title: title)
-              let fractions = ChristmasMath
-                .bulbFractions(count: bulbCount)
               for slot in 0..<bulbCount {
                 let hsb = ChristmasMath.bulbHSB(
                     seed: seed, slot: slot)
@@ -606,12 +609,7 @@ final class ChristmasSceneView: UIView {
                     brightness: CGFloat(
                         hsb.brightness),
                     alpha: 1)
-                var r: CGFloat = 0, g: CGFloat = 0
-                var b: CGFloat = 0, a: CGFloat = 0
-                color.getRed(
-                    &r, green: &g, blue: &b, alpha: &a)
-                let rgba = SIMD4<Float>(
-                    Float(r), Float(g), Float(b), 1)
+                let rgba = color.simd4
                 let matId = Mat.bulbBase.rawValue
                     + index * 3 + slot
                 // Dark glass at rest (user
@@ -621,12 +619,14 @@ final class ChristmasSceneView: UIView {
                 // the round glass shape readable;
                 // tick lerps to the vivid colour
                 // only while this key is pressed.
+                let dg = ChristmasMath.darkGlass(
+                    Double(rgba.x), Double(rgba.y),
+                    Double(rgba.z))
                 renderer.setMaterial(
                     matId,
                     color: SIMD4(
-                        rgba.x * 0.38 + 0.09,
-                        rgba.y * 0.38 + 0.09,
-                        rgba.z * 0.38 + 0.11, 1),
+                        Float(dg.r), Float(dg.g),
+                        Float(dg.b), 1),
                     specular: 1.2, exponent: 96)
                 // Glass wash: the bulb colour
                 // mixed toward white so it reads
@@ -656,10 +656,12 @@ final class ChristmasSceneView: UIView {
                 // Triple keys divide the
                 // width; single keys keep
                 // the top-right corner.
-                let cx = bulbCount == 3
-                    ? frame.minX + frame.width
-                        * CGFloat(fractions[slot])
-                    : frame.maxX - 9
+                let cx = CGFloat(ChristmasMath
+                    .bulbCenterX(
+                        minX: Double(frame.minX),
+                        width: Double(frame.width),
+                        count: bulbCount,
+                        slot: slot))
                 // A bulb, not a dark dot (user
                 // 2026-12-31): ~8pt glass sphere
                 // with a socket short column
@@ -680,6 +682,12 @@ final class ChristmasSceneView: UIView {
                     wx(cx), wy(frame.minY + 12), 9)
                 bulb.scale = SIMD3(3.9, 4.1, 3.9)
                 bulb.alpha = 0.96
+                // Unlit: lit shading (ambient
+                // 0.34 at night) plus cap tint
+                // plus glass ate the lit colour
+                // whole -- bulbs read unlit on
+                // device (user 2026-12-31).
+                bulb.shade = .unlit
                 entry.bulbs.append(bulb)
                 let core = renderer.root.add(
                     MetalNode(
@@ -814,7 +822,6 @@ final class ChristmasSceneView: UIView {
         // Night flakes render behind the
         // glass caps with the bulbs; no
         // extra dim or they vanish.
-        let dim = 1.0
         for (node, spec) in flakeNodes {
             let state = ChristmasMath.flakeState(
                 spec, time: now,
@@ -828,7 +835,7 @@ final class ChristmasSceneView: UIView {
             node.eulerX = Float(state.flip)
             node.eulerZ = Float(state.spinAngle)
             let alpha = lane.alpha
-                * state.brightness * dim
+                * state.brightness
             node.alpha = Float(alpha)
         }
     }
@@ -844,6 +851,15 @@ final class ChristmasSceneView: UIView {
         }
         guard let frame = keyFrames[id] else {
             return
+        }
+        if renderer != nil, entries[id] == nil {
+            // Panel rebuilt under the scene:
+            // entries keyed by dead view ids,
+            // press would silently miss and
+            // the bulb never lights. Force a
+            // rebuild against live keys.
+            collectFrames()
+            host.invalidateSignature()
         }
         ensureEngine()
         guard renderer != nil,
@@ -864,6 +880,20 @@ final class ChristmasSceneView: UIView {
         // finger, then drops back.
         renderer?.boostFrameRate(seconds: 1.9)
         renderer?.requestFrame()
+    }
+
+    /// Free pool node, else recycle the
+    /// oldest live particle (burst + flurry
+    /// share the pool).
+    private func acquireParticle() -> MetalNode? {
+        if let free = particlePool.first(
+            where: { $0.geo == nil }) {
+            return free
+        }
+        guard let oldest = particles.first
+        else { return nil }
+        particles.removeFirst()
+        return oldest.node
     }
 
     private func firePress(id: ObjectIdentifier,
@@ -906,18 +936,8 @@ final class ChristmasSceneView: UIView {
                         spec.vy,
                         headroom: launchY,
                         radius: spec.radius)
-                let node: MetalNode
-                if let free = particlePool.first(
-                    where: { $0.geo == nil }) {
-                    node = free
-                } else if let oldest = particles.first {
-                    // Pool exhausted: recycle the
-                    // oldest live particle.
-                    node = oldest.node
-                    particles.removeFirst()
-                } else {
-                    break
-                }
+                guard let node = acquireParticle()
+                else { break }
                 node.geo = .sphere
                 node.shade = .unlit
                 node.mat = Mat.particle.rawValue
@@ -951,19 +971,16 @@ final class ChristmasSceneView: UIView {
         if entry.mounds.isEmpty {
             burstCount[id] = burst
         }
-        let count = entry.mounds.isEmpty ? 22 : 14
+        // Night: no music-box snow either;
+        // the bulb light is the press effect.
+        let count = KeyStyle.darkMode
+            ? 0 : (entry.mounds.isEmpty ? 22 : 14)
         let flakes = ChristmasMath.flurryFlakes(
             seed: entry.seed, burst: burst,
             count: count)
         for flake in flakes {
-            let node: MetalNode
-            if let free = particlePool.first(
-                where: { $0.geo == nil }) {
-                node = free
-            } else if let oldest = particles.first {
-                node = oldest.node
-                particles.removeFirst()
-            } else { break }
+            guard let node = acquireParticle()
+            else { break }
             node.geo = .disc
             node.shade = .glow
             node.mat = Mat.flake.rawValue
@@ -1126,10 +1143,12 @@ final class ChristmasSceneView: UIView {
                         3.9 * pulse, 4.1 * pulse,
                         3.9 * pulse)
                     let rgba = entry.bulbColors[slot]
+                    let dg = ChristmasMath.darkGlass(
+                        Double(rgba.x), Double(rgba.y),
+                        Double(rgba.z))
                     let dark = SIMD4<Float>(
-                        rgba.x * 0.38 + 0.09,
-                        rgba.y * 0.38 + 0.09,
-                        rgba.z * 0.38 + 0.11, 1)
+                        Float(dg.r), Float(dg.g),
+                        Float(dg.b), 1)
                     renderer?.setMaterial(
                         entry.bulbMatIds[slot],
                         color: dark
@@ -1141,8 +1160,8 @@ final class ChristmasSceneView: UIView {
                     core.scale = SIMD3(
                         1.8 * cp, 2.0 * cp, 1.8 * cp)
                     let halo = entry.halos[slot]
-                    halo.alpha = 0.24 * norm
-                    let hr = 7.0 + 2.0 * norm
+                    halo.alpha = 0.38 * norm
+                    let hr = 7.0 + 3.0 * norm
                     halo.scale = SIMD3(hr, hr, 1)
                 }
                 // Wash: own press = one point
@@ -1207,10 +1226,20 @@ final class ChristmasSceneView: UIView {
             }
 
             // Pile sink on press, smooth
-            // re-accumulation after release.
+            // re-accumulation after release,
+            // plus continuous melt breathing
+            // (user 2026-12-31: engine melt
+            // feel): cap slowly slumps and
+            // spreads, recovery settles wet
+            // (height dips/spread widens
+            // mid-recovery), press squashes
+            // outward. Day scene runs 30fps
+            // ambient for this + drips.
             if !entry.mounds.isEmpty {
+                active = true
                 let current = pileScale[id] ?? 1
                 var next = current
+                var settle = 0.0
                 if pressedKeys.contains(id) {
                     next = max(0.28, current - 0.12)
                 } else if let released =
@@ -1218,29 +1247,69 @@ final class ChristmasSceneView: UIView {
                     let u = (now - released) / 1.4
                     next = ChristmasMath
                         .pileRecovery(u)
+                    settle = sin(
+                        min(max(u, 0), 1) * .pi)
                     if u >= 1 {
                         releaseTime[id] = nil
                         next = 1
+                        settle = 0
                     }
                 }
-                if next != current {
-                    active = true
-                    pileScale[id] = next
-                    for (i, mound)
-                        in entry.mounds.enumerated() {
-                        let base = entry.moundBase[i]
-                        mound.scale = SIMD3(
-                            base.scale.x,
-                            base.scale.y
-                                * Float(next),
-                            base.scale.z)
-                        mound.pos = SIMD3(
-                            base.pos.x,
-                            base.pos.y
-                                - base.scale.y
-                                    * Float(1 - next),
-                            base.pos.z)
-                    }
+                pileScale[id] = next
+                let breath = ChristmasMath
+                    .meltBreath(
+                        seed: entry.seed, time: now)
+                let squash = pressedKeys
+                    .contains(id) ? 1.08 : 1.0
+                let height = next
+                    * breath.height
+                    * (1 - 0.08 * settle)
+                let spread = breath.spread
+                    * squash
+                    * (1 + 0.06 * settle)
+                for (i, mound)
+                    in entry.mounds.enumerated() {
+                    let base = entry.moundBase[i]
+                    mound.scale = SIMD3(
+                        base.scale.x * Float(spread),
+                        base.scale.y
+                            * Float(height),
+                        base.scale.z)
+                    mound.pos = SIMD3(
+                        base.pos.x,
+                        base.pos.y
+                            - base.scale.y
+                                * Float(1 - height),
+                        base.pos.z)
+                }
+                // Melt drip cycle: form, hang
+                // stretching, detach and fall
+                // fading, rest. Press dims it
+                // (pile shattered).
+                let cycle = ChristmasMath
+                    .meltDripCycle(
+                        seed: entry.seed, time: now)
+                for (i, drip)
+                    in entry.drips.enumerated() {
+                    let base = entry.dripBase[i]
+                    drip.scale = SIMD3(
+                        base.scale.x
+                            * Float(cycle.width),
+                        base.scale.y
+                            * Float(cycle.length),
+                        base.scale.z
+                            * Float(cycle.width))
+                    drip.pos = SIMD3(
+                        base.pos.x,
+                        base.pos.y
+                            - base.scale.y
+                                * Float(
+                                    cycle.length - 1)
+                            - Float(cycle.drop),
+                        base.pos.z)
+                    drip.alpha = Float(cycle.alpha)
+                        * (pressedKeys.contains(id)
+                            ? 0.3 : 1)
                 }
             }
         }

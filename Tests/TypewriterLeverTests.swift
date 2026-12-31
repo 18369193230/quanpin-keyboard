@@ -3,7 +3,7 @@ import XCTest
 
 /// Typewriter linkage math (Shared): comb placement,
 /// nearest-strip mapping, hinged strip
-/// strip shape, shaft rotation, link endpoints,
+/// shape, shaft rotation, link endpoints,
 /// multi-finger reference counts, and the
 /// press/release travel curves. The Metal
 /// scene itself is keyboard-target only; CI
@@ -101,11 +101,9 @@ final class TypewriterLeverTests: XCTestCase {
             XCTAssertGreaterThan(
                 points[i].y, points[i - 1].y)
         }
-        XCTAssertEqual(
-            TypewriterLeverMath.stripOffsetX(
-                atY: top + 100, topY: top,
-                pivotY: pivot),
-            0, accuracy: 0.0001)
+        XCTAssertTrue(points.allSatisfy {
+            $0.x == 0
+        })
     }
 
     func testPivotRotation_headPressesIntoSlot() {
@@ -114,18 +112,18 @@ final class TypewriterLeverTests: XCTestCase {
             accuracy: 0.0001)
         let angle = TypewriterLeverMath
             .pivotAngle(k: 1)
-        XCTAssertLessThan(angle, -0.03)
-        XCTAssertGreaterThan(angle, -0.09)
+        XCTAssertLessThan(angle, -0.02)
+        XCTAssertGreaterThan(angle, -0.04)
         // Head ~200pt above the shaft presses
         // into the body (negative z), arc drop
         // small.
         let height: Double = 200
         let arc = TypewriterLeverMath.headArc(
             height: height, k: 1)
-        XCTAssertLessThan(arc.z, -7)
-        XCTAssertGreaterThan(arc.z, -16)
+        XCTAssertLessThan(arc.z, -4)
+        XCTAssertGreaterThan(arc.z, -8)
         XCTAssertGreaterThanOrEqual(arc.dy, 0)
-        XCTAssertLessThan(arc.dy, 3)
+        XCTAssertLessThan(arc.dy, 1)
         let rest = TypewriterLeverMath.headArc(
             height: height, k: 0)
         XCTAssertEqual(rest.z, 0, accuracy: 0.0001)
@@ -154,7 +152,24 @@ final class TypewriterLeverTests: XCTestCase {
         XCTAssertEqual(pressed.a.y, stemEnd.y + 3,
                        accuracy: 0.0001)
         XCTAssertLessThan(pressed.b.z, -2)
+        XCTAssertGreaterThan(
+            pressed.b.y,
+            attach.y + TypewriterLeverMath
+                .stripSink)
         XCTAssertEqual(pressed.b.x, attach.x,
+                       accuracy: 0.0001)
+        // Pressed elbow: vertical drop then
+        // horizontal run at the attach height
+        // exactly -- no tilt at any travel
+        // (global diagonal audit 2026-12-31).
+        let elbow = TypewriterLeverMath
+            .edgeHingeElbow(
+                stemEnd: pressed.a,
+                attach: (x: pressed.b.x,
+                         y: pressed.b.y))
+        XCTAssertEqual(elbow.x, pressed.a.x,
+                       accuracy: 0.0001)
+        XCTAssertEqual(elbow.y, pressed.b.y,
                        accuracy: 0.0001)
     }
 
@@ -167,6 +182,38 @@ final class TypewriterLeverTests: XCTestCase {
         // no crooked diagonal.
         XCTAssertEqual(elbow.x, 20, accuracy: 0.0001)
         XCTAssertEqual(elbow.y, 130, accuracy: 0.0001)
+    }
+
+    func testKeyRoles_edgeSkipBare() {
+        // Q W P / A S L / shift Z M delete
+        let frames: [(x: Double, y: Double,
+                      w: Double)] = [
+            (20, 60, 34), (60, 60, 34),
+            (340, 60, 34),
+            (30, 113, 34), (70, 113, 34),
+            (330, 113, 34),
+            (26, 166, 52), (80, 166, 34),
+            (280, 166, 34), (340, 166, 52),
+            (40, 219, 60), (110, 219, 40),
+            (180, 219, 180), (330, 219, 80),
+        ]
+        let roles = TypewriterLeverMath
+            .keyRoles(frames: frames)
+        XCTAssertEqual(roles.edge, [0, 2, 3, 5])
+        // Shift/delete plus whole bottom row
+        // (space filtered by width).
+        XCTAssertEqual(
+            roles.skip, [6, 9, 10, 11, 13])
+        XCTAssertEqual(roles.bare, [7, 8])
+    }
+
+    func testEdgeAttachY_inRowGap() {
+        // Horizontal edge link runs in the
+        // gap below the cap, not across the
+        // next row's caps.
+        XCTAssertEqual(
+            TypewriterLeverMath.edgeAttachY(
+                capBottom: 88), 95, accuracy: 0.0001)
     }
 
     func testRefCounter_twoKeysOneStrip() {

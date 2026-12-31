@@ -45,12 +45,23 @@ struct ThemePack: Codable, Equatable {
             && palette.values.allSatisfy {
                 ThemePack.rgb($0) != nil
             }
-            && (params ?? [:]).allSatisfy {
-                $0.value.isFinite
-                    && $0.value >= 0 && $0.value <= 100
-            }
+            && Self.paramsValid(params)
             && (decor ?? []).allSatisfy(\.isValid)
             && (decor?.count ?? 0) <= 16
+    }
+
+    /// Param range rule, one place for
+    /// pack/decor validation and reads.
+    static func paramsValid(
+        _ params: [String: Double]?
+    ) -> Bool {
+        (params ?? [:]).allSatisfy {
+            $0.value.isFinite
+                && $0.value >= 0 && $0.value <= 100
+        }
+    }
+    static func paramValid(_ v: Double) -> Bool {
+        v.isFinite && v >= 0 && v <= 100
     }
 
     func decorElement(_ type: String) -> ThemeDecor? {
@@ -93,10 +104,7 @@ struct ThemeDecor: Codable, Equatable {
 
     var isValid: Bool {
         Self.knownTypes.contains(type)
-            && (params ?? [:]).allSatisfy {
-                $0.value.isFinite
-                    && $0.value >= 0 && $0.value <= 100
-            }
+            && ThemePack.paramsValid(params)
             && (params?["mode"].map {
                 $0 == 0 || $0 == 1 || $0 == 2
             } ?? true)
@@ -111,8 +119,9 @@ struct ThemeDecor: Codable, Equatable {
 
     func param(_ name: String,
                _ fallback: Double) -> Double {
-        guard let v = params?[name], v.isFinite,
-              v >= 0, v <= 100 else { return fallback }
+        guard let v = params?[name],
+              ThemePack.paramValid(v)
+        else { return fallback }
         return v
     }
 
@@ -266,8 +275,15 @@ enum ThemeStore {
     static func loadInstalled(id: String) -> ThemePack? {
         guard isValidID(id),
               let data = try? Data(
-                contentsOf: fileURL(id: id)),
-              let pack = try? JSONDecoder().decode(
+                contentsOf: fileURL(id: id))
+        else { return nil }
+        return decodePack(data: data, id: id)
+    }
+
+    private static func decodePack(
+        data: Data, id: String
+    ) -> ThemePack? {
+        guard let pack = try? JSONDecoder().decode(
                 ThemePack.self, from: data),
               pack.id == id, pack.isValid
         else { return nil }
@@ -301,9 +317,8 @@ enum ThemeStore {
     ) -> ThemePack? {
         let digest = PackageInstall.sha256Hex(of: data)
         guard digest == entry.sha256.lowercased(),
-              let pack = try? JSONDecoder().decode(
-                ThemePack.self, from: data),
-              pack.id == entry.id, pack.isValid
+              let pack = decodePack(
+                data: data, id: entry.id)
         else { return nil }
         do {
             try FileManager.default.createDirectory(

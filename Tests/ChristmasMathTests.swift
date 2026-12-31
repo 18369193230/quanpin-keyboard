@@ -36,19 +36,17 @@ final class ChristmasMathTests: XCTestCase {
                 seed: seed, density: 1,
                 thickness: 6)
             XCTAssertTrue(
-                mounds.count == 1)
+                (5...7).contains(mounds.count))
             for mound in mounds {
                 XCTAssertGreaterThan(mound.height, 0)
                 XCTAssertGreaterThanOrEqual(
-                    mound.height, 4.0)
+                    mound.height, 3.0)
                 XCTAssertLessThanOrEqual(
-                    mound.height, 7.0)
-                XCTAssertTrue(
-                    abs(mound.xFrac) <= 0.02)
+                    mound.height, 7.5)
                 XCTAssertGreaterThanOrEqual(
-                    mound.radiusFrac, 0.425)
+                    mound.radiusFrac, 0.13)
                 XCTAssertLessThanOrEqual(
-                    mound.radiusFrac, 0.475)
+                    mound.radiusFrac, 0.22)
                 XCTAssertLessThanOrEqual(
                     abs(mound.xFrac)
                         + mound.radiusFrac, 0.495)
@@ -117,6 +115,49 @@ final class ChristmasMathTests: XCTestCase {
             ChristmasMath.meltDrip(
                 seed: seed, moundIndex: 0)?
                 .length)
+    }
+
+    func testMeltBreathAndDripCycle() {
+        for i in 0..<50 {
+            let seed = ChristmasMath.seed(
+                title: "M\(i)", width: 36)
+            var sawSlump = false
+            var sawFall = false
+            var sawForm = false
+            for step in 0..<200 {
+                let t = Double(step) * 0.1
+                let breath = ChristmasMath
+                    .meltBreath(seed: seed, time: t)
+                XCTAssertTrue(
+                    (0.94...1.0).contains(
+                        breath.height))
+                XCTAssertTrue(
+                    (1.0...1.031).contains(
+                        breath.spread))
+                if breath.height < 0.97 {
+                    sawSlump = true
+                }
+                let drip = ChristmasMath
+                    .meltDripCycle(
+                        seed: seed, time: t)
+                XCTAssertTrue(
+                    (0.18...1.46).contains(
+                        drip.length))
+                XCTAssertTrue(
+                    (0...13).contains(drip.drop))
+                XCTAssertTrue(
+                    (0...0.86).contains(drip.alpha))
+                if drip.drop > 1 { sawFall = true }
+                if drip.drop == 0,
+                   drip.length > 0.8,
+                   drip.alpha > 0.7 {
+                    sawForm = true
+                }
+            }
+            XCTAssertTrue(sawSlump)
+            XCTAssertTrue(sawFall)
+            XCTAssertTrue(sawForm)
+        }
     }
 
     func testBurstParticles_spreadAndLife() {
@@ -238,7 +279,7 @@ final class ChristmasMathTests: XCTestCase {
         // brighter than the 0.55 over-cap
         // cut), rest dark, spill below.
         XCTAssertTrue(
-            (0.63...0.73).contains(
+            (0.83...0.93).contains(
                 ChristmasMath.glassGlowAlpha(
                     level: 1)))
         XCTAssertEqual(
@@ -257,12 +298,12 @@ final class ChristmasMathTests: XCTestCase {
         let r = ChristmasMath
             .pointGlowRadius(
                 width: 36, height: 54)
-        XCTAssertTrue((20...24).contains(r))
+        XCTAssertTrue((28...32).contains(r))
         XCTAssertLessThan(r, 54)
         XCTAssertEqual(
             ChristmasMath.pointGlowRadius(
                 width: 220, height: 54),
-            22.68, accuracy: 0.01)
+            30, accuracy: 0.01)
         // Envelope: dark, steep rise (full by
         // 6% of the 1.15s life, ~70ms, so the
         // glow tracks the finger), hold, fade.
@@ -440,7 +481,7 @@ final class ChristmasMathTests: XCTestCase {
             seed: 7, burst: 1, count: 40)
         XCTAssertEqual(flakes.count, 40)
         for f in flakes {
-            XCTAssertTrue((1.2...1.8).contains(f.life))
+            XCTAssertTrue((1.4...2.2).contains(f.life))
             for step in 0...20 {
                 let age = (f.life + f.delay)
                     * Double(step) / 20

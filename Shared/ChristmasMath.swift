@@ -69,14 +69,30 @@ enum ChristmasMath {
         // not small mounds): covers 85-95%
         // of key width, 4-7pt thick, centre
         // near key centre, seeded per key.
-        let cover = rng.range(0.85, 0.95)
-        let x = rng.range(-0.02, 0.02)
-        let amount = rng.range(0.75, 1.15)
-        let height = min(max(
-            thickness * amount, 4), 7)
-        return [Mound(
-            xFrac: x, radiusFrac: cover / 2,
-            height: height)]
+        // Irregular snow cap (user
+        // 2026-12-31: one sheet read as a
+        // pancake): 5-7 small mounds of
+        // uneven height overlapping into
+        // one broad cover, wavy drooping
+        // edge, never one ellipse disc.
+        let count = 5 + Int(rng.next() * 3)
+        var out: [Mound] = []
+        for i in 0..<count {
+            let t = Double(i) / Double(count - 1)
+            let radius = rng.range(0.13, 0.22)
+            let x = -0.36 + 0.72 * t
+                + rng.range(-0.035, 0.035)
+            let clamped = min(max(x,
+                -0.48 + radius), 0.48 - radius)
+            let amount = rng.range(0.55, 1.25)
+            let height = min(max(
+                thickness * amount, 3), 7.5)
+            out.append(Mound(
+                xFrac: clamped,
+                radiusFrac: radius,
+                height: height))
+        }
+        return out
     }
 
     /// Semi-melted drip hanging off one
@@ -107,6 +123,77 @@ enum ChristmasMath {
             dxFrac: rng.range(-0.65, 0.65),
             length: rng.range(3, 7),
             width: rng.range(1.2, 2.2))
+    }
+
+    /// Wet-snow breathing (user 2026-12-31:
+    /// use the engine for the melting feel):
+    /// the cap very slowly slumps -- height
+    /// dips a few percent while the base
+    /// spreads -- then recovers, per-key
+    /// phase/period seeded so the board
+    /// never pulses in unison. Pure function
+    /// of time; height/spread are scales.
+    static func meltBreath(
+        seed: UInt64, time: Double
+    ) -> (height: Double, spread: Double) {
+        var rng = RNG(
+            state: seed ^ 0x4D454C5442524541)
+        let period = rng.range(5.5, 9)
+        let phase = rng.range(0, 6.283185307)
+        let wave = 0.5 + 0.5 * sin(
+            time * 6.283185307 / period + phase)
+        // Slump is slow-in: square the wave
+        // so the cap rests high most of the
+        // cycle and settles briefly.
+        let slump = wave * wave
+        return (1 - 0.055 * slump,
+                1 + 0.03 * slump)
+    }
+
+    /// Melt drip cycle (user 2026-12-31):
+    /// a droplet forms under the cap edge,
+    /// hangs stretching thinner, detaches
+    /// and falls a short way fading, then
+    /// the spot rests before the next one.
+    /// Seeded period/phase per key; pure
+    /// function of time. length/width are
+    /// scales of the drip's full size, drop
+    /// is points fallen after detach.
+    static func meltDripCycle(
+        seed: UInt64, time: Double
+    ) -> (length: Double, width: Double,
+          drop: Double, alpha: Double) {
+        var rng = RNG(
+            state: seed ^ 0x4D454C5444524950)
+        let period = rng.range(4.5, 8)
+        let phase = rng.next()
+        var u = time / period + phase
+        u -= floor(u)
+        if u < 0.45 {
+            // Forming: bead swells downward.
+            let t = u / 0.45
+            let eased = t * t * (3 - 2 * t)
+            return (0.25 + 0.75 * eased,
+                    0.7 + 0.3 * eased, 0,
+                    0.25 + 0.6 * eased)
+        }
+        if u < 0.62 {
+            // Hanging: stretches, neck thins.
+            let t = (u - 0.45) / 0.17
+            return (1 + 0.45 * t,
+                    1 - 0.35 * t, 0, 0.85)
+        }
+        if u < 0.78 {
+            // Detached: falls, rounds back
+            // up, fades before the key face.
+            let t = (u - 0.62) / 0.16
+            return (1.2 - 0.35 * t,
+                    0.65 + 0.25 * t,
+                    13 * t * t,
+                    0.85 * (1 - t))
+        }
+        // Resting: wet spot only.
+        return (0.18, 0.6, 0, 0.18)
     }
 
     /// One burst particle's launch spec, in
@@ -208,7 +295,6 @@ enum ChristmasMath {
     /// key size, first row included.
     struct Flurry {
         var xFrac: Double
-        var peakFrac: Double
         var sway: Double
         var phase: Double
         var radius: Double
@@ -225,14 +311,15 @@ enum ChristmasMath {
                     &* 0xD1B54A32D192ED03))
         var out: [Flurry] = []
         for _ in 0..<max(count, 0) {
+            let xFrac = rng.range(-0.78, 0.78)
+            _ = rng.range(0.55, 0.88)  // stream
             out.append(Flurry(
-                xFrac: rng.range(-0.78, 0.78),
-                peakFrac: rng.range(0.55, 0.88),
+                xFrac: xFrac,
                 sway: rng.range(2, 5),
                 phase: rng.range(0, 6.283185307),
-                radius: rng.range(1.0, 2.2),
-                life: rng.range(1.2, 1.8),
-                delay: rng.range(0, 0.15)))
+                radius: rng.range(0.7, 1.8),
+                life: rng.range(1.4, 2.2),
+                delay: rng.range(0, 0.35)))
         }
         return out
     }
@@ -255,19 +342,16 @@ enum ChristmasMath {
         }
         let u = t / f.life
         guard u < 1 else { return (0, 0, 0, 0) }
-        let peak = min(f.peakFrac * height,
-                       max(height - 6, 4))
-        let y: Double
-        if u < 0.25 {
-            let v = u / 0.25
-            y = peak * (1 - (1 - v) * (1 - v))
-        } else {
-            let v = (u - 0.25) / 0.75
-            y = peak * (1 - v * v * (3 - 2 * v))
-                + 3 * v
-        }
+        // Fine flakes fall FROM the key top
+        // (user 2026-12-31: not sprayed /
+        // stirred up): start just under the
+        // top edge, drift down swaying to
+        // the bottom, fade out there.
+        let top = max(height - 5, 6)
+        let fall = u * u * (3 - 2 * u)
+        let y = top + (3 - top) * fall
         let sway = sin(f.phase + t * 3.2)
-            * f.sway * min(u / 0.25, 1)
+            * f.sway
         let x = min(max(
             f.xFrac * width / 2 + sway,
             -width / 2 + 3), width / 2 - 3)
@@ -312,6 +396,29 @@ enum ChristmasMath {
     ) -> [Double] {
         count == 3
             ? [1.0 / 6, 0.5, 5.0 / 6] : []
+    }
+
+    /// Bulb centre x: triple keys divide
+    /// the width, single keys top-right.
+    /// One formula for 3D scene + 2D
+    /// fallback (was copied in both).
+    static func bulbCenterX(
+        minX: Double, width: Double,
+        count: Int, slot: Int
+    ) -> Double {
+        count == 3
+            ? minX + width
+                * bulbFractions(count: count)[slot]
+            : minX + width - 9
+    }
+
+    /// Dark unlit bulb glass tint from the
+    /// lit colour (3D + 2D shared).
+    static func darkGlass(
+        _ r: Double, _ g: Double, _ b: Double
+    ) -> (r: Double, g: Double, b: Double) {
+        (r * 0.38 + 0.09, g * 0.38 + 0.09,
+         b * 0.38 + 0.11)
     }
 
     static func bulbHSB(
@@ -372,7 +479,7 @@ enum ChristmasMath {
     static func glassGlowAlpha(
         level: Double
     ) -> Double {
-        0.68 * min(max(level, 0), 1)
+        0.88 * min(max(level, 0), 1)
     }
 
     /// Point-source glow radius for a key:
@@ -389,7 +496,7 @@ enum ChristmasMath {
     static func pointGlowRadius(
         width: Double, height: Double
     ) -> Double {
-        min(width * 0.62, height * 0.42, 24)
+        min(width * 0.82, height * 0.58, 30)
     }
 
     /// Glow envelope over the wave's life

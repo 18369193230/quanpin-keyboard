@@ -63,6 +63,40 @@ fragment float4 twFragment(
     constant Uniforms &u [[buffer(2)]])
 {
     float alpha = in.color.a;
+    if (in.params.z > 4.5) {
+        // Wet melting snow: diffuse clamped
+        // near white (never grey), strong
+        // wet specular, fresnel pale-blue
+        // translucent rim, sparse twinkle
+        // drifting with params.w (time+phase).
+        float3 n = normalize(in.normal);
+        float3 l = normalize(u.lightDir.xyz);
+        float3 v = normalize(
+            u.camPos.xyz - in.worldPos);
+        float diffuse = 0.93 + 0.07
+            * max(dot(n, l), 0.0);
+        float3 h = normalize(l + v);
+        float spec = in.params.x
+            * pow(max(dot(n, h), 0.0),
+                  in.params.y);
+        float fres = pow(1.0 - abs(dot(n, v)),
+                         2.0);
+        float2 cell = floor(in.worldPos.xy
+            * 1.7);
+        float hash = fract(sin(dot(cell,
+            float2(12.9898, 78.233)))
+            * 43758.5453);
+        float tw = smoothstep(0.92, 1.0,
+            sin(in.params.w * 2.6
+                + hash * 39.0) * 0.5 + 0.5)
+            * step(0.86, hash);
+        float3 rgb = in.color.rgb * diffuse
+            + spec + tw * 0.35
+            + float3(0.62, 0.80, 1.0)
+                * fres * 0.30;
+        float a = alpha * (1.0 - fres * 0.35);
+        return float4(rgb * a, a);
+    }
     if (in.params.z > 3.5) {
         float d = length(in.localPos.xy);
         float a = alpha
@@ -78,7 +112,7 @@ fragment float4 twFragment(
         // 2026-12-31). Dither as below.
         float d = length(in.localPos.xy);
         float t = clamp(1.0 - d, 0.0, 1.0);
-        float fall = pow(t, 3.6);
+        float fall = pow(t, 2.1);
         float hash = fract(sin(dot(
             in.clip.xy,
             float2(12.9898, 78.233)))

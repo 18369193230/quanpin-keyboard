@@ -46,8 +46,20 @@ import simd
 /// are view points, z=0 at the owner's key
 /// plane, camera solved so that plane maps
 /// 1:1 onto the host bounds.
+extension UIColor {
+    /// RGBA as a shader colour (shared by
+    /// both theme scenes).
+    var simd4: SIMD4<Float> {
+        var r: CGFloat = 0, g: CGFloat = 0
+        var b: CGFloat = 0, a: CGFloat = 0
+        getRed(&r, green: &g, blue: &b, alpha: &a)
+        return SIMD4(Float(r), Float(g),
+                     Float(b), Float(a))
+    }
+}
+
 enum MetalGeo: CaseIterable {
-    case cylinder, sphere, torus, box, disc
+    case cylinder, sphere, box, disc
 }
 
 /// How a node shades: lit (Blinn), unlit
@@ -69,6 +81,14 @@ enum MetalShade: Float {
     // against the light day body (user
     // 2026-12-31). Band ~0.5pt hides it.
     case discAA = 4
+    // Wet melting snow (user 2026-12-31:
+    // use the engine for the melt feel):
+    // diffuse clamped near white (never
+    // grey), strong wet specular, fresnel
+    // pale-blue translucent rim, sparse
+    // time twinkle. params.w carries
+    // frame time + node phase.
+    case wetSnow = 5
 }
 
 /// Minimal scene node: transform + optional
@@ -83,6 +103,9 @@ final class MetalNode {
     var mat: Int = 0
     var alpha: Float = 1
     var shade: MetalShade = .lit
+    /// Per-node phase for time-driven
+    /// shading (wet-snow twinkle).
+    var shadePhase: Float = 0
     var children: [MetalNode] = []
     init() {}
     init(geo: MetalGeo, mat: Int) {
@@ -177,6 +200,7 @@ final class MetalSceneRenderer: NSObject {
     private var firstFrameLogged = false
     private var matColor: [Int: SIMD4<Float>] = [:]
     private var matParams: [Int: SIMD4<Float>] = [:]
+    private var frameTime: CFTimeInterval = 0
 
     /// `onTop` picks the layer slot in the host:
     /// typewriter rods sit behind the caps
@@ -389,6 +413,7 @@ final class MetalSceneRenderer: NSObject {
     }
 
     private func tick(at now: CFTimeInterval) {
+        frameTime = now
         if boostUntil > 0, now >= boostUntil {
             boostUntil = 0
             displayLink?.preferredFramesPerSecond =
@@ -446,6 +471,8 @@ final class MetalSceneRenderer: NSObject {
             var params = matParams[node.mat]
                 ?? SIMD4(0, 1, 0, 0)
             params.z = node.shade.rawValue
+            params.w = Float(frameTime)
+                + node.shadePhase
             flat.append((geo, Instance(
                 model: world, color: color,
                 params: params)))
@@ -463,9 +490,11 @@ final class MetalSceneRenderer: NSObject {
         Float(max(worldSize.height, 1))
     }
 
+    private var camDist: Float {
+        worldH / 2 / tan(Float(17) * Float.pi / 180)
+    }
     private func viewProjMatrix() -> simd_float4x4 {
-        let dist = worldH / 2
-            / tan(Float(17) * Float.pi / 180)
+        let dist = camDist
         let eye = SIMD3<Float>(
             0, worldH * 0.045, dist)
         let forward = simd_normalize(-eye)
@@ -518,7 +547,13 @@ final class MetalSceneRenderer: NSObject {
             return $0.offset < $1.offset
         }.map { $0.element }
 
-        frameSemaphore.wait()
+        // Never block the touch/main path
+        // waiting for the GPU: skip this
+        // frame if the previous is still
+        // in flight (display link retries).
+        guard frameSemaphore.wait(
+            timeout: .now()) == .success
+        else { return }
         var offset = 0
         var draws: [(MetalGeo, Int, Int)] = []
         var runStart = 0
@@ -564,8 +599,6 @@ final class MetalSceneRenderer: NSObject {
         }
         enc.setRenderPipelineState(pipeline)
         enc.setCullMode(.none)
-        let dist = worldH / 2
-            / tan(Float(17) * Float.pi / 180)
         var uniforms = Uniforms(
             viewProj: viewProjMatrix(),
             lightDir: SIMD4(
@@ -577,7 +610,7 @@ final class MetalSceneRenderer: NSObject {
                     SIMD3<Float>(180, -40, 380)),
                 0.26),
             camPos: SIMD4(
-                0, worldH * 0.045, dist,
+                0, worldH * 0.045, camDist,
                 ambient))
         enc.setVertexBytes(
             &uniforms, length: MemoryLayout<Uniforms>
@@ -721,35 +754,6 @@ final class MetalSceneRenderer: NSObject {
                          grid[i + 1][j])
                 }
             }
-        case .torus:
-            // Ring radius 1 in XZ plane, pipe 0.2.
-            let ringSeg = 20
-            let pipeSeg = 8
-            var grid: [[UInt16]] = []
-            for i in 0...ringSeg {
-                let a = Float(i) / Float(ringSeg)
-                    * 2 * Float.pi
-                let centre = SIMD3<Float>(
-                    cos(a), 0, sin(a))
-                var row: [UInt16] = []
-                for j in 0...pipeSeg {
-                    let b = Float(j) / Float(pipeSeg)
-                        * 2 * Float.pi
-                    let n = SIMD3<Float>(
-                        cos(b) * cos(a), sin(b),
-                        cos(b) * sin(a))
-                    row.append(add(
-                        centre + n * 0.2, n))
-                }
-                grid.append(row)
-            }
-            for i in 0..<ringSeg {
-                for j in 0..<pipeSeg {
-                    quad(grid[i][j], grid[i][j + 1],
-                         grid[i + 1][j + 1],
-                         grid[i + 1][j])
-                }
-            }
         case .box:
             let faces: [(SIMD3<Float>,
                          [SIMD3<Float>])] = [
@@ -867,6 +871,40 @@ final class MetalSceneRenderer: NSObject {
         constant Uniforms &u [[buffer(2)]])
     {
         float alpha = in.color.a;
+        if (in.params.z > 4.5) {
+            // Wet melting snow: diffuse clamped
+            // near white (never grey), strong
+            // wet specular, fresnel pale-blue
+            // translucent rim, sparse twinkle
+            // drifting with params.w (time+phase).
+            float3 n = normalize(in.normal);
+            float3 l = normalize(u.lightDir.xyz);
+            float3 v = normalize(
+                u.camPos.xyz - in.worldPos);
+            float diffuse = 0.93 + 0.07
+                * max(dot(n, l), 0.0);
+            float3 h = normalize(l + v);
+            float spec = in.params.x
+                * pow(max(dot(n, h), 0.0),
+                      in.params.y);
+            float fres = pow(1.0 - abs(dot(n, v)),
+                             2.0);
+            float2 cell = floor(in.worldPos.xy
+                * 1.7);
+            float hash = fract(sin(dot(cell,
+                float2(12.9898, 78.233)))
+                * 43758.5453);
+            float tw = smoothstep(0.92, 1.0,
+                sin(in.params.w * 2.6
+                    + hash * 39.0) * 0.5 + 0.5)
+                * step(0.86, hash);
+            float3 rgb = in.color.rgb * diffuse
+                + spec + tw * 0.35
+                + float3(0.62, 0.80, 1.0)
+                    * fres * 0.30;
+            float a = alpha * (1.0 - fres * 0.35);
+            return float4(rgb * a, a);
+        }
         if (in.params.z > 3.5) {
             float d = length(in.localPos.xy);
             float a = alpha
@@ -882,7 +920,7 @@ final class MetalSceneRenderer: NSObject {
             // 2026-12-31). Dither as below.
             float d = length(in.localPos.xy);
             float t = clamp(1.0 - d, 0.0, 1.0);
-            float fall = pow(t, 3.6);
+            float fall = pow(t, 2.1);
             float hash = fract(sin(dot(
                 in.clip.xy,
                 float2(12.9898, 78.233)))
@@ -1024,6 +1062,13 @@ final class ThemeSceneHost {
 
     /// Retry next runloop (frames may not
     /// be laid out on the first pass).
+    /// Force next ensure() to rebuild even
+    /// if the layout signature is unchanged
+    /// (owner found its key map stale).
+    func invalidateSignature() {
+        signature = Int.min
+    }
+
     func scheduleEnsure(
         _ work: @escaping () -> Void
     ) {

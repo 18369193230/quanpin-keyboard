@@ -107,7 +107,9 @@ extension KeyboardViewController {
         // whenever 3D is not up, so fallback
         // never means no snow (2026-12-31).
         if Settings.fallingLeaves
-            && !KeyStyle.typewriter {
+            && !KeyStyle.typewriter
+            && !(christmasThemed
+                 && KeyStyle.darkMode) {
             if christmasThemed
                 && christmasSnowfall3DActive() {
                 leavesView.stop()

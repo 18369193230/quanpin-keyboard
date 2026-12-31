@@ -19,8 +19,9 @@ import Foundation
 /// nearest strip through a short middle link;
 /// the strip rotates rigidly about the shaft
 /// and its head arcs out of the slot toward
-/// the viewer. No hairpins, no fan, no
-/// segmented hinges.
+/// the viewer. No hairpins, no fan. The
+/// mid-strip hinge is the same style as
+/// the Q/A elbow hinge (user 2026-12-31).
 enum TypewriterLeverMath {
     /// Flat strip count in the band (reference:
     /// about 17 across W-O).
@@ -31,6 +32,13 @@ enum TypewriterLeverMath {
     /// release springs back in 0.28s.
     static let pressDuration = 0.09
     static let releaseDuration = 0.28
+    /// Root sink under press (pt). 4
+    /// clipped through the slot/body
+    /// (user 2026-12-31); halved to 2 --
+    /// head sinks visibly in its slot
+    /// without穿模. Day visibility is
+    /// contrast/layering, not travel.
+    static let stripSink = 2.0
 
     /// Strip centre x positions: evenly spaced
     /// from bandStart to bandEnd inclusive (the
@@ -86,9 +94,8 @@ enum TypewriterLeverMath {
     /// Centreline of one flat strip in view
     /// points (y down), head to foot: two
     /// straight rigid segments joined at the
-    /// GH-row hinge, all on the strip axis --
-    /// the hinge does the flexing, the rod
-    /// itself never bends (user 2026-12-31).
+    /// GH-row hinge (Q/A-style hinge, user
+    /// 2026-12-31), all on the strip axis.
     static func stripPoints(
         topY: Double, pivotY: Double,
         hingeY: Double? = nil
@@ -104,45 +111,19 @@ enum TypewriterLeverMath {
         ]
     }
 
-    /// Strip centreline x offset at a view y
-    /// (zero: straight hinged segments), so a
-    /// link attach point lands on the strip
-    /// body wherever it joins.
-    static func stripOffsetX(
-        atY y: Double, topY: Double,
-        pivotY: Double
-    ) -> Double {
-        let points = stripPoints(
-            topY: topY, pivotY: pivotY)
-        guard let first = points.first,
-              let last = points.last
-        else { return 0 }
-        if y <= first.y { return first.x }
-        if y >= last.y { return last.x }
-        for i in 1..<points.count {
-            let a = points[i - 1]
-            let b = points[i]
-            if y <= b.y {
-                let span = b.y - a.y
-                guard span > 0 else { return b.x }
-                let t = (y - a.y) / span
-                return a.x + (b.x - a.x) * t
-            }
-        }
-        return last.x
-    }
-
     /// Shaft rotation for press travel k
     /// (0 rest, 1 pressed): rigid strip about
     /// the horizontal shaft axis. Negative:
     /// pressing drives the head INTO the body
     /// toward its slot (user 2026-12-31,
-    /// reversing the earlier lift-out). ~0.055
-    /// rad puts a head ~200pt above the shaft
-    /// ~11pt into the body -- a restrained
-    /// press-in, not a plank slide.
+    /// reversing the earlier lift-out).
+    /// ~0.028 rad puts a head ~200pt above
+    /// the shaft ~5.6pt into the body:
+    /// press-in without clipping through
+    /// the slot (0.055穿模, user
+    /// 2026-12-31).
     static func pivotAngle(k: Double) -> Double {
-        let maxAngle: Double = -0.055
+        let maxAngle: Double = -0.028
         return maxAngle * k
     }
 
@@ -181,7 +162,7 @@ enum TypewriterLeverMath {
         let height = pivotY - attach.y
         let arc = headArc(height: height, k: stripK)
         let b = (x: attach.x,
-                 y: attach.y + arc.dy + 1.5 * stripK,
+                 y: attach.y + arc.dy + stripSink * stripK,
                  z: arc.z)
         return (a: a, b: b)
     }
@@ -192,6 +173,91 @@ enum TypewriterLeverMath {
     /// to the strip attach -- two rigid
     /// segments, never one crooked diagonal
     /// (user 2026-12-31).
+    /// Edge-key (Q/P, A/L) link heights:
+    /// stem end and horizontal run sit in
+    /// the 8pt gap below the cap, NOT across
+    /// the next row's caps -- at stemEnd+16
+    /// the horizontal segment hid behind
+    /// the row below and Q/P showed no rod
+    /// motion by day (user 2026-12-31).
+    /// Non-edge link attach height on the
+    /// strip (3D + 2D shared formula).
+    static func attachY(
+        stemEndY: Double, stripTopY: Double,
+        pivotY: Double
+    ) -> Double {
+        min(max(stemEndY + 16, stripTopY + 60),
+            pivotY - 24)
+    }
+    static func edgeAttachY(
+        capBottom: Double
+    ) -> Double { capBottom + 7 }
+
+    /// Key roles by geometry, shared by the
+    /// 3D scene and 2D fallback (was copied
+    /// in both): edge = Q/P, A/L (top two
+    /// rows outermost, hinged elbow links);
+    /// skip = shift/delete (third row
+    /// outermost, no stem/link) plus the
+    /// whole bottom row (123/comma/mode/
+    /// return -- found building junk links
+    /// in the global diagonal audit, user
+    /// 2026-12-31); bare = Z/M
+    /// (next in, no visible stem/link, press
+    /// still drives its strip). Indices into
+    /// `frames` (midX, midY, width).
+    static func keyRoles(
+        frames: [(x: Double, y: Double, w: Double)]
+    ) -> (edge: Set<Int>, skip: Set<Int>,
+          bare: Set<Int>) {
+        let letters = frames.enumerated()
+            .filter { $0.element.w <= 110 }
+            .sorted { $0.element.y < $1.element.y }
+        var rowMids: [Double] = []
+        for key in letters where !rowMids.contains(
+            where: { abs($0 - key.element.y) < 10 }) {
+            rowMids.append(key.element.y)
+        }
+        func row(_ mid: Double)
+            -> [(offset: Int, element:
+                 (x: Double, y: Double, w: Double))] {
+            letters.filter {
+                abs($0.element.y - mid) < 10
+            }.sorted { $0.element.x < $1.element.x }
+        }
+        var edge: Set<Int> = []
+        for mid in rowMids.prefix(2) {
+            let r = row(mid)
+            if let first = r.first {
+                edge.insert(first.offset)
+            }
+            if let last = r.last {
+                edge.insert(last.offset)
+            }
+        }
+        var skip: Set<Int> = []
+        var bare: Set<Int> = []
+        if rowMids.count > 2 {
+            let r = row(rowMids[2])
+            if let first = r.first {
+                skip.insert(first.offset)
+            }
+            if let last = r.last {
+                skip.insert(last.offset)
+            }
+            if r.count > 3 {
+                bare.insert(r[1].offset)
+                bare.insert(r[r.count - 2].offset)
+            }
+        }
+        for mid in rowMids.dropFirst(3) {
+            for key in row(mid) {
+                skip.insert(key.offset)
+            }
+        }
+        return (edge, skip, bare)
+    }
+
     static func edgeHingeElbow(
         stemEnd: (x: Double, y: Double),
         attach: (x: Double, y: Double)
