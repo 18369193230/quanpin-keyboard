@@ -89,14 +89,18 @@ enum TypewriterLeverMath {
         cuts.append(bottomY)
         var pieces: [(y0: Double, y1: Double)] = []
         for i in 1..<cuts.count {
-            var start = cuts[i - 1]
+            let start = cuts[i - 1]
             let end = cuts[i]
-            while end - start > 64 {
-                let mid = (start + end) / 2
-                pieces.append((start, mid))
-                start = mid
+            let length = end - start
+            let count = max(
+                1, Int((length / 64).rounded(.up)))
+            let step = length / Double(count)
+            for j in 0..<count {
+                let y0 = start + step * Double(j)
+                let y1 = j == count - 1
+                    ? end : y0 + step
+                pieces.append((y0, y1))
             }
-            pieces.append((start, end))
         }
         return pieces
     }

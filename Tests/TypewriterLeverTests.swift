@@ -84,7 +84,9 @@ final class TypewriterLeverTests: XCTestCase {
                        accuracy: 0.0001)
         XCTAssertEqual(pieces.last?.y1 ?? 0, 238,
                        accuracy: 0.0001)
-        XCTAssertEqual(pieces.count, 4)
+        // 16->82.5 is 66.5 long, over the 64 cap,
+        // so it splits in two: 5 pieces total.
+        XCTAssertEqual(pieces.count, 5)
         for i in 1..<pieces.count {
             XCTAssertEqual(
                 pieces[i].y0, pieces[i - 1].y1,
