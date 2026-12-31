@@ -11,7 +11,9 @@ final class TypewriterLeverTests: XCTestCase {
     /// 17 holes, start 1.46 pitch right of Q,
     /// spacing 0.38 pitch (pitch 36 for the test).
     private var holeX: [Double] {
-        (0..<17).map { 18 + 36 * 1.46 + 36 * 0.38 * Double($0) }
+        let start: Double = 18 + 36 * 1.46
+        let step: Double = 36 * 0.38
+        return (0..<17).map { start + step * Double($0) }
     }
 
     func testNearestRod_edgeKeysClampToBandEnds() {
