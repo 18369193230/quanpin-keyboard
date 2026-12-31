@@ -86,6 +86,42 @@ final class ChristmasMathTests: XCTestCase {
         }
     }
 
+    func testMeltDrip_sparseAndBounded() {
+        var drips = 0
+        for i in 0..<200 {
+            let seed = ChristmasMath.seed(
+                title: "D\(i)", width: 36)
+            for mi in 0..<3 {
+                guard let drip = ChristmasMath
+                    .meltDrip(
+                        seed: seed,
+                        moundIndex: mi)
+                else { continue }
+                drips += 1
+                XCTAssertTrue(
+                    abs(drip.dxFrac) <= 0.65)
+                XCTAssertTrue(
+                    (3...7).contains(drip.length))
+                XCTAssertTrue(
+                    (1.2...2.2).contains(
+                        drip.width))
+            }
+        }
+        // Roughly a third of mounds drip,
+        // never all of them.
+        XCTAssertTrue((120...300).contains(drips))
+        // Deterministic per key + mound.
+        let seed = ChristmasMath.seed(
+            title: "G", width: 36)
+        XCTAssertEqual(
+            ChristmasMath.meltDrip(
+                seed: seed, moundIndex: 0)?
+                .length,
+            ChristmasMath.meltDrip(
+                seed: seed, moundIndex: 0)?
+                .length)
+    }
+
     func testBurstParticles_spreadAndLife() {
         let seed = ChristmasMath.seed(
             title: "H", width: 36)
@@ -185,10 +221,17 @@ final class ChristmasMathTests: XCTestCase {
                 level: ring),
             ChristmasMath.glassGlowAlpha(
                 level: 1))
-        // Envelope: dark, rise, hold, fade.
+        // Envelope: dark, steep rise (full by
+        // 6% of the 1.15s life, ~70ms, so the
+        // glow tracks the finger), hold, fade.
         XCTAssertEqual(
             ChristmasMath.glowEnvelope(0),
             0, accuracy: 0.001)
+        XCTAssertEqual(
+            ChristmasMath.glowEnvelope(0.06),
+            1, accuracy: 0.001)
+        XCTAssertGreaterThan(
+            ChristmasMath.glowEnvelope(0.015), 0.4)
         XCTAssertEqual(
             ChristmasMath.glowEnvelope(0.3),
             1, accuracy: 0.001)

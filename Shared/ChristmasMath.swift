@@ -99,6 +99,36 @@ enum ChristmasMath {
         return mounds
     }
 
+    /// Semi-melted drip hanging off one
+    /// mound's edge (user 2026-12-31: snow
+    /// piled on the cap, half-melted look).
+    /// dxFrac is relative to the mound
+    /// radius; length/width in points.
+    struct MeltDrip {
+        var dxFrac: Double
+        var length: Double
+        var width: Double
+    }
+
+    /// About a third of mounds carry one
+    /// melt drip; seeded per key + mound so
+    /// the same keys drip every redraw.
+    static func meltDrip(
+        seed: UInt64, moundIndex: Int
+    ) -> MeltDrip? {
+        var rng = RNG(
+            state: seed
+                ^ (UInt64(max(moundIndex, 0) + 1)
+                    &* 0xA24BAED4963EE407))
+        guard rng.next() < 0.35 else {
+            return nil
+        }
+        return MeltDrip(
+            dxFrac: rng.range(-0.65, 0.65),
+            length: rng.range(3, 7),
+            width: rng.range(1.2, 2.2))
+    }
+
     /// One burst particle's launch spec, in
     /// view points / seconds. The scene pools
     /// a fixed number of these per burst and
@@ -219,14 +249,17 @@ enum ChristmasMath {
         0.82 * min(max(level, 0), 1)
     }
 
-    /// Glow envelope over the wave's life:
-    /// rise 0-20%, hold to 38%, fade out by
-    /// 100% (0.85s total in the scene). u is
-    /// normalised age after the ring delay.
+    /// Glow envelope over the wave's life
+    /// (1.15s in the scene): steep sqrt rise
+    /// to full by 6% (~70ms; the old linear
+    /// 15% rise took ~172ms and read as lag,
+    /// user 2026-12-31), hold to 45%, fade
+    /// out by 100%. u is normalised age after
+    /// the spill delay.
     static func glowEnvelope(_ u: Double)
         -> Double {
         let t = min(max(u, 0), 1)
-        if t < 0.15 { return t / 0.15 }
+        if t < 0.06 { return (t / 0.06).squareRoot() }
         if t < 0.45 { return 1 }
         return 1 - (t - 0.45) / 0.55
     }

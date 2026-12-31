@@ -13,14 +13,22 @@ import simd
 /// drawables, no depth texture (painter sort
 /// by instance z), no MSAA, no shadow map.
 /// Memory (device 2026-12-31: build->first
-/// frame +22.8MB at scale 2 + depth16): host
-/// ~393x232pt, so a scale-2 drawable is
-/// ~1.46MB; pool + CA compositing surface +
-/// depth texture priced surfaces at ~6-8MB
-/// before Metal's fixed device/shader cost.
+/// frame +22.8/+23.0MB at scale 2, teardown
+/// returns it, no leak): host ~393x232pt,
+/// so a scale-2 drawable is ~1.46MB; the
+/// 2-drawable pool + CA compositing surface
+/// price surfaces at ~4-5MB, instance +
+/// geometry buffers under 0.1MB. The other
+/// ~18MB is Metal fixed cost: device/queue/
+/// pipeline/driver plus the runtime shader
+/// compiler frontend that makeLibrary(source:)
+/// loads. Shaders now ship precompiled
+/// (ThemeShaders.metal -> default.metallib)
+/// and the source path is fallback only;
+/// command queue capped at 2 buffers.
 /// Scale 1.5 was tried in 1.0.141 and the
 /// user judged every theme element blurred,
-/// so scale is back to 2 (clarity over the
+/// so scale stays 2 (clarity over the
 /// ~3MB surface saving); depth texture
 /// gone, one instance buffer stay.
 /// SceneKit priced +27-32MB on device and was
@@ -93,14 +101,35 @@ final class MetalSceneRenderer: NSObject {
     /// frames are owed.
     var onTick: ((CFTimeInterval) -> Bool)?
     /// Display-link rate while animating.
-    /// Press-driven scenes run 60; a scene
-    /// with a continuous ambient animation
-    /// (Christmas snowfall) drops to 30 so
-    /// the always-on link costs half.
+    /// Press-driven scenes ask 60, mapped to
+    /// the panel's full rate (120 on ProMotion)
+    /// so the mechanism tracks the cap/touch
+    /// instead of trailing a 60Hz step behind
+    /// (user 2026-12-31: not following the
+    /// finger). A scene with a continuous
+    /// ambient animation (Christmas snowfall)
+    /// drops to 30 so the always-on link
+    /// costs half; a press boosts it back to
+    /// full rate for the glow's life.
     private(set) var preferredFPS = 60
+    private var boostUntil: CFTimeInterval = 0
+    private var linkFPS: Int {
+        if CACurrentMediaTime() < boostUntil {
+            return 120
+        }
+        return preferredFPS >= 60 ? 120 : preferredFPS
+    }
     func setPreferredFPS(_ fps: Int) {
         preferredFPS = fps
-        displayLink?.preferredFramesPerSecond = fps
+        displayLink?.preferredFramesPerSecond =
+            linkFPS
+    }
+    /// Press boost: full panel rate until the
+    /// deadline, then back to the scene rate.
+    func boostFrameRate(seconds: Double) {
+        boostUntil = CACurrentMediaTime() + seconds
+        displayLink?.preferredFramesPerSecond =
+            linkFPS
     }
     /// Pause/resume the link (covered by an
     /// opaque overlay / off-panel): a paused
@@ -128,6 +157,11 @@ final class MetalSceneRenderer: NSObject {
     static let minAvailMB = 56.0
     private let frameSemaphore =
         DispatchSemaphore(value: 1)
+    /// Committed frames not yet completed;
+    /// gates the synchronous first frame so a
+    /// press never blocks on a drawable.
+    private var framesInFlight = 0
+    private let inFlightLock = NSLock()
     private var displayLink: CADisplayLink?
     private var firstFrameLogged = false
     private var matColor: [Int: SIMD4<Float>] = [:]
@@ -158,15 +192,40 @@ final class MetalSceneRenderer: NSObject {
         if #available(iOS 17.0, *) {
             metalLayer.maximumDrawableCount = 2
         }
+        // One frame in flight (semaphore), so a
+        // 2-deep command queue is plenty; the
+        // default pool is sized for games.
         guard let device = MTLCreateSystemDefaultDevice(),
-              let queue = device.makeCommandQueue()
+              let queue = device.makeCommandQueue(
+                maxCommandBufferCount: 2)
         else { return }
         self.device = device
         self.queue = queue
         metalLayer.device = device
         do {
-            let library = try device.makeLibrary(
-                source: Self.shaderSource, options: nil)
+            // Precompiled default.metallib first
+            // (ThemeShaders.metal, compiled into
+            // the extension bundle): loading it
+            // never pulls in the runtime shader
+            // compiler frontend, the biggest
+            // cuttable slice of the +23MB device
+            // increment. Source compile stays as
+            // fallback only.
+            let library: MTLLibrary
+            if let prebuilt = try? device
+                .makeDefaultLibrary(
+                    bundle: Bundle(
+                        for: MetalSceneRenderer.self)),
+               prebuilt.makeFunction(
+                name: "twVertex") != nil,
+               prebuilt.makeFunction(
+                name: "twFragment") != nil {
+                library = prebuilt
+            } else {
+                library = try device.makeLibrary(
+                    source: Self.shaderSource,
+                    options: nil)
+            }
             let desc = MTLRenderPipelineDescriptor()
             desc.vertexFunction =
                 library.makeFunction(name: "twVertex")
@@ -281,14 +340,50 @@ final class MetalSceneRenderer: NSObject {
         let link = CADisplayLink(
             target: self,
             selector: #selector(tick))
-        link.preferredFramesPerSecond = preferredFPS
+        link.preferredFramesPerSecond = linkFPS
         link.add(to: .main, forMode: .common)
         displayLink = link
+        // First frame now, not at the next
+        // vsync: a press from idle used to wait
+        // a full frame for the link's first tick
+        // plus another for present, so the
+        // mechanism trailed the cap by 1-2
+        // frames. Evaluate at the imminent
+        // presentation time so the first visible
+        // frame already carries displacement.
+        // Skipped while a frame is in flight so
+        // the touch path never blocks on a
+        // drawable; the link tick covers it.
+        inFlightLock.lock()
+        let idle = framesInFlight == 0
+        inFlightLock.unlock()
+        if idle {
+            let hz = max(
+                UIScreen.main.maximumFramesPerSecond,
+                60)
+            tick(at: CACurrentMediaTime()
+                + 1 / Double(hz))
+        }
     }
 
     @objc private func tick() {
-        let more = onTick?(CACurrentMediaTime())
-            ?? false
+        // Evaluate for when this frame reaches
+        // the glass (targetTimestamp), not for
+        // now: present lands on that vsync, so
+        // sampling at now showed every pose one
+        // frame late.
+        let target = displayLink?.targetTimestamp
+            ?? 0
+        tick(at: max(target, CACurrentMediaTime()))
+    }
+
+    private func tick(at now: CFTimeInterval) {
+        if boostUntil > 0, now >= boostUntil {
+            boostUntil = 0
+            displayLink?.preferredFramesPerSecond =
+                linkFPS
+        }
+        let more = onTick?(now) ?? false
         render()
         if !more {
             displayLink?.invalidate()
@@ -498,7 +593,16 @@ final class MetalSceneRenderer: NSObject {
         }
         enc.endEncoding()
         let sem = frameSemaphore
-        cmd.addCompletedHandler { _ in sem.signal() }
+        let lock = inFlightLock
+        inFlightLock.lock()
+        framesInFlight += 1
+        inFlightLock.unlock()
+        cmd.addCompletedHandler { [weak self] _ in
+            sem.signal()
+            lock.lock()
+            self?.framesInFlight -= 1
+            lock.unlock()
+        }
         cmd.present(drawable)
         cmd.commit()
         if !firstFrameLogged {
@@ -694,6 +798,8 @@ final class MetalSceneRenderer: NSObject {
         return (verts, indices)
     }
 
+    /// Fallback only (metallib load failure);
+    /// keep in sync with ThemeShaders.metal.
     private static let shaderSource = """
     #include <metal_stdlib>
     using namespace metal;
@@ -751,12 +857,22 @@ final class MetalSceneRenderer: NSObject {
     {
         float alpha = in.color.a;
         if (in.params.z > 1.5) {
-            // Soft glow disc: radial falloff
-            // from the disc centre, no hard rim.
+            // Soft glow disc: plateau centre
+            // (uniform through-light, not a
+            // ring), smoothstep to zero at the
+            // rim. 1/255 dither breaks the
+            // concentric 8-bit banding rings
+            // seen on device (2026-12-31).
             float d = length(in.localPos.xy);
-            float fall = pow(
-                clamp(1.0 - d, 0.0, 1.0), 2.2);
-            float a = alpha * fall;
+            float t = clamp(1.0 - d * d, 0.0, 1.0);
+            float fall = t * t * (3.0 - 2.0 * t);
+            float hash = fract(sin(dot(
+                in.clip.xy,
+                float2(12.9898, 78.233)))
+                * 43758.5453);
+            float a = alpha * fall
+                + (hash - 0.5) / 255.0;
+            a = clamp(a, 0.0, 1.0);
             return float4(in.color.rgb * a, a);
         }
         if (in.params.z > 0.5) {

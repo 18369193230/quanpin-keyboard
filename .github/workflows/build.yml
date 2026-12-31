@@ -82,6 +82,20 @@ jobs:
       # names present, rime RTTI absent). The
       # xcframework step above already nm-verified
       # the bridge entry points in the archive.
+      # Theme shaders must ship precompiled:
+      # runtime makeLibrary(source:) loads the
+      # shader compiler frontend (~10MB+ of the
+      # +23MB theme increment on device). The
+      # source path is fallback only, so a
+      # missing metallib must fail here, not
+      # silently fall back on device.
+      - name: Verify precompiled metallib
+        run: |
+          LIB=build/Build/Products/Release-iphoneos/Shuangpin.app/PlugIns/ShuangpinKeyboard.appex/default.metallib
+          ls -la "$LIB"
+          strings "$LIB" | grep -q twVertex
+          strings "$LIB" | grep -q twFragment
+
       - name: Verify libime in final binaries
         run: |
           APP=build/Build/Products/Release-iphoneos/Shuangpin.app

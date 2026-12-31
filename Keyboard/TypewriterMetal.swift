@@ -2,127 +2,78 @@ import QuartzCore
 import UIKit
 import simd
 
-/// Layout snapshot the mechanism view hands the
-/// engine: view-point geometry, 1:1 with the
-/// scene world (z=0 is the strip plane, behind
-/// the UIKit caps, so a strip can never paint
-/// over a key face -- the caps are sibling
-/// views above the whole metal layer).
-/// bandStart/bandEnd bound the W-O strip band,
-/// stripTopY is the flat-strip head top (in
-/// the reserved strip above the Q row),
-/// slotTopY the top of the slot holes behind
-/// the heads (slots stand a little taller than
-/// the heads), pivotY the common transverse
-/// shaft axis hidden behind the space row,
-/// rowPitch the cap-row pitch (key stem
-/// length scale).
+/// Layout snapshot the mechanism view hands
+/// the engine: view-point key frames, 1:1
+/// with the scene world (z=0 behind the
+/// UIKit caps, so mechanism parts can never
+/// paint over a key face -- the caps are
+/// sibling views above the whole metal
+/// layer).
 struct TypewriterSceneLayout {
     var bounds: CGRect
-    var bandStart: CGFloat
-    var bandEnd: CGFloat
-    var stripTopY: CGFloat
-    var slotTopY: CGFloat
-    var pivotY: CGFloat
-    var rowPitch: CGFloat
     var keys: [(id: ObjectIdentifier, frame: CGRect)]
-    var spaceFrame: CGRect?
 }
 
-/// Real 3D typewriter linkage on the shared
-/// hand-written Metal renderer (MetalScene.swift;
-/// SceneKit priced +27-32MB on device and was
-/// abandoned). This file is only the linkage:
-/// node construction, press animation, colours.
+/// Real 3D typewriter mechanism on the
+/// shared hand-written Metal renderer
+/// (MetalScene.swift; SceneKit priced
+/// +27-32MB on device and was abandoned).
+/// This file is only the mechanism: node
+/// construction, press animation, colours.
 /// Renderer, pipeline, geometry and display
 /// link are shared with the Christmas scene.
 ///
-/// Structure (user-corrected 2026-12-31,
-/// reference videos + real typewriter force
-/// path): 17 independent flat metal strips
-/// (about 5pt wide, 2pt thick, not round rods)
-/// stand vertical and parallel in the W-O
-/// band, zero diagonals, zero crossings. Each
-/// strip's own body carries two subtle S bends
-/// (shape, not segmented hinges); its round
-/// head rests in front of a dark vertical slot
-/// hole in the body, the slot standing a
-/// little taller than the head. No hairpin
-/// loops, no hole rims, no joint balls. Every
-/// strip foot rides the one common transverse
-/// shaft hidden behind the space row -- feet
-/// never show below the space row. Each key's
-/// stem drops about one row from under its
-/// cap and a short middle link (hidden pivots
-/// both ends) connects the stem's lower end
-/// to the nearest strip's mid-lower body,
-/// visible in the row gaps. Pressing a key
-/// sinks its stem, the link pushes the strip,
-/// and the whole strip rotates about the
-/// bottom shaft (horizontal left-right axis):
-/// the head arcs into the body toward its
-/// slot (true Z, press-in) and sinks a
-/// touch, then springs back on release. The
-/// space bar drives two small hinge groups
-/// under it (mount plate, two rivets, centre
-/// link, flat hook feet each side). Motion
-/// math lives in Shared/TypewriterLeverMath.
-/// Renders only while animating.
+/// Structure (user-decided 2026-12-31, new
+/// scheme, no longer following the
+/// reference-video comb): every key carries
+/// its own assembly inside its own column,
+/// after the exploded diagram -- cap clip
+/// under the round cap, key stem, U-fork
+/// hinge (two prongs + bridge) on a pivot
+/// pin, return spring (stacked coil rings),
+/// pull link with riveted ends, hammer arm
+/// + hammer head on a base bracket with
+/// rivets. The space bar runs two assemblies
+/// side by side. Parts live under the cap
+/// and show in the row gap; nothing crosses
+/// into a neighbouring column. Pressing
+/// sinks clip+stem+fork, the spring
+/// compresses, the fork turns on its pin,
+/// the pull link re-aims and lifts the
+/// hammer head; release springs back.
+/// Motion math lives in
+/// Shared/TypewriterLeverMath. Renders only
+/// while animating.
 final class TypewriterMetalEngine {
     private let layout: TypewriterSceneLayout
     private let renderer: MetalSceneRenderer
     private var root: MetalNode { renderer.root }
 
     private enum Mat: Int {
-        case strip, link, plate, rivet, slot, shadow
-        case highlight, edge, slotRim
+        case steel, link, plate, rivet, spring
     }
 
-    /// One flat strip pivoting on the common
-    /// shaft: the node sits on the shaft axis,
-    /// children are the S-bend box segments,
-    /// head and foot collar in local coords.
-    private struct Strip {
-        var node: MetalNode
-        var base: SIMD3<Float>
-    }
-    private var strips: [Strip] = []
-    private var stripCenters: [CGFloat] = []
-    private var stripK: [Int: Double] = [:]
-    private var stripCounter =
-        LeverRefCounter<Int>()
-    private var keyStrip:
-        [ObjectIdentifier: Int] = [:]
-
-    /// Per-key stem + middle link. Points are
-    /// view coords at rest; the link box is
-    /// re-aimed between its two endpoints every
-    /// animation frame (stem end sinks with the
-    /// key, strip end rides the strip rotation).
-    private struct KeyLink {
-        var stem: MetalNode
-        var stemBase: SIMD3<Float>
+    /// One key's assembly. Local coords are
+    /// world offsets from (key centre x, cap
+    /// bottom): x right, y up, so a part
+    /// `d` points below the cap sits at
+    /// y = -d. `moving` (clip/stem/fork)
+    /// sinks under press; `fork` turns on
+    /// its pin; `spring` squashes from its
+    /// base; `hammer` lifts about its pivot;
+    /// `link` + end rivets re-aim between
+    /// the fork lug and the hammer lug.
+    private struct Assembly {
+        var moving: MetalNode
+        var fork: MetalNode
+        var spring: MetalNode
+        var hammer: MetalNode
         var link: MetalNode
-        var stemEnd: CGPoint
-        var attach: CGPoint
-        var stripIndex: Int
+        var linkRivets: [MetalNode]
     }
-    private var keyLinks:
-        [ObjectIdentifier: KeyLink] = [:]
+    private var assemblies:
+        [ObjectIdentifier: [Assembly]] = [:]
     private var keyK: [ObjectIdentifier: Double] = [:]
-
-    /// Space hinge groups with their rest Y.
-    /// applySpace must offset from the rest Y:
-    /// writing an absolute -3k overwrote the
-    /// build-time base and the whole group
-    /// jumped to world y=0 behind the caps on
-    /// press (device 2026-12-31: groups
-    /// vanished, only strip-foot stubs left).
-    private var spaceGroups:
-        [(node: MetalNode, baseY: Float)] = []
-    private var spaceHooks: [MetalNode] = []
-    private var spaceLinks: [MetalNode] = []
-    private var spaceK: Double = 0
     private var pressedKeys: Set<ObjectIdentifier> = []
 
     private struct Anim {
@@ -155,22 +106,10 @@ final class TypewriterMetalEngine {
     /// Drop scene state on host teardown (the
     /// host sheds the renderer itself).
     func clearState() {
-        resetNodes()
-        stripCenters = []
-        pressedKeys = []
-    }
-
-    private func resetNodes() {
         anims = []
-        strips = []
-        stripK = [:]
-        stripCounter.reset()
-        keyStrip = [:]
-        keyLinks = [:]
+        assemblies = [:]
         keyK = [:]
-        spaceGroups = []
-        spaceHooks = []
-        spaceLinks = []
+        pressedKeys = []
     }
 
     func updateColors() {
@@ -181,21 +120,17 @@ final class TypewriterMetalEngine {
             return SIMD4(Float(r), Float(g),
                          Float(b), Float(a))
         }
-        // Brushed steel (user 2026-12-31: metal
-        // feel wrong -- pale flat strips, black
-        // hook heads). A flat front face under
-        // Blinn shades uniformly, so diffuse
-        // alone reads as plastic: ambient/key
-        // come down so the mid-grey base stops
-        // washing pale, specular goes sharper,
-        // and the highlight/edge geometry bands
-        // (buildNodes) carry the brushed read.
-        // Night (charcoal body): lower ambient,
-        // stronger key, sharper spec -- higher
-        // contrast, highlight line crisper.
+        // Brushed steel, mid-tone (user
+        // 2026-12-31: 1.0.141 all-black was
+        // wrecked, callback to mid light steel
+        // by day, mid grey standing out on the
+        // charcoal night body). Ambient/key
+        // sit between the pale and black
+        // extremes; specular carries the metal
+        // read on cylinders and pins.
         let night = KeyStyle.darkMode
         renderer.setMaterial(
-            Mat.strip.rawValue,
+            Mat.steel.rawValue,
             color: rgba(KeyStyle.metalDarkColor),
             specular: night ? 0.7 : 0.6,
             exponent: night ? 56 : 44)
@@ -214,33 +149,9 @@ final class TypewriterMetalEngine {
             color: rgba(KeyStyle.holeRodColor),
             specular: 0.95, exponent: 80)
         renderer.setMaterial(
-            Mat.highlight.rawValue,
-            color: rgba(KeyStyle.rodHighlightColor),
-            specular: 0.4, exponent: 24)
-        renderer.setMaterial(
-            Mat.edge.rawValue,
-            color: SIMD4(0.30, 0.31, 0.34, 1),
-            specular: 0.15, exponent: 12)
-        // Slot near-black both modes; the steel
-        // rim disc behind it keeps the hole
-        // readable in the charcoal night body.
-        renderer.setMaterial(
-            Mat.slot.rawValue,
-            color: night
-                ? SIMD4(0.08, 0.085, 0.095, 1)
-                : SIMD4(0.16, 0.165, 0.18, 1),
-            specular: 0, exponent: 1)
-        renderer.setMaterial(
-            Mat.slotRim.rawValue,
-            color: night
-                ? SIMD4(0.22, 0.23, 0.25, 0.45)
-                : SIMD4(0.30, 0.31, 0.33, 0.50),
-            specular: night ? 0.25 : 0.3,
-            exponent: 40)
-        renderer.setMaterial(
-            Mat.shadow.rawValue,
-            color: SIMD4(0, 0, 0, 1),
-            specular: 0, exponent: 1)
+            Mat.spring.rawValue,
+            color: SIMD4(0.34, 0.35, 0.38, 1),
+            specular: 0.8, exponent: 64)
         renderer.ambient = night ? 0.27 : 0.34
         renderer.keyIntensity = night ? 1.18 : 1.05
         renderer.requestFrame()
@@ -257,70 +168,22 @@ final class TypewriterMetalEngine {
             guard pressedKeys.remove(id) != nil
             else { return }
         }
-        // Space bar (widest key; the press hook
-        // covers it as a KeyButton) drives its
-        // two hinge groups only.
-        if frame.width > 110 {
-            animate(tag: "space", from: spaceK,
-                    pressed: pressed) { [weak self] k in
-                self?.spaceK = k
-                self?.applySpace(k: k)
-            }
-            return
-        }
-        // The key stem sinks and the middle link
-        // follows both ends.
-        if keyLinks[id] != nil {
-            animate(tag: "key\(id)",
-                    from: keyK[id] ?? 0,
-                    pressed: pressed) { [weak self] k in
-                guard let self else { return }
-                self.keyK[id] = k
-                self.applyKey(id, k: k)
-                self.applyLink(id)
-            }
-        }
-        // The nearest strip rotates about the
-        // common shaft. Two keys mapping to one
-        // strip share it by reference count: it
-        // falls back only when the last of them
-        // releases.
-        let index: Int?
-        if pressed {
-            index = TypewriterLeverMath
-                .nearestCombIndex(
-                    x: Double(frame.midX),
-                    centers: stripCenters
-                        .map { Double($0) })
-            keyStrip[id] = index
-        } else {
-            index = keyStrip.removeValue(
-                forKey: id)
-        }
-        guard let index,
-              index < strips.count else { return }
-        let crossed = pressed
-            ? stripCounter.press(index)
-            : stripCounter.release(index)
-        guard crossed else { return }
-        animate(tag: "strip\(index)",
-                from: stripK[index] ?? 0,
+        guard assemblies[id] != nil else { return }
+        animate(tag: "key\(id)",
+                from: keyK[id] ?? 0,
                 pressed: pressed) { [weak self] k in
             guard let self else { return }
-            self.stripK[index] = k
-            self.applyStrip(index, k: k)
-            // Links riding this strip re-aim.
-            for (keyID, link) in self.keyLinks
-            where link.stripIndex == index {
-                self.applyLink(keyID)
-            }
+            self.keyK[id] = k
+            self.apply(id, k: k)
         }
     }
 
-    /// Press 0.17s soft ease-out-back, release
-    /// 0.42s spring. The shared display link
-    /// runs only while an animation is in flight
-    /// (or one static frame is owed), then stops.
+    /// Press 0.09s ease-out-back, release
+    /// 0.28s spring (durations in the shared
+    /// math). The shared display link
+    /// runs only while an animation is in
+    /// flight (or one static frame is owed),
+    /// then stops.
     private func animate(
         tag: String, from: Double, pressed: Bool,
         apply: @escaping (Double) -> Void
@@ -331,7 +194,9 @@ final class TypewriterMetalEngine {
             target: pressed ? 1 : 0,
             pressed: pressed,
             start: CACurrentMediaTime(),
-            duration: pressed ? 0.17 : 0.42,
+            duration: pressed
+                ? TypewriterLeverMath.pressDuration
+                : TypewriterLeverMath.releaseDuration,
             apply: apply))
         renderer.requestFrame()
     }
@@ -356,80 +221,48 @@ final class TypewriterMetalEngine {
         return !anims.isEmpty
     }
 
-    /// Strip rotation about the common shaft:
-    /// rigid body, head arcs INTO the body
-    /// toward its slot under press (user
-    /// 2026-12-31, reversing lift-out); a touch
-    /// of root sink settles the head in.
-    private func applyStrip(_ index: Int, k: Double) {
-        guard index < strips.count else { return }
-        let strip = strips[index]
-        strip.node.eulerX = Float(
-            TypewriterLeverMath.pivotAngle(k: k))
-        strip.node.pos = SIMD3(
-            strip.base.x,
-            strip.base.y - Float(1.5 * k),
-            strip.base.z)
-    }
-
-    /// Key stem under press: down 3pt, back
-    /// 4pt, so the segment at the cap visibly
-    /// works -- not just the cap sinking.
-    private func applyKey(
+    /// One assembly under press travel k:
+    /// clip/stem/fork sink, fork turns on its
+    /// pin, spring compresses from its base,
+    /// hammer arm lifts, pull link re-aims
+    /// between its two riveted ends.
+    private func apply(
         _ id: ObjectIdentifier, k: Double
     ) {
-        guard let entry = keyLinks[id] else { return }
-        entry.stem.pos = SIMD3(
-            entry.stemBase.x,
-            entry.stemBase.y - Float(3 * k),
-            entry.stemBase.z - Float(4 * k))
-    }
-
-    /// Re-aim one middle link between its stem
-    /// end (sinking with the key) and its strip
-    /// attach point (riding the strip rotation
-    /// about the shaft). Endpoints come from
-    /// the shared math so the motion is the
-    /// real force path, not a sticker.
-    private func applyLink(_ id: ObjectIdentifier) {
-        guard let entry = keyLinks[id] else { return }
-        let ends = TypewriterLeverMath.linkEndpoints(
-            stemEnd: (x: Double(entry.stemEnd.x),
-                      y: Double(entry.stemEnd.y)),
-            attach: (x: Double(entry.attach.x),
-                     y: Double(entry.attach.y)),
-            pivotY: Double(layout.pivotY),
-            keyK: keyK[id] ?? 0,
-            stripK: stripK[entry.stripIndex] ?? 0)
-        let ax = wx(CGFloat(ends.a.x))
-        let ay = wy(CGFloat(ends.a.y))
-        let bx = wx(CGFloat(ends.b.x))
-        let by = wy(CGFloat(ends.b.y))
-        let dx = bx - ax
-        let dy = by - ay
-        let len = max((dx * dx + dy * dy)
-            .squareRoot(), 1)
-        entry.link.pos = SIMD3(
-            (ax + bx) / 2, (ay + by) / 2,
-            -1 + Float(ends.b.z) / 2)
-        entry.link.eulerZ = -atan2(dx, dy)
-        entry.link.scale = SIMD3(3.6, len + 3, 1.6)
-    }
-
-    /// Space hinge groups: plates press down
-    /// with the bar, centre links swing, hook
-    /// feet follow. Release overshoot swings
-    /// a touch past rest.
-    private func applySpace(k: Double) {
-        let f = Float(k)
-        for group in spaceGroups {
-            group.node.pos.y = group.baseY - 3 * f
+        guard let list = assemblies[id] else {
+            return
         }
-        for hook in spaceHooks {
-            hook.eulerX = 0.10 * f
-        }
-        for link in spaceLinks {
-            link.eulerX = -0.07 * f
+        let ends = TypewriterLeverMath
+            .linkEndpoints(k: k)
+        for asm in list {
+            asm.moving.pos.y = -Float(
+                TypewriterLeverMath.stemDrop(k: k))
+            asm.fork.eulerZ = Float(
+                TypewriterLeverMath.forkAngle(k: k))
+            asm.spring.scale.y = Float(
+                TypewriterLeverMath.springScaleY(k: k))
+            asm.hammer.eulerZ = Float(
+                TypewriterLeverMath.hammerAngle(k: k))
+            // Link endpoints: view offsets
+            // (y down) -> local (y up).
+            let ax = Float(ends.a.x)
+            let ay = -Float(ends.a.y)
+            let bx = Float(ends.b.x)
+            let by = -Float(ends.b.y)
+            let dx = bx - ax
+            let dy = by - ay
+            let len = max(
+                (dx * dx + dy * dy).squareRoot(), 1)
+            asm.link.pos = SIMD3(
+                (ax + bx) / 2, (ay + by) / 2, 1.5)
+            asm.link.eulerZ = -atan2(dx, dy)
+            asm.link.scale = SIMD3(3.4, len + 3, 1.5)
+            if asm.linkRivets.count == 2 {
+                asm.linkRivets[0].pos =
+                    SIMD3(ax, ay, 2.4)
+                asm.linkRivets[1].pos =
+                    SIMD3(bx, by, 2.4)
+            }
         }
     }
 
@@ -444,271 +277,152 @@ final class TypewriterMetalEngine {
         Float(worldH / 2 - y)
     }
 
-    /// Brushed-steel bands on a flat bar: a
-    /// bright highlight strip down the left
-    /// front and a deep edge strip down the
-    /// right, as children in the bar's scaled
-    /// local space (offsets/scales are
-    /// fractions of the bar's own scale, so a
-    /// re-aimed link keeps its bands). This
-    /// geometry, not the shader, is what makes
-    /// a flat face read as metal.
-    private func addBands(to bar: MetalNode) {
-        let hi = bar.add(MetalNode(
-            geo: .box, mat: Mat.highlight.rawValue))
-        hi.pos = SIMD3(-0.32, 0, 0.54)
-        hi.scale = SIMD3(0.18, 0.98, 0.14)
-        hi.alpha = 0.50
-        let edge = bar.add(MetalNode(
-            geo: .box, mat: Mat.edge.rawValue))
-        edge.pos = SIMD3(0.37, 0, 0.54)
-        edge.scale = SIMD3(0.14, 0.98, 0.14)
-        edge.alpha = KeyStyle.darkMode ? 0.5 : 0.45
-    }
-
     private func buildNodes() {
         root.children = []
-        resetNodes()
-
-        stripCenters = TypewriterLeverMath
-            .combCenters(
-                count: TypewriterLeverMath.combCount,
-                bandStart: Double(layout.bandStart),
-                bandEnd: Double(layout.bandEnd))
-            .map { CGFloat($0) }
-        let points = TypewriterLeverMath.stripPoints(
-            topY: Double(layout.stripTopY),
-            pivotY: Double(layout.pivotY))
-
-        // Slots first (behind everything): dark
-        // vertical ellipses a little taller than
-        // the strip heads resting in front.
-        let slotH = layout.stripTopY
-            - layout.slotTopY + 22
-        for cx in stripCenters {
-            // Machined steel rim just behind the
-            // slot disc: separates hole from body
-            // in both modes (charcoal at night).
-            let rim = root.add(
-                MetalNode(geo: .disc,
-                          mat: Mat.slotRim.rawValue))
-            rim.pos = SIMD3(
-                wx(cx),
-                wy(layout.slotTopY + slotH / 2),
-                -6.5)
-            rim.scale = SIMD3(
-                6.6, Float(slotH / 2) + 0.9, 1)
-            rim.alpha = KeyStyle.darkMode
-                ? 0.45 : 0.5
-            let slot = root.add(
-                MetalNode(geo: .disc,
-                          mat: Mat.slot.rawValue))
-            slot.pos = SIMD3(
-                wx(cx),
-                wy(layout.slotTopY + slotH / 2),
-                -6)
-            slot.scale = SIMD3(
-                5.75, Float(slotH / 2), 1)
-            slot.shade = .unlit
-            // Soft shadow strip on the back plane.
-            let shadow = root.add(
-                MetalNode(geo: .box,
-                          mat: Mat.shadow.rawValue))
-            shadow.pos = SIMD3(
-                wx(cx) + 4,
-                wy((layout.stripTopY
-                    + layout.pivotY) / 2) - 4,
-                -18)
-            shadow.scale = SIMD3(
-                4,
-                Float(layout.pivotY
-                      - layout.stripTopY),
-                0.5)
-            shadow.alpha = KeyStyle.darkMode
-                ? 0.22 : 0.12
-            shadow.shade = .unlit
-        }
-
-        // Common transverse shaft behind the
-        // space row: every strip foot rides it.
-        if let first = stripCenters.first,
-           let last = stripCenters.last {
-            let shaft = root.add(
-                MetalNode(geo: .cylinder,
-                          mat: Mat.plate.rawValue))
-            shaft.pos = SIMD3(
-                wx((first + last) / 2),
-                wy(layout.pivotY), -3)
-            shaft.eulerZ = Float.pi / 2
-            shaft.scale = SIMD3(
-                2.2, Float(last - first + 18), 2.2)
-        }
-
-        // Flat strips: pivot node on the shaft,
-        // S-bend box segments + round head +
-        // foot collar as children.
-        for cx in stripCenters {
-            let node = root.add(MetalNode())
-            let base = SIMD3(
-                wx(cx), wy(layout.pivotY), 0)
-            node.pos = base
-            for i in 1..<points.count {
-                let a = points[i - 1]
-                let b = points[i]
-                // Local coords: y up from pivot.
-                let ax = Float(a.x)
-                let ay = Float(
-                    Double(layout.pivotY) - a.y)
-                let bx = Float(b.x)
-                let by = Float(
-                    Double(layout.pivotY) - b.y)
-                let dx = bx - ax
-                let dy = by - ay
-                let len = (dx * dx + dy * dy)
-                    .squareRoot()
-                let seg = node.add(
-                    MetalNode(geo: .box,
-                              mat: Mat.strip.rawValue))
-                seg.pos = SIMD3(
-                    (ax + bx) / 2, (ay + by) / 2, 0)
-                seg.eulerZ = -atan2(dx, dy)
-                seg.scale = SIMD3(5, len + 2, 2)
-                addBands(to: seg)
+        assemblies = [:]
+        keyK = [:]
+        anims = []
+        for key in layout.keys {
+            // Space bar: two assemblies under
+            // the wide cap, driven together.
+            let centres: [CGFloat] =
+                key.frame.width > 110
+                ? [key.frame.midX
+                       - key.frame.width * 0.28,
+                   key.frame.midX
+                       + key.frame.width * 0.28]
+                : [key.frame.midX]
+            var list: [Assembly] = []
+            for cx in centres {
+                list.append(buildAssembly(
+                    cx: cx, frame: key.frame))
             }
-            if let top = points.first {
-                let head = node.add(
-                    MetalNode(geo: .sphere,
-                              mat: Mat.strip.rawValue))
-                head.pos = SIMD3(
-                    Float(top.x),
-                    Float(Double(layout.pivotY)
-                          - top.y) - 3.5,
-                    0)
-                head.scale = SIMD3(2.6, 4.5, 1.1)
-            }
-            let collar = node.add(
-                MetalNode(geo: .cylinder,
-                          mat: Mat.plate.rawValue))
-            collar.eulerZ = Float.pi / 2
-            collar.scale = SIMD3(3.4, 5.6, 3.4)
-            strips.append(Strip(node: node,
-                                base: base))
+            assemblies[key.id] = list
+            apply(key.id, k: 0)
         }
-
-        // Key stems + middle links (z=-2/-1,
-        // behind the strips): stem drops about
-        // one row from under the cap, link joins
-        // its lower end to the nearest strip.
-        for key in layout.keys
-        where key.frame.width <= 110 {
-            guard let index = TypewriterLeverMath
-                .nearestCombIndex(
-                    x: Double(key.frame.midX),
-                    centers: stripCenters
-                        .map { Double($0) })
-            else { continue }
-            let capBottom = key.frame.maxY - 3
-            let stemLen = min(
-                layout.rowPitch * 0.62,
-                max(layout.pivotY - capBottom - 4, 8))
-            let stemEndY = capBottom + stemLen
-            let stem = root.add(
-                MetalNode(geo: .box,
-                          mat: Mat.strip.rawValue))
-            let stemBase = SIMD3(
-                wx(key.frame.midX),
-                wy(capBottom + stemLen / 2), -2)
-            stem.pos = stemBase
-            stem.scale = SIMD3(
-                4.2, Float(stemLen + 2), 1.8)
-            addBands(to: stem)
-            let attachY = min(
-                max(stemEndY + 16,
-                    layout.stripTopY + 60),
-                layout.pivotY - 24)
-            let attachX = stripCenters[index]
-                + CGFloat(TypewriterLeverMath
-                    .stripOffsetX(
-                        atY: Double(attachY),
-                        topY: Double(
-                            layout.stripTopY),
-                        pivotY: Double(
-                            layout.pivotY)))
-            let link = root.add(
-                MetalNode(geo: .box,
-                          mat: Mat.link.rawValue))
-            addBands(to: link)
-            keyLinks[key.id] = KeyLink(
-                stem: stem,
-                stemBase: stemBase,
-                link: link,
-                stemEnd: CGPoint(
-                    x: key.frame.midX, y: stemEndY),
-                attach: CGPoint(
-                    x: attachX, y: attachY),
-                stripIndex: index)
-            applyLink(key.id)
-        }
-
-        buildSpaceGroups()
     }
 
-    /// Two small hinge groups under the space
-    /// bar (reference close-up): mount plate
-    /// with two rivets, centre link segment,
-    /// flat hook foot each side. Small and
-    /// restrained; nothing else hangs below
-    /// the space row.
-    private func buildSpaceGroups() {
-        guard let space = layout.spaceFrame else {
-            return
+    /// Cap bottom in view points: round caps
+    /// are ~cell-width circles centred in the
+    /// cell, wide keys 36pt capsules.
+    private func capBottom(_ frame: CGRect) -> CGFloat {
+        let half = min(frame.width, 36) / 2
+        return frame.midY + half - 1
+    }
+
+    private func buildAssembly(
+        cx: CGFloat, frame: CGRect
+    ) -> Assembly {
+        let origin = root.add(MetalNode())
+        origin.pos = SIMD3(
+            wx(cx), wy(capBottom(frame)), 0)
+        let wide = frame.width > 110
+
+        // Moving group: cap clip, stem, fork.
+        let moving = origin.add(MetalNode())
+        let clip = moving.add(MetalNode(
+            geo: .box, mat: Mat.plate.rawValue))
+        clip.pos = SIMD3(0, -1.5, -1)
+        clip.scale = SIMD3(wide ? 22 : 14, 4, 3)
+        let stem = moving.add(MetalNode(
+            geo: .cylinder, mat: Mat.steel.rawValue))
+        stem.pos = SIMD3(0, -8, -1)
+        stem.scale = SIMD3(2.2, 13, 2.2)
+        // Pull-link lug on the stem's side.
+        let lug = moving.add(MetalNode(
+            geo: .box, mat: Mat.link.rawValue))
+        lug.pos = SIMD3(5.5, -7, 0.5)
+        lug.scale = SIMD3(4, 4, 2)
+
+        // U-fork on its pivot pin (pin axis
+        // toward viewer): two prongs + bridge,
+        // turning as one about the pin.
+        let fork = moving.add(MetalNode())
+        fork.pos = SIMD3(0, -17, -1)
+        for px: Float in [-4.5, 4.5] {
+            let prong = fork.add(MetalNode(
+                geo: .box, mat: Mat.steel.rawValue))
+            prong.pos = SIMD3(px, 2.5, 0)
+            prong.scale = SIMD3(3, 8, 2.4)
         }
-        let top = space.maxY - 1
-        for fx in [space.midX - space.width * 0.28,
-                   space.midX + space.width * 0.28] {
-            let group = root.add(MetalNode())
-            group.pos = SIMD3(wx(fx), wy(top), -1)
-            spaceGroups.append(
-                (node: group, baseY: wy(top)))
-            let plate = group.add(
-                MetalNode(geo: .box,
-                          mat: Mat.plate.rawValue))
-            plate.pos = SIMD3(0, -5.5, 0)
-            plate.scale = SIMD3(34, 11, 2.5)
-            addBands(to: plate)
-            for rx: Float in [-11.5, 11.5] {
-                let rivet = group.add(
-                    MetalNode(geo: .sphere,
-                              mat: Mat.rivet.rawValue))
-                rivet.pos = SIMD3(rx, -5.5, 1.6)
-                rivet.scale = SIMD3(1.7, 1.7, 1.7)
-            }
-            let link = group.add(MetalNode())
-            link.pos = SIMD3(0, -11, 0.5)
-            let linkBar = link.add(
-                MetalNode(geo: .box,
-                          mat: Mat.link.rawValue))
-            linkBar.pos = SIMD3(0, -7, 0)
-            linkBar.scale = SIMD3(7, 15, 2)
-            addBands(to: linkBar)
-            spaceLinks.append(link)
-            for hx: Float in [-15, 15] {
-                let hook = group.add(MetalNode())
-                hook.pos = SIMD3(hx, 0, -0.5)
-                let leg = hook.add(
-                    MetalNode(geo: .box,
-                              mat: Mat.strip.rawValue))
-                leg.pos = SIMD3(0, -12, 0)
-                leg.scale = SIMD3(4.5, 24, 1.8)
-                addBands(to: leg)
-                let tip = hook.add(
-                    MetalNode(geo: .box,
-                              mat: Mat.strip.rawValue))
-                tip.pos = SIMD3(
-                    hx < 0 ? 2.5 : -2.5, -24, 0)
-                tip.scale = SIMD3(9, 4, 1.8)
-                spaceHooks.append(hook)
-            }
+        let bridge = fork.add(MetalNode(
+            geo: .box, mat: Mat.steel.rawValue))
+        bridge.pos = SIMD3(0, 5.5, 0)
+        bridge.scale = SIMD3(12, 3, 2.4)
+        let pin = fork.add(MetalNode(
+            geo: .cylinder, mat: Mat.rivet.rawValue))
+        pin.eulerX = Float.pi / 2
+        pin.scale = SIMD3(1.7, 5, 1.7)
+
+        // Return spring: coil rings stacked
+        // beside the stem, squashing from the
+        // base plate under press.
+        let spring = origin.add(MetalNode())
+        spring.pos = SIMD3(-6.5, -20, -2)
+        for i in 0..<3 {
+            let ring = spring.add(MetalNode(
+                geo: .torus, mat: Mat.spring.rawValue))
+            ring.pos = SIMD3(
+                0, 2.2 + Float(i) * 3.4, 0)
+            ring.scale = SIMD3(4.2, 1.7, 4.2)
         }
+
+        // Hammer arm + head on the base pivot:
+        // bent arm rising to the head block at
+        // the key's right gap, attach lug where
+        // the pull link lands.
+        let hammer = origin.add(MetalNode())
+        hammer.pos = SIMD3(-8, -21, -0.5)
+        let arm = hammer.add(MetalNode(
+            geo: .box, mat: Mat.link.rawValue))
+        arm.pos = SIMD3(9, 6, 0)
+        arm.eulerZ = -atan2(Float(18), Float(12))
+        arm.scale = SIMD3(3.6, 23, 1.8)
+        let head = hammer.add(MetalNode(
+            geo: .box, mat: Mat.plate.rawValue))
+        head.pos = SIMD3(18, 12, 0)
+        head.scale = SIMD3(8, 6, 3.4)
+        let pad = hammer.add(MetalNode(
+            geo: .sphere, mat: Mat.rivet.rawValue))
+        pad.pos = SIMD3(18, 15.2, 0)
+        pad.scale = SIMD3(3.6, 2.0, 1.8)
+        let hammerLug = hammer.add(MetalNode(
+            geo: .box, mat: Mat.link.rawValue))
+        hammerLug.pos = SIMD3(10, 8, 0.8)
+        hammerLug.scale = SIMD3(4.5, 4.5, 2)
+
+        // Pull link + its two end rivets
+        // (re-aimed in apply).
+        let link = origin.add(MetalNode(
+            geo: .box, mat: Mat.link.rawValue))
+        var rivets: [MetalNode] = []
+        for _ in 0..<2 {
+            let rivet = origin.add(MetalNode(
+                geo: .sphere, mat: Mat.rivet.rawValue))
+            rivet.scale = SIMD3(1.6, 1.6, 1.6)
+            rivets.append(rivet)
+        }
+
+        // Base bracket: plate, pivot post,
+        // rivets. Fixed to the body.
+        let plate = origin.add(MetalNode(
+            geo: .box, mat: Mat.plate.rawValue))
+        plate.pos = SIMD3(0, -24.5, -3)
+        plate.scale = SIMD3(wide ? 30 : 22, 3.5, 3)
+        let post = origin.add(MetalNode(
+            geo: .box, mat: Mat.plate.rawValue))
+        post.pos = SIMD3(-8, -22, -2)
+        post.scale = SIMD3(4.5, 7, 3)
+        for rx: Float in [-8, 8] {
+            let rivet = origin.add(MetalNode(
+                geo: .sphere, mat: Mat.rivet.rawValue))
+            rivet.pos = SIMD3(rx, -24.5, -1.2)
+            rivet.scale = SIMD3(1.6, 1.6, 1.6)
+        }
+
+        return Assembly(
+            moving: moving, fork: fork,
+            spring: spring, hammer: hammer,
+            link: link, linkRivets: rivets)
     }
 }

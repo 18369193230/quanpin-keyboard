@@ -66,8 +66,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bianyuan.shuangpin
-        MARKETING_VERSION: 1.0.142
-        CURRENT_PROJECT_VERSION: 279
+        MARKETING_VERSION: 1.0.143
+        CURRENT_PROJECT_VERSION: 280
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         OTHER_LDFLAGS: "-lc++ -lz"
@@ -82,6 +82,12 @@ targets:
     type: app-extension
     platform: iOS
     sources:
+      # Whole dir: Keyboard/ThemeShaders.metal
+      # compiles into the extension's
+      # default.metallib (precompiled theme
+      # shaders; runtime source compile is
+      # fallback only, it costs ~10MB+ of
+      # compiler frontend on device).
       - path: Keyboard
         excludes:
           - dict.db
@@ -113,8 +119,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.bianyuan.shuangpin.keyboard
-        MARKETING_VERSION: 1.0.142
-        CURRENT_PROJECT_VERSION: 279
+        MARKETING_VERSION: 1.0.143
+        CURRENT_PROJECT_VERSION: 280
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
         OTHER_LDFLAGS: "-lc++ -lz"
