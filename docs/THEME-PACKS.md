@@ -67,3 +67,4 @@
 - 未知 type、非法颜色、params 越界的包安装时拒绝；旧包无 decor 字段照常兼容。
 - 圣诞主题为内置包（ThemeStore.builtInPack，mechanism glass + 上述 decor），主题页直接可选；服务器推更高版本 christmas 包可覆盖内置，旧于内置的包被忽略（同打字机修订号门）。
 - mechanism 仍选基础渲染器（typewriter 连杆 / glass 基础键帽），decor 叠加其上；九宫格键同样走每键装饰绘制。
+
