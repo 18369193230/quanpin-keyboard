@@ -106,10 +106,14 @@ extension KeyboardViewController {
         // carries the snowfall in snow style
         // whenever 3D is not up, so fallback
         // never means no snow (2026-12-31).
+        // Christmas night: ambient falling
+        // snow runs on this front layer
+        // (user 2026-12-31); the 3D scene
+        // is behind the caps at night and
+        // its flakes stay off, so no
+        // double snow.
         if Settings.fallingLeaves
-            && !KeyStyle.typewriter
-            && !(christmasThemed
-                 && KeyStyle.darkMode) {
+            && !KeyStyle.typewriter {
             if christmasThemed
                 && christmasSnowfall3DActive() {
                 leavesView.stop()

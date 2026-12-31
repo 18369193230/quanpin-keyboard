@@ -132,8 +132,12 @@ final class ChristmasSceneView: UIView {
     /// falling decor; typewriter forbids it
     /// via `themed` already).
     private var snowfallWanted: Bool {
-        // Night: no falling snow (user
-        // 2026-12-31) -- bulbs only.
+        // Night ambient snow is carried
+        // by the front 2D falling layer
+        // (user 2026-12-31: falling-leaves
+        // style snow at night); this scene
+        // sits behind the caps at night,
+        // so 3D flakes would hide.
         themed && Settings.fallingLeaves
             && !KeyStyle.darkMode
     }
@@ -933,12 +937,13 @@ final class ChristmasSceneView: UIView {
         if entry.mounds.isEmpty {
             burstCount[id] = burst
         }
-        // Night press flurry restored
-        // (user 2026-12-31: pressing a key
-        // must shake snow loose at night
-        // too, glowing through the glass).
-        let count = entry.mounds.isEmpty
-            ? 22 : 14
+        // Night: no press flurry (user
+        // 2026-12-31); night snow is the
+        // ambient falling layer, not
+        // per-key. Bulb light is the
+        // press effect.
+        let count = KeyStyle.darkMode
+            ? 0 : (entry.mounds.isEmpty ? 22 : 14)
         let flakes = ChristmasMath.flurryFlakes(
             seed: entry.seed, burst: burst,
             count: count)
