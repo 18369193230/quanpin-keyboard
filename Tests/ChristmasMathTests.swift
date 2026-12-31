@@ -265,7 +265,7 @@ final class ChristmasMathTests: XCTestCase {
         // no floor.
         let ring = ChristmasMath
             .spillStrength(distance: 40)
-        XCTAssertTrue((0.20...0.30).contains(ring))
+        XCTAssertTrue((0.28...0.38).contains(ring))
         XCTAssertLessThan(
             ChristmasMath.spillStrength(
                 distance: 80),
@@ -279,7 +279,7 @@ final class ChristmasMathTests: XCTestCase {
         // brighter than the 0.55 over-cap
         // cut), rest dark, spill below.
         XCTAssertTrue(
-            (0.83...0.93).contains(
+            (0.91...1.0).contains(
                 ChristmasMath.glassGlowAlpha(
                     level: 1)))
         XCTAssertEqual(
@@ -311,10 +311,12 @@ final class ChristmasMathTests: XCTestCase {
             ChristmasMath.glowEnvelope(0),
             0, accuracy: 0.001)
         XCTAssertEqual(
-            ChristmasMath.glowEnvelope(0.06),
+            ChristmasMath.glowEnvelope(0.10),
             1, accuracy: 0.001)
         XCTAssertGreaterThan(
-            ChristmasMath.glowEnvelope(0.015), 0.4)
+            ChristmasMath.glowEnvelope(0.05), 0.4)
+        XCTAssertLessThan(
+            ChristmasMath.glowEnvelope(0.02), 0.2)
         XCTAssertEqual(
             ChristmasMath.glowEnvelope(0.3),
             1, accuracy: 0.001)

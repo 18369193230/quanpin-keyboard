@@ -8,15 +8,18 @@ import simd
 /// are real geometry on the shared Metal
 /// renderer (MetalScene.swift), in a
 /// non-interactive scene whose slot flips
-/// by mode (user 2026-12-31: put the
-/// lights UNDER the keys): by day it sits
-/// ABOVE the caps (snow piles on the cap
-/// top), by night it drops BEHIND the key
-/// stack so bulb, core, halo and glow
-/// shine through the translucent glass
-/// cap (0.38 alpha tint) -- glyphs and
-/// the 2D leaves stay on the cap face
-/// above the light, fully readable.
+/// by mode: by day it sits ABOVE the caps
+/// (snow piles on the cap top); by night
+/// it drops BEHIND the key stack carrying
+/// ONLY halo + glow, so the light shines
+/// through the Liquid Glass while the
+/// bulb body/socket/core and the random
+/// motifs stay 2D ABOVE the glass, sharp
+/// (two-part split, user 2026-12-31:
+/// whole scene under the keys blurred
+/// bulb + motifs into colour blobs).
+/// Glyphs stay on the cap face above all
+/// decor, fully readable.
 /// Glyph centres stay clear: mounds hug the
 /// top edge, glow is a soft disc centred on
 /// the bulb at the cap corner.
@@ -26,10 +29,12 @@ import simd
 /// press shatters the pile into a pooled
 /// particle burst and the pile sinks, then
 /// re-accumulates smoothly on release.
-/// Night: one ~8pt glass bulb per key
-/// (sphere + dark socket above + core
-/// inside), dark and unlit at rest but
-/// recognisably a bulb; press lights only
+/// Night: one ~8pt bulb per key drawn
+/// 2D above the glass (body + socket +
+/// filament core, Keys.swift), dark and
+/// unlit at rest but recognisably a bulb;
+/// this scene supplies only its halo/glow
+/// under the glass. Press lights only
 /// that key's bulb: a point source inside
 /// the glass, brightest at the bulb, steep
 /// falloff contained in the key, no rim
@@ -48,8 +53,9 @@ import simd
 /// only while this scene truly has flakes up,
 /// so a 3D fallback never leaves no snow).
 /// While this scene is up it suppresses the
-/// 2D snow/bulb on the keys it covers so
-/// nothing double-draws, and teardown (theme
+/// 2D snow/glow on the keys it covers so
+/// nothing double-draws (bulb body/motifs
+/// stay 2D above glass), teardown (theme
 /// switch, memory pressure, low headroom)
 /// restores full 2D decor. Mounted in the
 /// letters panel, full keyboard and nine-grid
@@ -78,8 +84,6 @@ final class ChristmasSceneView: UIView {
         // One bulb per key, three on the
         // wide bottom keys (space/123/
         // return, user 2026-12-31).
-        var bulbs: [MetalNode] = []
-        var cores: [MetalNode] = []
         var halos: [MetalNode] = []
         var glows: [MetalNode] = []
         var bulbPoints: [CGPoint] = []
@@ -145,17 +149,16 @@ final class ChristmasSceneView: UIView {
     }
 
     private enum Mat: Int {
-        case snow = 1, particle = 2, socket = 3
+        case snow = 1, particle = 2
         case melt = 4
         case flake = 5, flakeShade = 6
         case snowShade = 7
-        // Per-key bulb materials start here;
+        // Per-key halo materials start here;
         // whole-key glow gets its own range
         // so it can run desaturated while
-        // the bulb itself stays vivid.
+        // the halo stays vivid.
         case bulbBase = 100
         case glowBase = 300
-        case coreBase = 500
     }
 
     override init(frame: CGRect) {
@@ -186,7 +189,8 @@ final class ChristmasSceneView: UIView {
 
     /// Day: scene above caps (snow on
     /// top). Night: scene behind the key
-    /// stack, bulb light through glass.
+    /// stack, halo/glow only through glass;
+    /// bulb body/motifs are 2D above it.
     /// Sibling order only; the metal layer
     /// slot inside this view is unchanged.
     private func applyLayerSlot() {
@@ -303,9 +307,9 @@ final class ChristmasSceneView: UIView {
     private func setSuppression(_ on: Bool) {
         for key in coveredKeys {
             if let button = key as? KeyButton {
-                button.suppressSnowBulbDecor = on
+                button.suppressSnowGlowDecor = on
             } else if let delete = key as? DeleteKey {
-                delete.suppressSnowBulbDecor = on
+                delete.suppressSnowGlowDecor = on
             }
         }
     }
@@ -429,8 +433,6 @@ final class ChristmasSceneView: UIView {
             (.particle, snowColor, 0.9, 56),
             (.melt, SIMD4(0.94, 0.98, 1, 0.85),
              1.6, 96),
-            (.socket, SIMD4(0.30, 0.30, 0.32, 1),
-             0.4, 24),
             // Snow side shade: very pale blue,
             // never grey (grey ring, user
             // 2026-12-31).
@@ -644,15 +646,6 @@ final class ChristmasSceneView: UIView {
                 renderer.setMaterial(
                     glowMatId, color: wash,
                     specular: 0.2, exponent: 8)
-                let coreMatId = Mat.coreBase
-                    .rawValue + index * 3 + slot
-                renderer.setMaterial(
-                    coreMatId,
-                    color: SIMD4(
-                        rgba.x * 0.35 + 0.65,
-                        rgba.y * 0.35 + 0.65,
-                        rgba.z * 0.35 + 0.67, 1),
-                    specular: 0.2, exponent: 8)
                 // Triple keys divide the
                 // width; single keys keep
                 // the top-right corner.
@@ -662,42 +655,11 @@ final class ChristmasSceneView: UIView {
                         width: Double(frame.width),
                         count: bulbCount,
                         slot: slot))
-                // A bulb, not a dark dot (user
-                // 2026-12-31): ~8pt glass sphere
-                // with a socket short column
-                // above it, sharp silhouette and
-                // specular point, dark unlit at
-                // rest; core/halo alpha 0 until
-                // this key is pressed.
-                let socket = renderer.root.add(
-                    MetalNode(
-                        geo: .cylinder,
-                        mat: Mat.socket.rawValue))
-                socket.pos = SIMD3(
-                    wx(cx), wy(frame.minY + 5.5), 8)
-                socket.scale = SIMD3(2.2, 5, 2.2)
-                let bulb = renderer.root.add(
-                    MetalNode(geo: .sphere, mat: matId))
-                bulb.pos = SIMD3(
-                    wx(cx), wy(frame.minY + 12), 9)
-                bulb.scale = SIMD3(3.9, 4.1, 3.9)
-                bulb.alpha = 0.96
-                // Unlit: lit shading (ambient
-                // 0.34 at night) plus cap tint
-                // plus glass ate the lit colour
-                // whole -- bulbs read unlit on
-                // device (user 2026-12-31).
-                bulb.shade = .unlit
-                entry.bulbs.append(bulb)
-                let core = renderer.root.add(
-                    MetalNode(
-                        geo: .sphere, mat: coreMatId))
-                core.pos = SIMD3(
-                    wx(cx), wy(frame.minY + 12), 10)
-                core.scale = SIMD3(1.8, 2.0, 1.8)
-                core.alpha = 0
-                core.shade = .unlit
-                entry.cores.append(core)
+                // No bulb/socket/core nodes
+                // here: those are 2D above the
+                // glass (sharp). This scene
+                // builds halo + glow only, under
+                // the glass (two-part split).
                 // Halo exists only while pressed:
                 // no standing glow at rest.
                 let halo = renderer.root.add(
@@ -1083,8 +1045,7 @@ final class ChristmasSceneView: UIView {
             // falling off with distance and
             // rising/falling with the source
             // envelope (user 2026-12-31).
-            if !entry.bulbs.isEmpty,
-               !entry.glows.isEmpty {
+            if !entry.glows.isEmpty {
                 var own = 0.0
                 var spill = 0.0
                 var spillWash: SIMD4<Float>?
@@ -1128,20 +1089,16 @@ final class ChristmasSceneView: UIView {
                 }
                 // Multi-source spill stacks but
                 // clamps below own-key level.
-                spill = min(spill, 0.42)
+                spill = min(spill, 0.52)
                 let level = min(1, own + spill)
                 let f = Float(own)
                 let norm = min(f, 1)
-                // Bulbs/cores/halos: own press
-                // only, all three together on
-                // wide keys. Rest = dark glass.
-                let pulse = 1 + 0.04 * norm
-                for (slot, bulb) in
-                    entry.bulbs.enumerated() {
-                    bulb.alpha = 0.96 + 0.04 * norm
-                    bulb.scale = SIMD3(
-                        3.9 * pulse, 4.1 * pulse,
-                        3.9 * pulse)
+                // Halos: own press only, all
+                // together on wide keys. Bulb
+                // body/core flare is 2D above
+                // glass (Keys.swift wave()).
+                for (slot, halo) in
+                    entry.halos.enumerated() {
                     let rgba = entry.bulbColors[slot]
                     let dg = ChristmasMath.darkGlass(
                         Double(rgba.x), Double(rgba.y),
@@ -1154,14 +1111,8 @@ final class ChristmasSceneView: UIView {
                         color: dark
                             + (rgba - dark) * norm,
                         specular: 1.2, exponent: 96)
-                    let core = entry.cores[slot]
-                    core.alpha = norm
-                    let cp = 1 + 0.15 * norm
-                    core.scale = SIMD3(
-                        1.8 * cp, 2.0 * cp, 1.8 * cp)
-                    let halo = entry.halos[slot]
-                    halo.alpha = 0.38 * norm
-                    let hr = 7.0 + 3.0 * norm
+                    halo.alpha = 0.48 * norm
+                    let hr = 7.5 + 3.5 * norm
                     halo.scale = SIMD3(hr, hr, 1)
                 }
                 // Wash: own press = one point

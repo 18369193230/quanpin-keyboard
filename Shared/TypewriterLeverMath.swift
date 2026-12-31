@@ -33,12 +33,15 @@ enum TypewriterLeverMath {
     static let pressDuration = 0.09
     static let releaseDuration = 0.28
     /// Root sink under press (pt). 4
-    /// clipped through the slot/body
-    /// (user 2026-12-31); halved to 2 --
-    /// head sinks visibly in its slot
-    /// without穿模. Day visibility is
-    /// contrast/layering, not travel.
-    static let stripSink = 2.0
+    /// clipped (user 2026-12-31) but
+    /// halving to 2 killed the motion
+    /// day AND night (Q/P top rods
+    /// showed no sink at all): 3.5 is
+    /// the visible middle -- head sinks
+    /// in its slot, slot plane sits
+    /// behind the press-in arc so no
+    ///穿模.
+    static let stripSink = 3.5
 
     /// Strip centre x positions: evenly spaced
     /// from bandStart to bandEnd inclusive (the
@@ -117,13 +120,15 @@ enum TypewriterLeverMath {
     /// pressing drives the head INTO the body
     /// toward its slot (user 2026-12-31,
     /// reversing the earlier lift-out).
-    /// ~0.028 rad puts a head ~200pt above
-    /// the shaft ~5.6pt into the body:
-    /// press-in without clipping through
-    /// the slot (0.055穿模, user
-    /// 2026-12-31).
+    /// ~0.038 rad puts a head ~200pt above
+    /// the shaft ~7.6pt into the body
+    /// (plus upper-hinge extra ~2.6pt,
+    /// still short of the slot plane at
+    /// z=-12): visible press-in without
+    /// clipping (0.055穿模, 0.028
+    /// invisible, user 2026-12-31).
     static func pivotAngle(k: Double) -> Double {
-        let maxAngle: Double = -0.028
+        let maxAngle: Double = -0.038
         return maxAngle * k
     }
 
@@ -140,6 +145,62 @@ enum TypewriterLeverMath {
         let z = height * sin(angle)
         let dy = height * (1 - cos(angle))
         return (z: z, dy: dy)
+    }
+
+    /// Upper-segment extra rotation at the
+    /// GH hinge under press travel k.
+    static func upperHingeAngle(
+        k: Double
+    ) -> Double {
+        -0.024 * k
+    }
+
+    /// Back plane the strip shadows fall on.
+    static let shadowPlaneZ = -18.0
+
+    /// Strip shadow endpoints by physical
+    /// projection (user 2026-12-31: shadow
+    /// moves by physics, not by darkening).
+    /// Fixed key light, same direction the
+    /// renderer shades with (MetalScene
+    /// lightDir toward the light
+    /// (-70, 110, 460): upper-left, front).
+    /// A point at depth z casts onto the
+    /// back plane along the light ray:
+    /// drop = z - planeZ, shadow offset
+    /// (+70/460 * drop right,
+    /// +110/460 * drop down in view pts).
+    /// Head point rides the press-in arc
+    /// plus the upper-hinge extra and the
+    /// root sink; foot point only sinks.
+    /// As the head presses in (z toward
+    /// the plane) its shadow closes toward
+    /// the rod and rises against the sink;
+    /// alpha never changes.
+    static func shadowEndpoints(
+        cx: Double, topY: Double,
+        hingeY: Double, pivotY: Double,
+        k: Double
+    ) -> (top: (x: Double, y: Double),
+          bottom: (x: Double, y: Double)) {
+        let height = pivotY - topY
+        let arc = headArc(height: height, k: k)
+        let upperH = hingeY - topY
+        let ua = upperHingeAngle(k: k)
+        let headZ = arc.z + upperH * sin(ua)
+        let headY = topY + arc.dy
+            + upperH * (1 - cos(ua))
+            + stripSink * k
+        let footY = pivotY + stripSink * k
+        func project(
+            y: Double, z: Double
+        ) -> (x: Double, y: Double) {
+            let drop = z - shadowPlaneZ
+            return (x: cx + 70.0 / 460.0 * drop,
+                    y: y + 110.0 / 460.0 * drop)
+        }
+        return (top: project(y: headY, z: headZ),
+                bottom: project(y: footY, z: 0))
     }
 
     /// Middle-link endpoints under press: a is

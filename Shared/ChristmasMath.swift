@@ -457,8 +457,8 @@ enum ChristmasMath {
     /// of the pressed key, less at two
     /// pitches, near zero far away, no
     /// floor. One pitch ~0.25, two
-    /// pitches ~0.15 (slightly up with
-    /// the under-glass bulb, 2026-12-31;
+    /// pitches ~0.19 (brighter one notch
+    /// 2026-12-31, night light too weak;
     /// still far below own-key level).
     static func spillDelay(distance: Double)
         -> Double {
@@ -469,12 +469,12 @@ enum ChristmasMath {
         distance: Double
     ) -> Double {
         let d = max(distance, 0)
-        return 0.42 * exp(-d / 80)
+        return 0.52 * exp(-d / 80)
     }
 
     /// Whole-key glass wash alpha for a
     /// wave level: pressed key peaks at
-    /// 0.68 -- the bulb now sits UNDER
+    /// 0.96 -- the bulb now sits UNDER
     /// the glass cap (user 2026-12-31:
     /// put the lights under the keys,
     /// brighter than the 0.55 over-cap
@@ -484,7 +484,7 @@ enum ChristmasMath {
     static func glassGlowAlpha(
         level: Double
     ) -> Double {
-        0.88 * min(max(level, 0), 1)
+        0.96 * min(max(level, 0), 1)
     }
 
     /// Point-source glow radius for a key:
@@ -505,18 +505,24 @@ enum ChristmasMath {
     }
 
     /// Glow envelope over the wave's life
-    /// (1.15s in the scene): steep sqrt rise
-    /// to full by 6% (~70ms; the old linear
-    /// 15% rise took ~172ms and read as lag,
-    /// user 2026-12-31), hold to 45%, fade
-    /// out by 100%. u is normalised age after
-    /// the spill delay.
+    /// (1.15s in the scene): smoothstep rise
+    /// to full by 10% (~115ms, no flash
+    /// pulse -- user 2026-12-31: brighter
+    /// but not eye-shaking), hold to 50%,
+    /// smoothstep fade out by 100%. Zero
+    /// slope at both ends and at the hold,
+    /// so no kink flicker. u is normalised
+    /// age after the spill delay.
     static func glowEnvelope(_ u: Double)
         -> Double {
         let t = min(max(u, 0), 1)
-        if t < 0.06 { return (t / 0.06).squareRoot() }
-        if t < 0.45 { return 1 }
-        return 1 - (t - 0.45) / 0.55
+        if t < 0.10 {
+            let x = t / 0.10
+            return x * x * (3 - 2 * x)
+        }
+        if t < 0.50 { return 1 }
+        let x = (t - 0.50) / 0.50
+        return 1 - x * x * (3 - 2 * x)
     }
 
     /// Snow pile recovery after a press: the

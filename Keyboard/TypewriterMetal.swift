@@ -95,6 +95,13 @@ final class TypewriterMetalEngine {
         var upper: MetalNode
     }
     private var strips: [Strip] = []
+    /// Per-strip back-plane shadow, aligned
+    /// 1:1 with strips; applyStrip moves it
+    /// with the press (user 2026-12-31:
+    /// shadow must follow the action).
+    private var stripShadows:
+        [(node: MetalNode, cx: CGFloat,
+          factor: Float)] = []
     private var stripCenters: [CGFloat] = []
     private var stripK: [Int: Double] = [:]
     private var stripCounter =
@@ -197,6 +204,7 @@ final class TypewriterMetalEngine {
     private func resetNodes() {
         anims = []
         strips = []
+        stripShadows = []
         stripK = [:]
         stripCounter.reset()
         keyStrip = [:]
@@ -278,14 +286,31 @@ final class TypewriterMetalEngine {
             guard pressedKeys.remove(id) != nil
             else { return }
         }
-        // Space bar (widest key; the press hook
-        // covers it as a KeyButton) drives its
-        // two hinge groups only.
+        // Space bar drives its two hinge
+        // groups and, through them, the two
+        // top rods nearest the hinge groups
+        // (user 2026-12-31: space press had
+        // no top rod moving).
         if frame.width > 110 {
             animate(tag: "space", from: spaceK,
                     pressed: pressed) { [weak self] k in
                 self?.spaceK = k
                 self?.applySpace(k: k)
+            }
+            var driven = Set<Int>()
+            for fx in [frame.midX
+                        - frame.width * 0.196,
+                       frame.midX
+                        + frame.width * 0.196] {
+                if let index = stripCenters.indices
+                    .min(by: {
+                        abs(stripCenters[$0] - fx)
+                            < abs(stripCenters[$1]
+                                  - fx)
+                    }), driven.insert(index).inserted {
+                    driveStrip(index,
+                               pressed: pressed)
+                }
             }
             return
         }
@@ -324,8 +349,16 @@ final class TypewriterMetalEngine {
             index = keyStrip.removeValue(
                 forKey: id)
         }
-        guard let index,
-              index < strips.count else { return }
+        guard let index else { return }
+        driveStrip(index, pressed: pressed)
+    }
+
+    /// One strip press/release through the
+    /// shared reference counter (letter keys
+    /// and the space hinge groups alike).
+    private func driveStrip(_ index: Int,
+                            pressed: Bool) {
+        guard index < strips.count else { return }
         let crossed = pressed
             ? stripCounter.press(index)
             : stripCounter.release(index)
@@ -401,7 +434,53 @@ final class TypewriterMetalEngine {
             strip.base.y - Float(
                 TypewriterLeverMath.stripSink * k),
             strip.base.z)
-        strip.upper.eulerX = Float(-0.018 * k)
+        strip.upper.eulerX = Float(
+            TypewriterLeverMath
+                .upperHingeAngle(k: k))
+        // Shadow by physical projection
+        // (user 2026-12-31: not darkening):
+        // fixed key light casts the strip
+        // onto the back plane; endpoints
+        // from the shared math, alpha
+        // constant. Screen endpoints are
+        // converted to back-plane world
+        // coords with the same perspective
+        // inverse factor as the slots, so
+        // the displayed shadow is exactly
+        // the projected one.
+        if index < stripShadows.count {
+            let sh = stripShadows[index]
+            let ends = TypewriterLeverMath
+                .shadowEndpoints(
+                    cx: Double(sh.cx),
+                    topY: Double(layout.stripTopY),
+                    hingeY: Double(layout.hingeY),
+                    pivotY: Double(layout.pivotY),
+                    k: k)
+            let midX = CGFloat(
+                (ends.top.x + ends.bottom.x) / 2)
+            let midY = CGFloat(
+                (ends.top.y + ends.bottom.y) / 2)
+            let dx = Float(
+                ends.top.x - ends.bottom.x)
+            let dy = Float(
+                ends.bottom.y - ends.top.y)
+            let len = (dx * dx + dy * dy)
+                .squareRoot()
+            sh.node.pos = SIMD3(
+                wx(midX) * sh.factor,
+                wy(midY) * sh.factor,
+                Float(TypewriterLeverMath
+                    .shadowPlaneZ))
+            sh.node.scale = SIMD3(
+                4 * sh.factor,
+                len * sh.factor, 0.5)
+            // Box local +Y toward the top
+            // endpoint: rotation maps
+            // (0,1) to (-sin, cos).
+            sh.node.eulerZ = atan2(-dx, dy)
+            sh.node.alpha = 1
+        }
     }
 
     /// Key stem under press: down 3pt, back
@@ -511,6 +590,29 @@ final class TypewriterMetalEngine {
     private func wy(_ y: CGFloat) -> Float {
         Float(worldH / 2 - y)
     }
+    /// Perspective compensation for back
+    /// planes: the camera (MetalScene
+    /// viewProjMatrix, 17-degree half-fov,
+    /// dist = worldH/2/tan) shrinks a point
+    /// at z<0 toward screen centre by
+    /// dist/(dist-z), so a slot built at
+    /// the rod's own x landed up to ~3.5pt
+    /// inboard of its rod at the band
+    /// edges (user 2026-12-31: holes not
+    /// aligned with the top rods). Scale
+    /// back-plane x and size by the inverse
+    /// so slot/rim/shadow screen-centre on
+    /// the same stripCenters x as the rod.
+    private func backFactor(z: Float) -> Float {
+        let dist = Float(worldH / 2)
+            / tan(Float(17) * Float.pi / 180)
+        return (dist - z) / dist
+    }
+    private func backX(
+        _ x: CGFloat, z: Float
+    ) -> Float {
+        wx(x) * backFactor(z: z)
+    }
 
     /// Brushed-steel bands on a flat bar: a
     /// bright highlight strip down the left
@@ -604,37 +706,36 @@ final class TypewriterMetalEngine {
             // instead of visibly sinking
             // (night contrast masked it).
             rim.pos = SIMD3(
-                wx(cx),
+                backX(cx, z: -12.5),
                 wy(layout.slotTopY + slotH / 2),
                 -12.5)
             rim.scale = SIMD3(
                 6.6, Float(slotH / 2) + 0.9, 1)
+                * backFactor(z: -12.5)
             rim.shade = .discAA
             let slot = root.add(
                 MetalNode(geo: .disc,
                           mat: Mat.slot.rawValue))
             slot.pos = SIMD3(
-                wx(cx),
+                backX(cx, z: -12),
                 wy(layout.slotTopY + slotH / 2),
                 -12)
             slot.scale = SIMD3(
                 5.75, Float(slotH / 2), 1)
+                * backFactor(z: -12)
             slot.shade = .discAA
-            // Soft shadow strip on the back plane.
+            // Soft shadow strip on the back
+            // plane; position/length/tilt
+            // set by applyStrip's physical
+            // projection (rest pose applied
+            // once the strips exist).
             let shadow = root.add(
                 MetalNode(geo: .box,
                           mat: Mat.shadow.rawValue))
-            shadow.pos = SIMD3(
-                wx(cx) + 4,
-                wy((layout.stripTopY
-                    + layout.pivotY) / 2) - 4,
-                -18)
-            shadow.scale = SIMD3(
-                4,
-                Float(layout.pivotY
-                      - layout.stripTopY),
-                0.5)
             shadow.shade = .unlit
+            stripShadows.append(
+                (node: shadow, cx: cx,
+                 factor: backFactor(z: -18)))
         }
 
         // Common transverse shaft behind the
@@ -716,6 +817,11 @@ final class TypewriterMetalEngine {
             strips.append(Strip(node: node,
                                 base: base,
                                 upper: upper))
+        }
+        // Rest-pose shadows from the same
+        // projection applyStrip uses.
+        for i in strips.indices {
+            applyStrip(i, k: 0)
         }
 
         // Key roles (edge Q/P A/L, skip
@@ -832,10 +938,10 @@ final class TypewriterMetalEngine {
                    space.midX + space.width * 0.196] {
             let group = root.add(MetalNode())
             group.pos = SIMD3(wx(fx), wy(top), -1)
-            // Whole group ~30% smaller and
-            // lower (user 2026-12-31: still
-            // too tall); top stays at the
-            // space bar's lower edge.
+            // Keys shifted down 12; hinge
+            // group back to the small 0.7
+            // size (user 2026-12-31: enlarge
+            // the keys, not the hinges).
             group.scale = SIMD3(0.7, 0.7, 0.7)
             spaceGroups.append(
                 (node: group, baseY: wy(top)))

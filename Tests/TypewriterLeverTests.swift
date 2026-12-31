@@ -112,22 +112,63 @@ final class TypewriterLeverTests: XCTestCase {
             accuracy: 0.0001)
         let angle = TypewriterLeverMath
             .pivotAngle(k: 1)
-        XCTAssertLessThan(angle, -0.02)
-        XCTAssertGreaterThan(angle, -0.04)
+        XCTAssertLessThan(angle, -0.03)
+        XCTAssertGreaterThan(angle, -0.045)
         // Head ~200pt above the shaft presses
         // into the body (negative z), arc drop
         // small.
         let height: Double = 200
         let arc = TypewriterLeverMath.headArc(
             height: height, k: 1)
-        XCTAssertLessThan(arc.z, -4)
-        XCTAssertGreaterThan(arc.z, -8)
+        XCTAssertLessThan(arc.z, -6)
+        XCTAssertGreaterThan(arc.z, -9)
         XCTAssertGreaterThanOrEqual(arc.dy, 0)
         XCTAssertLessThan(arc.dy, 1)
         let rest = TypewriterLeverMath.headArc(
             height: height, k: 0)
         XCTAssertEqual(rest.z, 0, accuracy: 0.0001)
         XCTAssertEqual(rest.dy, 0, accuracy: 0.0001)
+    }
+
+    func testShadowEndpoints_physicalProjection() {
+        // Fixed light (-70,110,460), back
+        // plane z=-18: rest offset is
+        // 70/460*18 right, 110/460*18 down.
+        let rest = TypewriterLeverMath
+            .shadowEndpoints(
+                cx: 100, topY: 26, hingeY: 130,
+                pivotY: 226, k: 0)
+        XCTAssertEqual(rest.top.x, 102.74,
+                       accuracy: 0.01)
+        XCTAssertEqual(rest.top.y, 30.30,
+                       accuracy: 0.01)
+        XCTAssertEqual(rest.bottom.x, rest.top.x,
+                       accuracy: 0.0001)
+        XCTAssertEqual(rest.bottom.y, 230.30,
+                       accuracy: 0.01)
+        let pressed = TypewriterLeverMath
+            .shadowEndpoints(
+                cx: 100, topY: 26, hingeY: 130,
+                pivotY: 226, k: 1)
+        // Head pressed toward the plane:
+        // its shadow closes left toward
+        // the rod; foot only sinks, so
+        // the shadow tilts and lengthens.
+        XCTAssertLessThan(pressed.top.x,
+                          rest.top.x - 1)
+        XCTAssertGreaterThan(pressed.top.x, 100)
+        XCTAssertEqual(
+            pressed.bottom.y,
+            rest.bottom.y
+                + TypewriterLeverMath.stripSink,
+            accuracy: 0.0001)
+        XCTAssertEqual(pressed.bottom.x,
+                       rest.bottom.x,
+                       accuracy: 0.0001)
+        let restLen = rest.bottom.y - rest.top.y
+        let pressedLen = pressed.bottom.y
+            - pressed.top.y
+        XCTAssertGreaterThan(pressedLen, restLen)
     }
 
     func testLinkEndpoints_followBothEnds() {

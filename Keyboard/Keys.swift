@@ -468,10 +468,13 @@ final class TypewriterCapLayer: CAShapeLayer {
         // row pitch only ~5pt more, caps nearly
         // touch. Old height-4 cap floated in a
         // 51pt row pitch -- the device/preview gap.
+        // Keys enlarged a touch (user
+        // 2026-12-31): +4pt diameter/height,
+        // touch cell unchanged.
         let grow = KeyStyle.param("capGrow", 0)
-            - KeyStyle.param("capShrink", 2)
+            - KeyStyle.param("capShrink", 2) + 4
         let height = min(bounds.height + 2,
-                         KeyStyle.param("capHeight", 36))
+                         KeyStyle.param("capHeight", 36) + 4)
         let rect: CGRect
         if !forceCapsule,
            bounds.width <= bounds.height * 1.15 {
@@ -481,8 +484,8 @@ final class TypewriterCapLayer: CAShapeLayer {
                           y: bounds.midY - d / 2,
                           width: d, height: d)
         } else {
-            rect = CGRect(x: 1, y: bounds.midY - height / 2,
-                          width: bounds.width - 2,
+            rect = CGRect(x: -1, y: bounds.midY - height / 2,
+                          width: bounds.width + 2,
                           height: height)
         }
         capRect = rect
@@ -586,11 +589,19 @@ final class TypewriterMechanismView: UIView {
         // by push params. Default theme restores
         // 0/0/10.
         let themed = KeyStyle.typewriter
+        // Keys shifted down 12 (user
+        // 2026-12-31): top 46->58, bottom
+        // reserve 24->12, stack height and
+        // key size unchanged, touch geometry
+        // moves with the stack. Rod heads,
+        // slots and GH hinges stay anchored
+        // (collectFrames), rods lengthen.
         let inset: CGFloat = themed
-            ? max(KeyStyle.param("topInset", 46), 46)
+            ? max(KeyStyle.param("topInset", 58), 58)
             : 0
         let bottom: CGFloat = themed
-            ? -KeyStyle.param("bottomInset", 24) : 0
+            ? -min(KeyStyle.param("bottomInset", 12), 12)
+            : 0
         let spacing: CGFloat = themed
             ? KeyStyle.param("rowSpacing", 8) : 10
         var dirty = false
@@ -792,11 +803,11 @@ final class TypewriterMechanismView: UIView {
             // pre-raise height, 15.3 below the
             // slot top, slot taller than head
             // with headroom to spare.
-            stripTopY = max(
-                (topRow.map(\.minY).min() ?? 46)
-                    - 20 - 9.3,
-                14) + 9.3
-            slotTopY = max(stripTopY - 9.3 - 6, 4)
+            // Anchored absolute (pre-shift
+            // derived values): keys moved
+            // down 12, heads/holes do not.
+            stripTopY = 30
+            slotTopY = 14.7
         }
         // Row pitch scales the key stem length
         // (about one row, never past the shaft).
@@ -810,7 +821,8 @@ final class TypewriterMechanismView: UIView {
         // GH home row (second row) carries the
         // strip hinges.
         if rowMids.count > 1 {
-            hingeY = rowMids[1]
+            // GH hinge anchored pre-shift.
+            hingeY = rowMids[1] - 12
         }
         let pitches = zip(
             rowMids, rowMids.dropFirst()
@@ -976,6 +988,21 @@ final class TypewriterMechanismView: UIView {
                 hingeY: Double(hingeY))
         for center in centers {
             let cx = CGFloat(center)
+            // Back-plane shadow strip at the
+            // 3D scene's rest projection
+            // (fixed light (-70,110,460),
+            // plane z=-18: offset +2.7 right,
+            // +4.3 down). 2D is static, so
+            // it cannot follow a press;
+            // slots/rods share centers
+            // exactly here, no perspective.
+            stroke(UIBezierPath(rect: CGRect(
+                x: cx + 0.7, y: stripTopY + 4.3,
+                width: 4,
+                height: pivotY - stripTopY)),
+                UIColor.black.withAlphaComponent(
+                    KeyStyle.darkMode ? 0.22 : 0.18),
+                4)
             for i in 1..<points.count {
                 let a = points[i - 1]
                 let b = points[i]
@@ -1114,7 +1141,7 @@ final class TypewriterMechanismView: UIView {
                 for rx in [fx - 5.64, fx + 5.64] {
                     let rivet = UIBezierPath(
                         ovalIn: CGRect(
-                            x: rx - 1.19, y: top + 1.86,
+                            x: rx - 0.83, y: top + 1.86,
                             width: 1.67, height: 1.67))
                     KeyStyle.holeRodColor.setFill()
                     rivet.fill()
@@ -1214,14 +1241,14 @@ final class KeyButton: UIControl {
     private let glassView = makeGlassView()
     private let cap = TypewriterCapLayer()
     private var decor = KeyDecorLayers()
-    /// Set by the Christmas 3D overlay for keys
-    /// it covers: 3D snow/bulbs replace the 2D
-    /// decor snow/bulb on those keys (leaves,
-    /// frost and cat hat stay 2D). Cleared when
-    /// the scene tears down, restoring 2D.
-    var suppressSnowBulbDecor = false {
+    /// Christmas 3D overlay covers this key:
+    /// 3D owns snow+glow/halo; bulb/motifs
+    /// stay 2D above glass at night (sharp),
+    /// light alone under it (user
+    /// 2026-12-31). Teardown restores 2D glow.
+    var suppressSnowGlowDecor = false {
         didSet {
-            if suppressSnowBulbDecor != oldValue {
+            if suppressSnowGlowDecor != oldValue {
                 refreshDecor()
             }
         }
@@ -1287,6 +1314,7 @@ final class KeyButton: UIControl {
                               : .systemFont(ofSize: fontSize)
         mainLabel.textAlignment = .center
         mainLabel.isUserInteractionEnabled = false
+        mainLabel.layer.zPosition = 1
         addSubview(mainLabel)
 
         altLabel.text = alternate
@@ -1294,6 +1322,7 @@ final class KeyButton: UIControl {
         altLabel.textColor = .secondaryLabel
         altLabel.textAlignment = .center
         altLabel.isUserInteractionEnabled = false
+        altLabel.layer.zPosition = 1
         if alternate != nil { addSubview(altLabel) }
 
         hintLabel.text = hint
@@ -1303,6 +1332,7 @@ final class KeyButton: UIControl {
         hintLabel.adjustsFontSizeToFitWidth = true
         hintLabel.minimumScaleFactor = 0.7
         hintLabel.isUserInteractionEnabled = false
+        hintLabel.layer.zPosition = 1
         if hint != nil { addSubview(hintLabel) }
         applyStyle()
     }
@@ -1352,19 +1382,21 @@ final class KeyButton: UIControl {
         hintLabel.font = themed
             ? KeyStyle.serifFont(size: 10.5, bold: false)
             : .systemFont(ofSize: 10)
+        // Typewriter glyphs ~15% smaller
+        // (user 2026-12-31); hints unchanged.
         mainLabel.font = themed
             ? KeyStyle.serifFont(
-                size: min(faceFontSize, 21),
+                size: min(faceFontSize, 21) * 0.85,
                 bold: faceBold)
             : (faceBold
                 ? .systemFont(ofSize: faceFontSize,
                               weight: .medium)
                 : .systemFont(ofSize: faceFontSize))
         // Christmas: real Liquid Glass back
-        // (user 2026-12-31). Bulbs now sit
-        // under the key, so light refracts
-        // through clear non-interactive
-        // glass; cap tint thinned above so
+        // (user 2026-12-31). Night two-part:
+        // halo/glow under the glass refract
+        // through it, bulb/motifs above it
+        // stay sharp; cap tint thinned so
         // it no longer washes pink.
         glassView?.alpha = chromeHidden || themed
             ? 0 : (KeyStyle.christmasDecor
@@ -1394,7 +1426,7 @@ final class KeyButton: UIControl {
             bounds: bounds,
             seedText: mainLabel.text ?? "",
             chromeHidden: chromeHidden,
-            suppressSnowBulb: suppressSnowBulbDecor)
+            suppressSnowGlow: suppressSnowGlowDecor)
     }
 
     private var shadowPathSize: CGSize = .zero
@@ -1469,7 +1501,7 @@ final class KeyButton: UIControl {
         }
         KeyStyle.notifyPress(self, pressed: highlighted)
         decor.setLit(highlighted, animated: true,
-            sceneActive: suppressSnowBulbDecor)
+            sceneActive: suppressSnowGlowDecor)
         // Physical key travel: sink slightly and lose the drop shadow.
         // Shadow stays constant: toggling shadow opacity/offset per
         // press forced the glass key to recomposite offscreen.
@@ -1900,10 +1932,10 @@ final class DeleteKey: UIControl {
     private let glassView = makeGlassView()
     private let cap = TypewriterCapLayer()
     private var decor = KeyDecorLayers()
-    /// See KeyButton.suppressSnowBulbDecor.
-    var suppressSnowBulbDecor = false {
+    /// See KeyButton.suppressSnowGlowDecor.
+    var suppressSnowGlowDecor = false {
         didSet {
-            if suppressSnowBulbDecor != oldValue {
+            if suppressSnowGlowDecor != oldValue {
                 refreshDecor()
             }
         }
@@ -1933,6 +1965,7 @@ final class DeleteKey: UIControl {
         label.font = .systemFont(ofSize: 22)
         label.textAlignment = .center
         label.isUserInteractionEnabled = false
+        label.layer.zPosition = 1
         addSubview(label)
         applyStyle()
     }
@@ -1974,7 +2007,7 @@ final class DeleteKey: UIControl {
         decor.refresh(
             bounds: bounds, seedText: "delete",
             chromeHidden: false,
-            suppressSnowBulb: suppressSnowBulbDecor)
+            suppressSnowGlow: suppressSnowGlowDecor)
     }
 
     private var restingBackground: UIColor {
@@ -2031,7 +2064,7 @@ final class DeleteKey: UIControl {
         }
         KeyStyle.notifyPress(self, pressed: highlighted)
         decor.setLit(highlighted, animated: false,
-            sceneActive: suppressSnowBulbDecor)
+            sceneActive: suppressSnowGlowDecor)
         KeyStyle.lift(self, pressed: highlighted)
     }
 
@@ -2280,6 +2313,9 @@ struct KeyDecorLayers {
     private let bulbDetailLayers = (0..<3).map {
         _ in CAShapeLayer()
     }
+    private let bulbCoreLayers = (0..<3).map {
+        _ in CAShapeLayer()
+    }
     private let snowShardLayers = (0..<14).map {
         _ in CAShapeLayer()
     }
@@ -2299,11 +2335,13 @@ struct KeyDecorLayers {
     var onBulbPress: (() -> Void)?
 
     func install(in layer: CALayer) {
-        // Snow layers above the glyph (39+),
-        // motifs inside the glass below it,
-        // bulb layers under the glass (-3...-1,
-        // same order as the 3D scene behind
-        // the key stack at night), shards top.
+        // Night two-part bulb (user
+        // 2026-12-31; day unchanged): glow
+        // alone under Liquid Glass (z -3);
+        // motifs+bulb above it at night
+        // (refresh flips z), glyph z 1,
+        // snow 39+, shards top. Whole scene
+        // under keys blurred bulb+motifs.
         let snow: [(CAShapeLayer, CGFloat)] = [
             (snowShadeLayer, 39),
             (decorLayer, 40),
@@ -2326,7 +2364,7 @@ struct KeyDecorLayers {
         for (i, element) in
             elementLayers.enumerated() {
             element.isHidden = true
-            element.zPosition = -0.5
+            element.zPosition = 0.5
                 + CGFloat(i) * 0.01
             element.lineCap = .round
             element.lineJoin = .round
@@ -2339,13 +2377,14 @@ struct KeyDecorLayers {
         bulbGlow.masksToBounds = true
         bulbGlow.zPosition = -3
         layer.addSublayer(bulbGlow)
-        for (layers, z) in [(bulbLayers, -2),
-                            (bulbDetailLayers, -1),
+        for (layers, z) in [(bulbLayers, 0.6),
+                            (bulbDetailLayers, 0.65),
+                            (bulbCoreLayers, 0.7),
                             (snowShardLayers, 46)] {
             for sub in layers {
                 sub.isHidden = true
                 if z == 46 { sub.opacity = 0 }
-                sub.zPosition = CGFloat(z)
+                sub.zPosition = z
                 layer.addSublayer(sub)
             }
         }
@@ -2372,7 +2411,7 @@ struct KeyDecorLayers {
             }
         }
         for sub in elementLayers + bulbLayers
-            + bulbDetailLayers {
+            + bulbDetailLayers + bulbCoreLayers {
             sub.frame = bounds
         }
     }
@@ -2380,16 +2419,34 @@ struct KeyDecorLayers {
     mutating func refresh(
         bounds: CGRect, seedText: String,
         chromeHidden: Bool,
-        suppressSnowBulb: Bool = false
+        suppressSnowGlow: Bool = false
     ) {
         let hash = ChristmasMath.seed(
             title: seedText,
             width: Double(bounds.width))
         let next = KeyStyle.hasDecor
-            ? "\(KeyStyle.theme)|\(KeyStyle.palette?.version ?? "")|\(KeyStyle.darkMode)|\(bounds.width)|\(bounds.height)|\(hash)|\(suppressSnowBulb)"
+            ? "\(KeyStyle.theme)|\(KeyStyle.palette?.version ?? "")|\(KeyStyle.darkMode)|\(bounds.width)|\(bounds.height)|\(hash)|\(suppressSnowGlow)"
             : ""
         guard next != signature else { return }
         signature = next
+        // Day order untouched (user: day is
+        // fine); night motifs+bulb above
+        // glass, glow alone under it.
+        let night = KeyStyle.darkMode
+        for (i, element) in elementLayers.enumerated() {
+            element.zPosition = (night ? 0.5 : -0.5)
+                + CGFloat(i) * 0.01
+        }
+        let bulbZ: [([CAShapeLayer],
+                     CGFloat, CGFloat)] = [
+            (bulbLayers, 0.6, -2),
+            (bulbDetailLayers, 0.65, -1),
+            (bulbCoreLayers, 0.7, -0.9)]
+        for (layers, nz, dz) in bulbZ {
+            for layer in layers {
+                layer.zPosition = night ? nz : dz
+            }
+        }
         ThemeDecorRenderer.apply(
             to: decorLayer, shade: snowShadeLayer,
             grains: snowGrainLayer,
@@ -2397,11 +2454,12 @@ struct KeyDecorLayers {
             frost: frostLayer,
             bulbs: bulbLayers,
             details: bulbDetailLayers,
+            cores: bulbCoreLayers,
             title: seedText,
             shards: snowShardLayers, glow: bulbGlow,
             bounds: bounds, seed: hash,
             chromeHidden: chromeHidden,
-            suppressSnowBulb: suppressSnowBulb,
+            suppressSnowGlow: suppressSnowGlow,
             hasSnow: &hasSnowPile,
             bulbDark: &bulbDarkColors,
             bulbLit: &bulbLitColors)
@@ -2416,16 +2474,23 @@ struct KeyDecorLayers {
     /// interruptible for fast typing.
     func setLit(_ lit: Bool, animated: Bool,
                 sceneActive: Bool = false) {
-        // 3D scene up: it owns burst/flurry/
-        // glow. Running the 2D copies too
-        // rebuilt 14 shard paths + keyframes
-        // synchronously on the touch path
-        // every press (key-delivery p95
-        // 48ms, user 2026-12-31) for an
-        // effect hidden under the scene.
+        // 3D owns burst/flurry/glow+halo;
+        // 2D copies on the touch path cost
+        // key-delivery p95 48ms (user
+        // 2026-12-31). Sharp bulb above
+        // glass is 2D-owned: flare only.
         if sceneActive {
-            if lit, !hasSnowPile {
-                bounceMotifs(musicBox: false)
+            if lit {
+                if bulbLayers.contains(
+                    where: { !$0.isHidden }) {
+                    wave(delay: 0, strength: Float(
+                        ChristmasMath
+                            .glassGlowAlpha(
+                                level: 1)),
+                         own: true, colors: nil)
+                } else if !hasSnowPile {
+                    bounceMotifs(musicBox: false)
+                }
             }
             return
         }
@@ -2645,7 +2710,12 @@ struct KeyDecorLayers {
     func wave(delay: Double, strength: Float,
               own: Bool, colors: [CGColor]?,
               dir: CGPoint = .zero) {
-        guard !bulbGlow.isHidden else { return }
+        // Own flare runs even when the 3D
+        // scene owns the glow (glow hidden):
+        // bulb body/core above glass light
+        // here, halo/glow under it in 3D.
+        guard !bulbGlow.isHidden || own
+        else { return }
         if let colors { bulbGlow.colors = colors }
         // Contained point-source structure
         // (user 2026-12-31): own key light
@@ -2674,24 +2744,30 @@ struct KeyDecorLayers {
         // 2026-12-31).
         bulbGlow.borderWidth = 0
         let now = CACurrentMediaTime()
-        bulbGlow.removeAnimation(forKey: "ripple")
-        bulbGlow.removeAnimation(forKey: "bulbFade")
-        bulbGlow.removeAnimation(forKey: "wave")
-        let glowAnim = CAKeyframeAnimation(
-            keyPath: "opacity")
-        glowAnim.values = [0, strength, strength, 0]
-        glowAnim.keyTimes = [0, 0.2, 0.38, 1]
-        glowAnim.duration = 0.85
-        glowAnim.beginTime = now + delay
-        glowAnim.fillMode = .backwards
-        bulbGlow.add(glowAnim, forKey: "wave")
-        bulbGlow.opacity = 0
+        if !bulbGlow.isHidden {
+            bulbGlow.removeAnimation(
+                forKey: "ripple")
+            bulbGlow.removeAnimation(
+                forKey: "bulbFade")
+            bulbGlow.removeAnimation(forKey: "wave")
+            let glowAnim = CAKeyframeAnimation(
+                keyPath: "opacity")
+            glowAnim.values = [0, strength,
+                               strength, 0]
+            glowAnim.keyTimes = [0, 0.12, 0.38, 1]
+            glowAnim.duration = 1.0
+            glowAnim.beginTime = now + delay
+            glowAnim.fillMode = .backwards
+            bulbGlow.add(glowAnim, forKey: "wave")
+            bulbGlow.opacity = 0
+        }
         // No scale ripple: an expanding
         // ring is not through-light.
         // Neighbour bulbs do not light: only
         // the pressed key's bulb layers flare.
         for layer in own
             ? bulbLayers + bulbDetailLayers
+              + bulbCoreLayers
               .filter({ !$0.isHidden })
             : [] {
             layer.removeAnimation(forKey: "waveLit")
@@ -2702,8 +2778,8 @@ struct KeyDecorLayers {
             } ? 0.92 : 0.85
             let peak = min(1, rest + strength * 1.4)
             lit.values = [rest, peak, peak, rest]
-            lit.keyTimes = [0, 0.2, 0.38, 1]
-            lit.duration = 0.85
+            lit.keyTimes = [0, 0.12, 0.38, 1]
+            lit.duration = 1.0
             lit.beginTime = now + delay
             lit.fillMode = .backwards
             layer.add(lit, forKey: "waveLit")
@@ -2724,14 +2800,32 @@ struct KeyDecorLayers {
                         keyPath: keyPath)
                     flare.values = [dark, litC,
                                     litC, dark]
-                    flare.keyTimes = [0, 0.2, 0.38, 1]
-                    flare.duration = 0.85
+                    flare.keyTimes = [0, 0.12, 0.38, 1]
+                    flare.duration = 1.0
                     flare.beginTime = now + delay
                     flare.fillMode = .backwards
                     layer.add(
                         flare,
                         forKey: "wave" + keyPath)
                 }
+            }
+            // Core/filament: pale rest ->
+            // hot lit colour -> pale.
+            for (slot, layer) in
+                bulbCoreLayers.enumerated()
+            where !layer.isHidden
+                && slot < bulbLitColors.count {
+                let rest = UIColor(
+                    white: 0.72, alpha: 0.9).cgColor
+                let hot = bulbLitColors[slot]
+                let flare = CAKeyframeAnimation(
+                    keyPath: "strokeColor")
+                flare.values = [rest, hot, hot, rest]
+                flare.keyTimes = [0, 0.12, 0.38, 1]
+                flare.duration = 1.0
+                flare.beginTime = now + delay
+                flare.fillMode = .backwards
+                layer.add(flare, forKey: "waveCore")
             }
         }
     }
@@ -2758,12 +2852,13 @@ enum ThemeDecorRenderer {
         elements: [CAShapeLayer],
         frost: CAShapeLayer,
         bulbs: [CAShapeLayer],
-        details: [CAShapeLayer], title: String,
+        details: [CAShapeLayer],
+        cores: [CAShapeLayer], title: String,
         shards: [CAShapeLayer],
         glow: CAGradientLayer,
         bounds: CGRect, seed: UInt64,
         chromeHidden: Bool,
-        suppressSnowBulb: Bool = false,
+        suppressSnowGlow: Bool = false,
         hasSnow: inout Bool,
         bulbDark: inout [CGColor],
         bulbLit: inout [CGColor]
@@ -2778,6 +2873,7 @@ enum ThemeDecorRenderer {
         frost.isHidden = true
         bulbs.forEach { $0.isHidden = true }
         details.forEach { $0.isHidden = true }
+        cores.forEach { $0.isHidden = true }
         shards.forEach { $0.isHidden = true }
         glow.isHidden = true
         guard KeyStyle.hasDecor, !chromeHidden,
@@ -2816,7 +2912,7 @@ enum ThemeDecorRenderer {
             hasSnow = snowRoll
                 < snow.param("density", 0.62)
         }
-        if !suppressSnowBulb, hasSnow,
+        if !suppressSnowGlow, hasSnow,
            let snow = KeyStyle.decor("snow") {
             let pile = snowPaths(
                 bounds: bounds, rng: &rng,
@@ -2912,7 +3008,8 @@ enum ThemeDecorRenderer {
             // of a stiff tree on every key
             // (user 2026-12-31): seeded kind /
             // spot / size / tilt per key, soft
-            // translucent inside the glass,
+            // translucent ON the glass (sharp;
+            // under it they blurred to blobs),
             // clear of the glyph centre and
             // the top-right bulb corner.
             let motifs = christmasMotifs(
@@ -2928,8 +3025,11 @@ enum ThemeDecorRenderer {
                 layer.isHidden = false
             }
         }
-        if !suppressSnowBulb,
-           let element = KeyStyle.decor("bulb"),
+        // Bulb body/socket/core always 2D
+        // above glass; suppress only hides
+        // the 2D glow (3D halo/glow under
+        // glass owns the light then).
+        if let element = KeyStyle.decor("bulb"),
            element.showsIn(dark: dark, defaultMode: 1) {
             // Per-key random hue over the full
             // colour wheel (user 2026-12-31), not
@@ -2942,6 +3042,7 @@ enum ThemeDecorRenderer {
             for slot in 0..<bulbCount {
             let bulb = bulbs[slot]
             let detail = details[slot]
+            let core = cores[slot]
             let hsb = ChristmasMath.bulbHSB(
                 seed: seed, slot: slot)
             let bulbColor = UIColor(
@@ -3013,15 +3114,28 @@ enum ThemeDecorRenderer {
                 x: cx - 2.6, y: cy - 6.4))
             det.addLine(to: CGPoint(
                 x: cx + 2.6, y: cy - 6.4))
-            det.move(to: CGPoint(
-                x: cx - 1.3, y: cy - 4.2))
-            det.addLine(to: CGPoint(
-                x: cx - 0.7, y: cy + 0.8))
-            det.addLine(to: CGPoint(
-                x: cx + 0.7, y: cy + 0.8))
-            det.addLine(to: CGPoint(
-                x: cx + 1.3, y: cy - 4.2))
             detail.path = det.cgPath
+            // Filament/core its own layer so
+            // press can heat it without
+            // tinting the socket.
+            let fil = UIBezierPath()
+            fil.move(to: CGPoint(
+                x: cx - 1.3, y: cy - 4.2))
+            fil.addLine(to: CGPoint(
+                x: cx - 0.7, y: cy + 0.8))
+            fil.addLine(to: CGPoint(
+                x: cx + 0.7, y: cy + 0.8))
+            fil.addLine(to: CGPoint(
+                x: cx + 1.3, y: cy - 4.2))
+            core.path = fil.cgPath
+            core.fillColor = UIColor.clear.cgColor
+            core.strokeColor = UIColor(
+                white: 0.72, alpha: 0.9).cgColor
+            core.lineWidth = 1.1
+            core.lineCap = .round
+            core.lineJoin = .round
+            core.opacity = 0.9
+            core.isHidden = false
             detail.fillColor = UIColor(
                 white: 0.38, alpha: 1).cgColor
             detail.strokeColor = UIColor(
@@ -3029,7 +3143,8 @@ enum ThemeDecorRenderer {
             detail.lineWidth = 1
             detail.opacity = 0.85
             detail.isHidden = false
-            if slot != bulbCount / 2 { continue }
+            if suppressSnowGlow
+                || slot != bulbCount / 2 { continue }
 
             // Halo covering most of the cap
             // (user 2026-12-30), fading to
