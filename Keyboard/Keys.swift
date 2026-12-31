@@ -481,17 +481,20 @@ final class TypewriterCapLayer: CAShapeLayer {
         // row pitch only ~5pt more, caps nearly
         // touch. Old height-4 cap floated in a
         // 51pt row pitch -- the device/preview gap.
-        // Keys enlarged a touch (user
-        // 2026-12-31): +4pt diameter/height,
-        // touch cell unchanged.
+        // Keys enlarged (user 2026-12-31
+        // +4, 2027-01-01 bigger still):
+        // +7pt diameter/height over pack
+        // params, touch cell unchanged;
+        // caps nearly touch, slight visual
+        // crowding over the rods is fine.
         let grow = KeyStyle.param("capGrow", 0)
-            - KeyStyle.param("capShrink", 2) + 4
-        let height = min(bounds.height + 2,
-                         KeyStyle.param("capHeight", 36) + 4)
+            - KeyStyle.param("capShrink", 2) + 7
+        let height = min(bounds.height + 5,
+                         KeyStyle.param("capHeight", 36) + 7)
         let rect: CGRect
         if !forceCapsule,
            bounds.width <= bounds.height * 1.15 {
-            let d = min(bounds.height + 2,
+            let d = min(bounds.height + 5,
                         bounds.width + grow)
             rect = CGRect(x: bounds.midX - d / 2,
                           y: bounds.midY - d / 2,
@@ -819,8 +822,11 @@ final class TypewriterMechanismView: UIView {
             // Anchored absolute (pre-shift
             // derived values): keys moved
             // down 12, heads/holes do not.
-            stripTopY = 30
-            slotTopY = 14.7
+            // Rods a touch taller (user
+            // 2027-01-01): heads and slots
+            // up 4 together.
+            stripTopY = 26
+            slotTopY = 10.7
         }
         // Row pitch scales the key stem length
         // (about one row, never past the shaft).

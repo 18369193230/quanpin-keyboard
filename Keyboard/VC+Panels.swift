@@ -631,7 +631,14 @@ extension KeyboardViewController {
             self?.deleteRestoreStack = []
         }
         key.onDeleteParagraph = { [weak self] in
-            guard let self else { return nil }
+            // Crash 2027-01-01 (1.0.153 ips):
+            // EXC_BAD_ACCESS 0xbad0 inside
+            // UIKit reading document state on
+            // delete swipe-up -- host document
+            // interface already gone during a
+            // transition. No window, no read.
+            guard let self, self.view.window != nil
+            else { return nil }
             // Swipe up clears the composition first: while
             // candidates are showing, the uncommitted buffer
             // is what the user means to throw away, not the
@@ -680,6 +687,7 @@ extension KeyboardViewController {
     /// Call AFTER commitBuffer, so the text includes the just
     /// committed candidate and the cursor sits after it.
     private func beginCursorDragCache() {
+        guard view.window != nil else { return }
         let before = textDocumentProxy.documentContextBeforeInput ?? ""
         let after = textDocumentProxy.documentContextAfterInput ?? ""
         cursorDragText = Array(before + after)
