@@ -162,11 +162,11 @@ enum KeyStyle {
         view.layer.zPosition = pressed ? 10 : 0
         if pressed {
             UIView.animate(
-                withDuration: 0.09, delay: 0,
+                withDuration: 0.12, delay: 0,
                 options: [.beginFromCurrentState,
                           .curveEaseOut]) {
                 view.transform = CGAffineTransform(
-                    scaleX: 1.15, y: 1.15)
+                    scaleX: 1.28, y: 1.28)
             }
         } else {
             UIView.animate(
@@ -354,12 +354,12 @@ final class TypewriterCapLayer: CAShapeLayer {
         shadowOffset = CGSize(
             width: pressedState ? 2.5 : 1.5,
             height: pressedState
-                ? offsetY * 1.7 : offsetY)
+                ? offsetY * 2.4 : offsetY)
         shadowOpacity = Float(
             pressedState
-                ? min(1, opacity * 1.45) : opacity)
+                ? min(1, opacity * 1.8) : opacity)
         shadowRadius = pressedState
-            ? radius * 1.55 : radius
+            ? radius * 2.0 : radius
         CATransaction.commit()
     }
 
@@ -584,6 +584,21 @@ final class TypewriterMechanismView: UIView {
                   abs($0 - frame.midX)
                       < abs($1 - frame.midX)
               }) else { return }
+        // Root cause of "dead linkage": active
+        // layers lived in this underlay, behind
+        // the key stack, so caps covered the
+        // moving rod. Hoist them onto the
+        // container layer (same bounds) in
+        // front of the caps.
+        if let host = superview?.layer {
+            for l in [activeCover, activeRod,
+                      activeRodEdge, activeRodHi,
+                      activeHead]
+            where l.superlayer !== host {
+                l.frame = bounds
+                host.addSublayer(l)
+            }
+        }
         if pressed {
             // Rod from its hole straight down
             // behind the rows; cover hides the
@@ -625,14 +640,17 @@ final class TypewriterMechanismView: UIView {
             activeHead.position = CGPoint(
                 x: rodX, y: holeY)
         }
-        let dur = pressed ? 0.09 : 0.42
+        let dur = pressed ? 0.12 : 0.42
         // Z lift: head scales out of the hole,
         // rod thickens/brightens, shadow grows.
-        let scale: CGFloat = pressed ? 1.7 : 1
+        let scale: CGFloat = pressed ? 2.6 : 1
         let headFrom = activeHead.presentation()?
             .transform ?? activeHead.transform
-        let headTo = CATransform3DMakeScale(
+        // Head rises out of the hole: scale
+        // (Z) plus 7pt up out of the bore.
+        var headTo = CATransform3DMakeScale(
             scale, scale, 1)
+        headTo.m42 = pressed ? -7 : 0
         let headMove = CABasicAnimation(
             keyPath: "transform")
         headMove.fromValue =
@@ -646,24 +664,52 @@ final class TypewriterMechanismView: UIView {
         activeHead.add(headMove, forKey: "activeLift")
         activeHead.transform = headTo
         activeHead.shadowOffset = CGSize(
-            width: pressed ? 1.5 : 0,
-            height: pressed ? 5 : 0)
-        activeHead.shadowRadius = pressed ? 4 : 0
-        activeHead.shadowOpacity = pressed ? 0.55 : 0
+            width: pressed ? 2.5 : 0,
+            height: pressed ? 8 : 0)
+        activeHead.shadowRadius = pressed ? 6 : 0
+        activeHead.shadowOpacity = pressed ? 0.7 : 0
         let widthMove = CABasicAnimation(
             keyPath: "lineWidth")
         widthMove.fromValue =
             activeRod.presentation()?.lineWidth
             ?? activeRod.lineWidth
         widthMove.toValue = pressed
-            ? rodWidth * 1.9 : rodWidth
+            ? rodWidth * 3.2 : rodWidth
         widthMove.duration = dur
         activeRod.add(widthMove, forKey: "activeWidth")
         activeRod.lineWidth = pressed
-            ? rodWidth * 1.9 : rodWidth
+            ? rodWidth * 3.2 : rodWidth
         activeRod.strokeColor = (pressed
             ? KeyStyle.metalColor
             : KeyStyle.metalDarkColor).cgColor
+        // Whole rod rises with the head/cap.
+        for l in [activeRod, activeRodHi,
+                  activeRodEdge, activeCover] {
+            let rise = CABasicAnimation(
+                keyPath: "transform")
+            rise.fromValue = NSValue(caTransform3D:
+                l.presentation()?.transform
+                ?? l.transform)
+            let to = CATransform3DMakeTranslation(
+                0, pressed ? -7 : 0, 0)
+            rise.toValue =
+                NSValue(caTransform3D: to)
+            rise.duration = dur
+            rise.timingFunction =
+                CAMediaTimingFunction(name:
+                    pressed ? .easeOut
+                        : .easeInEaseOut)
+            l.add(rise, forKey: "activeRise")
+            l.transform = to
+        }
+        activeRod.shadowColor =
+            UIColor.black.cgColor
+        activeRod.shadowOffset = CGSize(
+            width: pressed ? 2 : 0,
+            height: pressed ? 6 : 0)
+        activeRod.shadowRadius = pressed ? 4 : 0
+        activeRod.shadowOpacity =
+            pressed ? 0.5 : 0
         for layer in [activeRod, activeRodHi,
                       activeRodEdge, activeCover,
                       activeHead] {
@@ -719,14 +765,11 @@ final class TypewriterMechanismView: UIView {
             if let key = view as? KeyButton {
                 let f = key.convert(key.bounds, to: self)
                 if f.width > 0 { frames.append(f) }
-                if let t = key.titleText, t.count == 1,
-                   t.first?.isASCII == true,
-                   t.first?.isLetter == true {
-                    letters.append((ObjectIdentifier(key), f))
-                }
+                letters.append((ObjectIdentifier(key), f))
             } else if let key = view as? DeleteKey {
                 let f = key.convert(key.bounds, to: self)
                 if f.width > 0 { frames.append(f) }
+                letters.append((ObjectIdentifier(key), f))
             }
             view.subviews.forEach(walk)
         }
@@ -765,7 +808,7 @@ final class TypewriterMechanismView: UIView {
             line(-w * 0.22, KeyStyle.rodHighlightColor,
                  w * 0.36)
         }
-        // 17 rods, W-O band: each runs from its
+        // Full-width rods: each runs from its
         // hole above the first row straight down
         // behind every row's caps, unbroken and
         // visible in the row gaps (user
@@ -785,12 +828,19 @@ final class TypewriterMechanismView: UIView {
             .sorted { $0.midX < $1.midX }
         if topRow.count >= 2 {
             let pitch = topRow[1].midX - topRow[0].midX
-            let startX = topRow[0].midX + pitch
-                * KeyStyle.param("hairpinStart", 1.46)
-            holeX = (0..<17).map {
-                startX + CGFloat($0) * pitch
-                    * KeyStyle.param(
-                        "hairpinSpacing", 0.38)
+            // Full width (user 2026-12-31): rods
+            // and holes span first to last top key
+            // so Q/P/A/L/shift/delete columns all
+            // connect, not just the W-O band.
+            let firstX = topRow.first!.midX
+            let lastX = topRow.last!.midX
+            let step = pitch * min(max(KeyStyle.param(
+                "hairpinSpacing", 0.34), 0.25), 0.5)
+            let count = max(2, Int(((lastX - firstX)
+                / step).rounded()) + 1)
+            holeX = (0..<count).map {
+                firstX + (lastX - firstX)
+                    * CGFloat($0) / CGFloat(count - 1)
             }
             // Rods first (behind caps), then the
             // hole row over their tops.
@@ -1829,6 +1879,7 @@ final class DeleteKey: UIControl {
                 ? KeyStyle.deletePressedColor
                 : KeyStyle.deleteCapColor)
         }
+        KeyStyle.leverPressed?(self, highlighted)
         decor.setLit(highlighted, animated: false)
         KeyStyle.lift(self, pressed: highlighted)
     }
