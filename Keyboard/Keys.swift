@@ -3003,15 +3003,16 @@ enum ThemeDecorRenderer {
         }
         if let element = KeyStyle.decor("leaves"),
            element.showsIn(dark: dark, defaultMode: 2),
-           rng.next() < element.param("density", 0.95) {
-            // Random Christmas motifs instead
-            // of a stiff tree on every key
-            // (user 2026-12-31): seeded kind /
-            // spot / size / tilt per key, soft
-            // translucent ON the glass (sharp;
-            // under it they blurred to blobs),
-            // clear of the glyph centre and
-            // the top-right bulb corner.
+           rng.next() < element.param("density", 0.95)
+               * (dark ? 0.725 : 1) {
+            // Random Christmas motifs, seeded
+            // kind/spot/size/tilt, soft and
+            // clear of glyph centre/bulb corner.
+            // Night halved (user 2026-12-31:
+            // too busy, bulbs kept, day as-is):
+            // 0.725 = 1.45/2 (old mean per
+            // decorated key), count capped at
+            // 1 below; day factor 1 unchanged.
             let motifs = christmasMotifs(
                 bounds: bounds, rng: &rng,
                 size: CGFloat(element.param("size", 11)),
@@ -3577,7 +3578,7 @@ enum ThemeDecorRenderer {
             order.swapAt(i, min(j, order.count - 1))
         }
         var motifs: [Motif] = []
-        let count = rng.next() < 0.45 ? 2 : 1
+        let count = rng.next() < 0.45 && !dark ? 2 : 1
         for n in 0..<count {
             let spot = spots[order[n]]
             let cx = bounds.minX + bounds.width
