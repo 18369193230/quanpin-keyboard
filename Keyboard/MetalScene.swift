@@ -818,7 +818,7 @@ final class ThemeSceneHost {
         fps: Int = 60,
         build: (MetalSceneRenderer) -> Void,
         onChanged: @escaping () -> Void = {},
-        onFailure: (@escaping () -> Void)? = nil
+        onFailure: (() -> Void)? = nil
     ) {
         guard !building else { return }
         if let renderer {
