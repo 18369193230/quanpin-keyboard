@@ -36,17 +36,25 @@ final class ChristmasMathTests: XCTestCase {
                 seed: seed, density: 1,
                 thickness: 6)
             XCTAssertTrue(
-                (3...5).contains(mounds.count))
+                (2...3).contains(mounds.count))
             for mound in mounds {
                 XCTAssertGreaterThan(mound.height, 0)
                 XCTAssertGreaterThanOrEqual(
-                    mound.height, 5.0)
+                    mound.height, 4.0)
                 XCTAssertLessThanOrEqual(
-                    mound.height, 13.0)
+                    mound.height, 9.5)
                 XCTAssertTrue(
-                    abs(mound.xFrac) <= 0.45)
+                    abs(mound.xFrac) <= 0.23)
                 XCTAssertGreaterThan(
                     mound.radiusFrac, 0)
+                XCTAssertLessThanOrEqual(
+                    mound.radiusFrac, 0.21)
+                // Never crosses the key edge:
+                // neighbours cannot join into
+                // a cloud band.
+                XCTAssertLessThanOrEqual(
+                    abs(mound.xFrac)
+                        + mound.radiusFrac, 0.46)
             }
         }
         // Shipped density: roughly six in ten
@@ -85,12 +93,12 @@ final class ChristmasMathTests: XCTestCase {
             seed: seed, burst: 1, count: 30)
         XCTAssertEqual(specs.count, 30)
         for spec in specs {
-            XCTAssertTrue(abs(spec.dx) <= 0.42)
+            XCTAssertTrue(abs(spec.dx) <= 0.30)
             XCTAssertGreaterThan(spec.vy, 0)
             XCTAssertTrue(
                 (0.55...0.85).contains(spec.life))
             XCTAssertTrue(
-                (1.8...3.6).contains(spec.radius))
+                (1.5...3.0).contains(spec.radius))
         }
         // A later burst on the same key differs.
         let again = ChristmasMath.burstParticles(
@@ -150,13 +158,13 @@ final class ChristmasMathTests: XCTestCase {
         // faint floor, never negative.
         XCTAssertEqual(
             ChristmasMath.waveStrength(distance: 0),
-            0.95, accuracy: 0.001)
+            0.62, accuracy: 0.001)
         XCTAssertLessThan(
             ChristmasMath.waveStrength(distance: 120),
             ChristmasMath.waveStrength(distance: 0))
         XCTAssertEqual(
             ChristmasMath.waveStrength(distance: 900),
-            0.14, accuracy: 0.001)
+            0.07, accuracy: 0.001)
         // Envelope: dark, rise, hold, fade.
         XCTAssertEqual(
             ChristmasMath.glowEnvelope(0),

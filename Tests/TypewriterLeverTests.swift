@@ -116,21 +116,22 @@ final class TypewriterLeverTests: XCTestCase {
             0, accuracy: 0.0001)
     }
 
-    func testPivotRotation_headArcsOutOfSlot() {
+    func testPivotRotation_headPressesIntoSlot() {
         XCTAssertEqual(
             TypewriterLeverMath.pivotAngle(k: 0), 0,
             accuracy: 0.0001)
         let angle = TypewriterLeverMath
             .pivotAngle(k: 1)
-        XCTAssertGreaterThan(angle, 0.05)
-        XCTAssertLessThan(angle, 0.12)
-        // Head ~210pt above the shaft comes
-        // well toward the viewer, arc drop small.
-        let height: Double = 210
+        XCTAssertLessThan(angle, -0.03)
+        XCTAssertGreaterThan(angle, -0.09)
+        // Head ~200pt above the shaft presses
+        // into the body (negative z), arc drop
+        // small.
+        let height: Double = 200
         let arc = TypewriterLeverMath.headArc(
             height: height, k: 1)
-        XCTAssertGreaterThan(arc.z, 12)
-        XCTAssertLessThan(arc.z, 26)
+        XCTAssertLessThan(arc.z, -7)
+        XCTAssertGreaterThan(arc.z, -16)
         XCTAssertGreaterThanOrEqual(arc.dy, 0)
         XCTAssertLessThan(arc.dy, 3)
         let rest = TypewriterLeverMath.headArc(
@@ -157,10 +158,10 @@ final class TypewriterLeverTests: XCTestCase {
                 stemEnd: stemEnd, attach: attach,
                 pivotY: pivot, keyK: 1, stripK: 1)
         // Stem end sinks with the key; attach
-        // point rides toward the viewer.
+        // point rides into the body.
         XCTAssertEqual(pressed.a.y, stemEnd.y + 3,
                        accuracy: 0.0001)
-        XCTAssertGreaterThan(pressed.b.z, 3)
+        XCTAssertLessThan(pressed.b.z, -2)
         XCTAssertEqual(pressed.b.x, attach.x,
                        accuracy: 0.0001)
     }

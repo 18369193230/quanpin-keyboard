@@ -124,20 +124,24 @@ enum TypewriterLeverMath {
 
     /// Shaft rotation for press travel k
     /// (0 rest, 1 pressed): rigid strip about
-    /// the horizontal shaft axis. ~0.085 rad
-    /// brings a head ~210pt above the shaft
-    /// ~18pt toward the viewer -- out of its
-    /// slot, not a plank slide.
+    /// the horizontal shaft axis. Negative:
+    /// pressing drives the head INTO the body
+    /// toward its slot (user 2026-12-31,
+    /// reversing the earlier lift-out). ~0.055
+    /// rad puts a head ~200pt above the shaft
+    /// ~11pt into the body -- a restrained
+    /// press-in, not a plank slide.
     static func pivotAngle(k: Double) -> Double {
-        let maxAngle: Double = 0.085
+        let maxAngle: Double = -0.055
         return maxAngle * k
     }
 
     /// Head arc for a point `height` above the
     /// shaft at press travel k: z toward the
-    /// viewer and dy downward in view points
+    /// viewer (negative under press: into the
+    /// body) and dy downward in view points
     /// (the arc's own drop; the scene adds a
-    /// touch of lift so the head still rises).
+    /// touch of sink so the head settles in).
     static func headArc(
         height: Double, k: Double
     ) -> (z: Double, dy: Double) {
@@ -151,7 +155,9 @@ enum TypewriterLeverMath {
     /// the key-stem end (sinks 3pt with the
     /// key), b is the strip attach point riding
     /// the shaft rotation (y drops on the arc,
-    /// z comes toward the viewer). View points,
+    /// z goes into the body -- the link pulls
+    /// the strip's mid-lower body in, pressing
+    /// the head toward its slot). View points,
     /// y down; b.z is toward the viewer.
     static func linkEndpoints(
         stemEnd: (x: Double, y: Double),
@@ -165,16 +171,15 @@ enum TypewriterLeverMath {
         let height = pivotY - attach.y
         let arc = headArc(height: height, k: stripK)
         let b = (x: attach.x,
-                 y: attach.y + arc.dy - 1.5 * stripK,
+                 y: attach.y + arc.dy + 1.5 * stripK,
                  z: arc.z)
         return (a: a, b: b)
     }
 
     /// Press travel k: 0 rest, 1 pressed.
     /// Ease-out-back with a slight overshoot
-    /// (peak ~1.03) so the strip head comes
-    /// out of its slot, settles, and never
-    /// snaps stiffly.
+    /// (peak ~1.03) so the strip head presses
+    /// in, settles, and never snaps stiffly.
     static func pressK(_ u: Double) -> Double {
         let t = min(max(u, 0), 1)
         let c1 = 0.9
@@ -185,8 +190,8 @@ enum TypewriterLeverMath {
 
     /// Release travel k from 1 back to 0 with a
     /// small spring overshoot below 0 (the head
-    /// dips a touch past rest into its slot,
-    /// then settles). Damped cosine: k(0)=1,
+    /// springs a touch past rest outward, then
+    /// settles). Damped cosine: k(0)=1,
     /// k(1)=0, min ~-0.14.
     static func releaseK(_ u: Double) -> Double {
         let t = min(max(u, 0), 1)

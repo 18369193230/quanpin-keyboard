@@ -9,8 +9,17 @@ import simd
 /// typewriter engine (2026-12-31) so both
 /// themes share one pipeline instead of
 /// parallel renderers: instanced unit geometry,
-/// one Blinn pipeline, contentsScale 2, two
-/// drawables, depth16, no MSAA, no shadow map.
+/// one Blinn pipeline, contentsScale 1.5, two
+/// drawables, no depth texture (painter sort
+/// by instance z), no MSAA, no shadow map.
+/// Memory (device 2026-12-31: build->first
+/// frame +22.8MB at scale 2 + depth16): host
+/// ~393x232pt, so a scale-2 drawable is
+/// ~1.46MB; pool + CA compositing surface +
+/// depth texture priced surfaces at ~6-8MB
+/// before Metal's fixed device/shader cost.
+/// Scale 1.5 cuts every surface 44%, depth
+/// texture gone, one instance buffer.
 /// SceneKit priced +27-32MB on device and was
 /// abandoned; this renderer's target increment
 /// is <8MB and each scene's probes measure it.
@@ -104,19 +113,16 @@ final class MetalSceneRenderer: NSObject {
     private var device: MTLDevice?
     private var queue: MTLCommandQueue?
     private var pipeline: MTLRenderPipelineState?
-    private var depthState: MTLDepthStencilState?
-    private var depthTexture: MTLTexture?
     private var vertexBuffers: [MetalGeo: MTLBuffer] = [:]
     private var indexBuffers: [MetalGeo: MTLBuffer] = [:]
     private var indexCounts: [MetalGeo: Int] = [:]
-    private var instanceBuffers: [MTLBuffer] = []
-    private var instanceSlot = 0
+    private var instanceBuffer: MTLBuffer?
     /// Instance ceiling per frame. Typewriter
     /// uses a few hundred; Christmas snow +
     /// particle pool + bulbs stays under this.
     static let maxInstances = 768
     private let frameSemaphore =
-        DispatchSemaphore(value: 2)
+        DispatchSemaphore(value: 1)
     private var displayLink: CADisplayLink?
     private var firstFrameLogged = false
     private var matColor: [Int: SIMD4<Float>] = [:]
@@ -133,7 +139,12 @@ final class MetalSceneRenderer: NSObject {
     init(host: UIView, onTop: Bool) {
         super.init()
         metalLayer.frame = host.bounds
-        metalLayer.contentsScale = 2
+        // 1.5 not 2: surfaces are the memory
+        // (header). Rods behind caps, snow/glow
+        // soft; 1.5 on 3x stays clean.
+        metalLayer.contentsScale = 1.5
+        Self.sizeDrawable(metalLayer,
+                          to: host.bounds)
         metalLayer.pixelFormat = .bgra8Unorm
         metalLayer.framebufferOnly = true
         metalLayer.isOpaque = false
@@ -174,8 +185,10 @@ final class MetalSceneRenderer: NSObject {
             desc.colorAttachments[0]
                 .destinationAlphaBlendFactor =
                 .oneMinusSourceAlpha
+            // No depth attachment: painter sort
+            // by instance z replaces it.
             desc.depthAttachmentPixelFormat =
-                .depth16Unorm
+                .invalid
             let vdesc = MTLVertexDescriptor()
             vdesc.attributes[0].format = .float3
             vdesc.attributes[0].offset = 0
@@ -190,23 +203,12 @@ final class MetalSceneRenderer: NSObject {
         } catch {
             return
         }
-        let ddesc = MTLDepthStencilDescriptor()
-        ddesc.depthCompareFunction = .less
-        ddesc.isDepthWriteEnabled = true
-        depthState = device
-            .makeDepthStencilState(descriptor: ddesc)
         buildGeometryBuffers(device: device)
-        // Instance ring: 2 slots matching the
-        // drawable count.
-        for _ in 0..<2 {
-            if let buf = device.makeBuffer(
-                length: Self.maxInstances * 96,
-                options: .storageModeShared) {
-                instanceBuffers.append(buf)
-            }
-        }
-        guard pipeline != nil, depthState != nil,
-              instanceBuffers.count == 2,
+        instanceBuffer = device.makeBuffer(
+            length: Self.maxInstances * 96,
+            options: .storageModeShared)
+        guard pipeline != nil,
+              instanceBuffer != nil,
               vertexBuffers.count
                 == MetalGeo.allCases.count
         else { return }
@@ -229,12 +231,10 @@ final class MetalSceneRenderer: NSObject {
         onFirstFrame = nil
         metalLayer.removeFromSuperlayer()
         metalLayer.device = nil
-        depthTexture = nil
         vertexBuffers = [:]
         indexBuffers = [:]
-        instanceBuffers = []
+        instanceBuffer = nil
         pipeline = nil
-        depthState = nil
         queue = nil
         device = nil
         root.children = []
@@ -245,7 +245,18 @@ final class MetalSceneRenderer: NSObject {
 
     func resize(to bounds: CGRect) {
         metalLayer.frame = bounds
-        depthTexture = nil
+        Self.sizeDrawable(metalLayer, to: bounds)
+    }
+
+    /// Pin drawable to bounds x 1.5 explicitly:
+    /// implicit sizing can follow screen scale
+    /// and quietly triple the surface stack.
+    private static func sizeDrawable(
+        _ layer: CAMetalLayer, to bounds: CGRect
+    ) {
+        layer.drawableSize = CGSize(
+            width: max(bounds.width * 1.5, 1),
+            height: max(bounds.height * 1.5, 1))
     }
 
     /// Register/replace a material. params:
@@ -314,7 +325,7 @@ final class MetalSceneRenderer: NSObject {
 
     private func collectInstances(
         _ node: MetalNode, parent: simd_float4x4,
-        into groups: inout [MetalGeo: [Instance]]
+        into flat: inout [(MetalGeo, Instance)]
     ) {
         let world = simd_mul(parent, nodeMatrix(node))
         if let geo = node.geo {
@@ -324,13 +335,13 @@ final class MetalSceneRenderer: NSObject {
             var params = matParams[node.mat]
                 ?? SIMD4(0, 1, 0, 0)
             params.z = node.shade.rawValue
-            groups[geo, default: []].append(Instance(
+            flat.append((geo, Instance(
                 model: world, color: color,
-                params: params))
+                params: params)))
         }
         for child in node.children {
             collectInstances(child, parent: world,
-                             into: &groups)
+                             into: &flat)
         }
     }
 
@@ -371,47 +382,44 @@ final class MetalSceneRenderer: NSObject {
     }
 
     private func render() {
-        guard isViable, let device, let queue,
-              let pipeline, let depthState,
+        guard isViable, let queue,
+              let pipeline, let instanceBuffer,
               let drawable = metalLayer.nextDrawable()
         else { return }
-        let size = drawable.texture
-        if depthTexture == nil
-            || depthTexture?.width != size.width
-            || depthTexture?.height != size.height {
-            let ddesc = MTLTextureDescriptor
-                .texture2DDescriptor(
-                    pixelFormat: .depth16Unorm,
-                    width: size.width,
-                    height: size.height,
-                    mipmapped: false)
-            ddesc.usage = .renderTarget
-            ddesc.storageMode = .private
-            depthTexture = device
-                .makeTexture(descriptor: ddesc)
-        }
-        guard let depthTexture else { return }
-        var groups: [MetalGeo: [Instance]] = [:]
+        var flat: [(MetalGeo, Instance)] = []
         collectInstances(
             root,
             parent: matrix_identity_float4x4,
-            into: &groups)
-        let total = groups.values
-            .reduce(0) { $0 + $1.count }
-        guard total <= Self.maxInstances else {
-            return
-        }
+            into: &flat)
+        guard flat.count <= Self.maxInstances
+        else { return }
+        // Painter sort back-to-front by world z
+        // (stable within a plane: build order is
+        // layer order). Both scenes assign
+        // explicit z layers -- slots/shadows
+        // behind, strips mid, highlight bands
+        // front; glow/halo behind bulbs -- so
+        // this replaces the depth texture.
+        let ordered = flat.enumerated().sorted {
+            let za = $0.element.1.model.columns.3.z
+            let zb = $1.element.1.model.columns.3.z
+            if za != zb { return za < zb }
+            return $0.offset < $1.offset
+        }.map { $0.element }
 
         frameSemaphore.wait()
-        let slot = instanceSlot
-        instanceSlot = (instanceSlot + 1)
-            % instanceBuffers.count
-        let instanceBuffer = instanceBuffers[slot]
         var offset = 0
         var draws: [(MetalGeo, Int, Int)] = []
-        for geo in MetalGeo.allCases {
-            guard let instances = groups[geo],
-                  !instances.isEmpty else { continue }
+        var runStart = 0
+        while runStart < ordered.count {
+            let geo = ordered[runStart].0
+            var runEnd = runStart + 1
+            while runEnd < ordered.count,
+                  ordered[runEnd].0 == geo {
+                runEnd += 1
+            }
+            let instances = ordered[runStart..<runEnd]
+                .map { $0.1 }
             let bytes = instances.count * 96
             instances.withUnsafeBytes { raw in
                 instanceBuffer.contents()
@@ -420,8 +428,10 @@ final class MetalSceneRenderer: NSObject {
                         from: raw.baseAddress!,
                         byteCount: bytes)
             }
-            draws.append((geo, offset, instances.count))
+            draws.append(
+                (geo, offset, instances.count))
             offset += bytes
+            runStart = runEnd
         }
 
         let pass = MTLRenderPassDescriptor()
@@ -432,10 +442,6 @@ final class MetalSceneRenderer: NSObject {
             MTLClearColor(red: 0, green: 0,
                           blue: 0, alpha: 0)
         pass.colorAttachments[0].storeAction = .store
-        pass.depthAttachment.texture = depthTexture
-        pass.depthAttachment.loadAction = .clear
-        pass.depthAttachment.clearDepth = 1
-        pass.depthAttachment.storeAction = .dontCare
 
         guard let cmd = queue.makeCommandBuffer(),
               let enc = cmd
@@ -446,7 +452,6 @@ final class MetalSceneRenderer: NSObject {
             return
         }
         enc.setRenderPipelineState(pipeline)
-        enc.setDepthStencilState(depthState)
         enc.setCullMode(.none)
         let dist = worldH / 2
             / tan(Float(17) * Float.pi / 180)

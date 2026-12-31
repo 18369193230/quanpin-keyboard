@@ -65,11 +65,11 @@ enum KeyStyle {
     }
     /// System dark mode, set by the controller in
     /// applyAppearanceSetting (and on trait change).
-    /// The typewriter skin follows it for the caps
-    /// only: white caps by day, black caps at
-    /// night; the body stays light grey in both
-    /// modes and rods stay dark steel (reference
-    /// videos, user 2026-12-31).
+    /// The typewriter skin follows it fully:
+    /// light grey body + white caps by day, deep
+    /// charcoal body + black caps at night (user
+    /// 2026-12-31: night must not be a white
+    /// base); rods are brushed steel both modes.
     static var darkMode = false
     static var capColor: UIColor {
         themed("cap", darkMode
@@ -91,10 +91,10 @@ enum KeyStyle {
     }
     static var metalColor: UIColor {
         themed("metal", darkMode
-            ? UIColor(red: 0.62, green: 0.64,
-                      blue: 0.66, alpha: 1)
-            : UIColor(red: 0.43, green: 0.445,
-                      blue: 0.46, alpha: 1))
+            ? UIColor(red: 0.58, green: 0.60,
+                      blue: 0.63, alpha: 1)
+            : UIColor(red: 0.42, green: 0.435,
+                      blue: 0.455, alpha: 1))
     }
     static var metalLightColor: UIColor {
         darkMode
@@ -103,19 +103,26 @@ enum KeyStyle {
             : UIColor(red: 0.88, green: 0.89,
                       blue: 0.90, alpha: 1)
     }
-    /// Rod colour: dark steel in both modes. Do
-    /// not take the pack's rodDark here -- the
-    /// pushed pack's pale value turned the top
-    /// loops into a row of white arches on device
-    /// (user 2026-12-31). Night is only a touch
-    /// lighter so the line still reads against
-    /// the dark body without going white.
+    /// Rod colour: brushed-steel mid grey in
+    /// both modes (user 2026-12-31: metal feel
+    /// was wrong -- pale flat grey by day, near
+    /// black hooks at the slots). The base sits
+    /// mid grey; the bright left highlight band
+    /// and deep right edge (rodHighlight/Edge,
+    /// drawn as geometry in 3D and strokes in
+    /// 2D) carry the metal read, so the base
+    /// itself must not go pale or black. Night
+    /// base is a touch lighter/bluer to read
+    /// against the charcoal body. Do not take
+    /// the pack's rodDark here -- the pushed
+    /// pack's pale value turned the tops into
+    /// white arches on device.
     static var metalDarkColor: UIColor {
         darkMode
-            ? UIColor(red: 0.30, green: 0.325,
-                      blue: 0.355, alpha: 1)
-            : UIColor(red: 0.22, green: 0.235,
-                      blue: 0.255, alpha: 1)
+            ? UIColor(red: 0.37, green: 0.395,
+                      blue: 0.43, alpha: 1)
+            : UIColor(red: 0.31, green: 0.325,
+                      blue: 0.35, alpha: 1)
     }
     /// Rod cylinder shading (user 2026-12-31:
     /// linkage must read as metal): a bright
@@ -125,13 +132,13 @@ enum KeyStyle {
     /// turns into white arches again.
     static var rodHighlightColor: UIColor {
         darkMode
-            ? UIColor(red: 0.82, green: 0.85,
-                      blue: 0.88, alpha: 0.80)
-            : UIColor(red: 0.96, green: 0.97,
-                      blue: 0.98, alpha: 0.85)
+            ? UIColor(red: 0.93, green: 0.95,
+                      blue: 0.98, alpha: 0.95)
+            : UIColor(red: 0.97, green: 0.98,
+                      blue: 0.99, alpha: 0.90)
     }
     static var rodEdgeColor: UIColor {
-        UIColor(white: 0, alpha: darkMode ? 0.55 : 0.45)
+        UIColor(white: 0, alpha: darkMode ? 0.72 : 0.58)
     }
     /// Press observers for the 3D theme scenes:
     /// the typewriter mechanism underlay and the
@@ -175,8 +182,8 @@ enum KeyStyle {
     /// press is mild/normal only. The visible
     /// action is the linkage itself: the key's
     /// stem segment sinks back under the press
-    /// while the nearest flat strip rotates out
-    /// of its slot toward the viewer.
+    /// while the nearest flat strip presses
+    /// into its slot toward the body.
     static func lift(_ view: UIView,
                      pressed: Bool) {
         guard typewriter else {
@@ -214,10 +221,10 @@ enum KeyStyle {
         // the pack's pale holeRodDark read as
         // white detail at night.
         darkMode
-            ? UIColor(red: 0.36, green: 0.38,
-                      blue: 0.405, alpha: 1)
-            : UIColor(red: 0.32, green: 0.335,
-                      blue: 0.355, alpha: 1)
+            ? UIColor(red: 0.52, green: 0.545,
+                      blue: 0.58, alpha: 1)
+            : UIColor(red: 0.45, green: 0.465,
+                      blue: 0.49, alpha: 1)
     }
     static var glyphColor: UIColor {
         themed("glyph", darkMode
@@ -230,24 +237,27 @@ enum KeyStyle {
     /// once and tiled as a pattern colour; no image
     /// asset, no per-key cost.
     static var paperColor: UIColor {
-        // Typewriter body is light grey day AND
-        // night (reference videos: black caps on a
-        // light body at night, not a dark body).
-        // A pushed pack's bodyDark must not turn
-        // it dark again, so the typewriter reads
-        // only the pack's day body value. Decor
-        // themes (Christmas) keep their dark body.
+        // Typewriter body: light grey by day,
+        // deep charcoal at night (user
+        // 2026-12-31: night must not be a white
+        // base -- this reverses the earlier
+        // light-body-at-night read). The pack's
+        // body/bodyDark drive it; a pack without
+        // bodyDark falls back to built-in
+        // charcoal at night, never to its light
+        // day body.
         if typewriter {
-            if let hex = palette?.palette["body"],
+            let key = darkMode ? "bodyDark" : "body"
+            if let hex = palette?.palette[key],
                let (r, g, b) = ThemePack.rgb(hex) {
                 return UIColor(red: r, green: g,
                                blue: b, alpha: 1)
             }
-            return UIColor(
-                red: darkMode ? 0.875 : 0.905,
-                green: darkMode ? 0.88 : 0.91,
-                blue: darkMode ? 0.89 : 0.92,
-                alpha: 1)
+            return darkMode
+                ? UIColor(red: 0.115, green: 0.12,
+                          blue: 0.13, alpha: 1)
+                : UIColor(red: 0.905, green: 0.91,
+                          blue: 0.92, alpha: 1)
         }
         return themed("body", darkMode
             ? UIColor(red: 0.085, green: 0.085,
@@ -425,10 +435,11 @@ final class TypewriterCapLayer: CAShapeLayer {
             KeyStyle.metalLightColor.cgColor,
             KeyStyle.metalColor.cgColor,
             UIColor(white: KeyStyle.darkMode
-                        ? 0.24 : 0.34, alpha: 1).cgColor,
+                        ? 0.20 : 0.32, alpha: 1).cgColor,
             UIColor(white: KeyStyle.darkMode
-                        ? 0.08 : 0.16, alpha: 1).cgColor]
-        ringGrad.locations = [0, 0.35, 0.75, 1]
+                        ? 0.05 : 0.14, alpha: 1).cgColor]
+        ringGrad.locations = KeyStyle.darkMode
+            ? [0, 0.28, 0.72, 1] : [0, 0.35, 0.75, 1]
         face.strokeColor = UIColor(
             white: KeyStyle.darkMode ? 1 : 0,
             alpha: 0.15).cgColor
@@ -497,8 +508,8 @@ final class TypewriterCapLayer: CAShapeLayer {
 /// space row. Each key stem drops about one
 /// row and a middle link drives the nearest
 /// strip; pressing rotates the strip about
-/// the shaft so its head arcs out of the slot
-/// toward the viewer (true Z). Space drives
+/// the shaft so its head arcs into the body
+/// toward its slot (true Z, press-in). Space drives
 /// two small hinge groups. The motion is a
 /// real Metal 3D scene (TypewriterMetal.swift)
 /// sitting behind the caps; this view keeps
@@ -793,15 +804,20 @@ final class TypewriterMechanismView: UIView {
         if topRow.count >= 9 {
             // Strip band (reference videos): W to
             // O key centres (second to second-last
-            // top-row keys). Strip heads sit in
-            // the reserved strip above the Q row;
-            // slots stand a little taller.
+            // top-row keys). Heads sit low in the
+            // reserved strip above the Q row, slot
+            // tops just above the heads: the tall
+            // black slot+head read as a row of
+            // hooks/loops standing over the caps
+            // (device 2026-12-31), so the whole
+            // slot/head assembly is lowered and
+            // shortened into the body plane.
             bandStart = topRow[1].midX
             bandEnd = topRow[topRow.count - 2].midX
             stripTopY = max(
-                (topRow.map(\.minY).min() ?? 34) - 13,
-                10)
-            slotTopY = max(stripTopY - 9, 2)
+                (topRow.map(\.minY).min() ?? 34) - 6,
+                8)
+            slotTopY = max(stripTopY - 4, 2)
         }
         // Row pitch scales the key stem length
         // (about one row, never past the shaft).
@@ -833,13 +849,17 @@ final class TypewriterMechanismView: UIView {
             var b: CGFloat = 0, a: CGFloat = 0
             base.getRed(&r, green: &g, blue: &b,
                         alpha: &a)
+            // Lerp toward white/black, not a
+            // multiplier: x1.06/x0.88 on the
+            // charcoal night body crushed the
+            // falloff to nothing.
             let light = UIColor(
-                red: min(1, r * 1.06),
-                green: min(1, g * 1.06),
-                blue: min(1, b * 1.06), alpha: 1)
+                red: r + (1 - r) * 0.07,
+                green: g + (1 - g) * 0.07,
+                blue: b + (1 - b) * 0.07, alpha: 1)
             let darkC = UIColor(
-                red: r * 0.88, green: g * 0.88,
-                blue: b * 0.88, alpha: 1)
+                red: r * 0.82, green: g * 0.82,
+                blue: b * 0.82, alpha: 1)
             if let grad = CGGradient(
                 colorsSpace: CGColorSpaceCreateDeviceRGB(),
                 colors: [light.cgColor,
@@ -895,6 +915,13 @@ final class TypewriterMechanismView: UIView {
                 x: b.x - width * 0.22, y: b.y))
             stroke(hi, KeyStyle.rodHighlightColor,
                    width * 0.3)
+            let edge = UIBezierPath()
+            edge.move(to: CGPoint(
+                x: a.x + width * 0.34, y: a.y))
+            edge.addLine(to: CGPoint(
+                x: b.x + width * 0.34, y: b.y))
+            stroke(edge, KeyStyle.rodEdgeColor,
+                   width * 0.22)
         }
         let centers = TypewriterLeverMath
             .combCenters(
@@ -904,7 +931,7 @@ final class TypewriterMechanismView: UIView {
         // Slot holes behind the strip heads:
         // dark vertical ellipses, taller than
         // the heads resting in front.
-        let slotH = stripTopY - slotTopY + 22
+        let slotH = stripTopY - slotTopY + 14
         for center in centers {
             let cx = CGFloat(center)
             let slot = UIBezierPath(
@@ -912,9 +939,18 @@ final class TypewriterMechanismView: UIView {
                     x: cx - 4.6, y: slotTopY,
                     width: 9.2, height: slotH),
                 cornerRadius: 4.6)
-            UIColor(red: 0.03, green: 0.03,
-                    blue: 0.035, alpha: 1).setFill()
+            UIColor(red: 0.02, green: 0.02,
+                    blue: 0.025, alpha: 1).setFill()
             slot.fill()
+            // Steel rim so the slot still reads
+            // as a hole in the charcoal night
+            // body (and a machined edge by day).
+            slot.lineWidth = 1
+            KeyStyle.metalColor
+                .withAlphaComponent(
+                    KeyStyle.darkMode ? 0.55 : 0.35)
+                .setStroke()
+            slot.stroke()
         }
         // Flat strips: S-bend centreline, head
         // to the shaft behind the space row.
@@ -935,8 +971,8 @@ final class TypewriterMechanismView: UIView {
                     width: 5)
             }
             let head = UIBezierPath(ovalIn: CGRect(
-                x: cx - 2.5, y: stripTopY - 3.4,
-                width: 5, height: 6.8))
+                x: cx - 2.4, y: stripTopY - 1.6,
+                width: 4.8, height: 5.2))
             rod.setFill()
             head.fill()
         }

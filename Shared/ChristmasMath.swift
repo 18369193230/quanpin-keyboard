@@ -65,28 +65,36 @@ enum ChristmasMath {
         var rng = RNG(state: seed | 1)
         guard rng.next() < density else { return [] }
         let amount = rng.range(0.7, 1.1)
-        let count = 3 + Int(rng.next() * 3)
+        let count = 2 + Int(rng.next() * 2)
         var mounds: [Mound] = []
         for i in 0..<count {
             let slot = count > 1
                 ? Double(i) / Double(count - 1)
                 : 0.5
-            let x = -0.36 + slot * 0.72
-                + rng.range(-0.07, 0.07)
-            let radius = rng.range(0.20, 0.36)
-                * (0.75 + amount * 0.45)
-            // Real pile height (user 2026-12-31
-            // device verdict: thin white smear,
-            // no volume): at the shipped
-            // thickness 6 a carrying key piles
-            // roughly 6-12pt, stacked spheres
-            // in the scene add the rest.
-            let base = thickness * 1.55
+            // Strictly inside one key (user
+            // 2026-12-31 device verdict: mounds
+            // crossed keys and joined into a
+            // cloud band): centre within
+            // +/-0.22 of key width, radius at
+            // most ~1/5 key width, and centre
+            // + radius never past 0.46, so
+            // neighbours can never merge.
+            let x = -0.20 + slot * 0.40
+                + rng.range(-0.03, 0.03)
+            let wanted = rng.range(0.13, 0.19)
+                * (0.8 + amount * 0.3)
+            let radius = min(
+                wanted, 0.46 - abs(x))
+            // Round snow bun, not a flat cloud
+            // slice: height stays comparable
+            // to the mound diameter, roughly
+            // 5-9pt at shipped thickness 6.
+            let base = thickness * 1.15
             let height = base * amount
                 * rng.range(0.85, 1.15)
             mounds.append(Mound(
                 xFrac: x, radiusFrac: radius,
-                height: max(height, 3)))
+                height: min(max(height, 4), 9.5)))
         }
         return mounds
     }
@@ -120,15 +128,15 @@ enum ChristmasMath {
                     &* 0x9E3779B97F4A7C15))
         var out: [Particle] = []
         for _ in 0..<max(count, 0) {
-            let dx = rng.range(-0.42, 0.42)
+            let dx = rng.range(-0.30, 0.30)
             let side = dx >= 0 ? 1.0 : -1.0
             out.append(Particle(
                 dx: dx,
                 dy: rng.range(-4, 3),
-                vx: side * rng.range(24, 95),
-                vy: rng.range(70, 150),
-                vz: rng.range(10, 55),
-                radius: rng.range(1.8, 3.6),
+                vx: side * rng.range(20, 78),
+                vy: rng.range(60, 128),
+                vz: rng.range(10, 48),
+                radius: rng.range(1.5, 3.0),
                 life: rng.range(0.55, 0.85)))
         }
         return out
@@ -173,13 +181,14 @@ enum ChristmasMath {
     }
 
     /// Keyboard-wide light wave (user
-    /// 2026-12-30, strengthened 2026-12-31
-    /// after device video showed the wave
-    /// invisible): neighbours light ring by
-    /// ring, delay and peak both from distance.
-    /// Middle-strong: pressed key near full,
-    /// neighbours clearly lit, far keys keep
-    /// a visible floor.
+    /// 2026-12-30; strengthened 2026-12-31
+    /// when invisible, then toned back the
+    /// same day when the whole row turned
+    /// into a rainbow light box): middle
+    /// gear -- pressed key clearly lit in
+    /// its colour, neighbours ring by ring,
+    /// far keys a faint floor, caps dark
+    /// again at rest.
     static func waveDelay(distance: Double)
         -> Double {
         max(distance, 0) / 560
@@ -187,8 +196,8 @@ enum ChristmasMath {
 
     static func waveStrength(distance: Double)
         -> Double {
-        let fall = max(distance, 0) / 430
-        return max(0.14, 0.95 - fall)
+        let fall = max(distance, 0) / 380
+        return max(0.07, 0.62 - fall)
     }
 
     /// Glow envelope over the wave's life:

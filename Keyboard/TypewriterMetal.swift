@@ -60,9 +60,9 @@ struct TypewriterSceneLayout {
 /// sinks its stem, the link pushes the strip,
 /// and the whole strip rotates about the
 /// bottom shaft (horizontal left-right axis):
-/// the head arcs out of its slot toward the
-/// viewer (true Z) and rises a touch, then
-/// falls back into the slot on release. The
+/// the head arcs into the body toward its
+/// slot (true Z, press-in) and sinks a
+/// touch, then springs back on release. The
 /// space bar drives two small hinge groups
 /// under it (mount plate, two rivets, centre
 /// link, flat hook feet each side). Motion
@@ -81,6 +81,7 @@ final class TypewriterMetalEngine: NSObject {
 
     private enum Mat: Int {
         case strip, link, plate, rivet, slot, shadow
+        case highlight, edge, slotRim
     }
 
     /// One flat strip pivoting on the common
@@ -116,7 +117,15 @@ final class TypewriterMetalEngine: NSObject {
         [ObjectIdentifier: KeyLink] = [:]
     private var keyK: [ObjectIdentifier: Double] = [:]
 
-    private var spaceGroups: [MetalNode] = []
+    /// Space hinge groups with their rest Y.
+    /// applySpace must offset from the rest Y:
+    /// writing an absolute -3k overwrote the
+    /// build-time base and the whole group
+    /// jumped to world y=0 behind the caps on
+    /// press (device 2026-12-31: groups
+    /// vanished, only strip-foot stubs left).
+    private var spaceGroups:
+        [(node: MetalNode, baseY: Float)] = []
     private var spaceHooks: [MetalNode] = []
     private var spaceLinks: [MetalNode] = []
     private var spaceK: Double = 0
@@ -198,37 +207,64 @@ final class TypewriterMetalEngine: NSObject {
             return SIMD4(Float(r), Float(g),
                          Float(b), Float(a))
         }
-        // Body is light grey day and night
-        // (reference), strips dark steel with a
-        // metal specular in both modes; slots
-        // near-black so the head reads against
-        // the hole it rests in.
+        // Brushed steel (user 2026-12-31: metal
+        // feel wrong -- pale flat strips, black
+        // hook heads). A flat front face under
+        // Blinn shades uniformly, so diffuse
+        // alone reads as plastic: ambient/key
+        // come down so the mid-grey base stops
+        // washing pale, specular goes sharper,
+        // and the highlight/edge geometry bands
+        // (buildNodes) carry the brushed read.
+        // Night (charcoal body): lower ambient,
+        // stronger key, sharper spec -- higher
+        // contrast, highlight line crisper.
+        let night = KeyStyle.darkMode
         renderer.setMaterial(
             Mat.strip.rawValue,
             color: rgba(KeyStyle.metalDarkColor),
-            specular: 0.55, exponent: 36)
+            specular: night ? 0.9 : 0.75,
+            exponent: night ? 72 : 52)
         renderer.setMaterial(
             Mat.link.rawValue,
             color: rgba(KeyStyle.metalColor),
-            specular: 0.6, exponent: 40)
+            specular: night ? 0.9 : 0.8,
+            exponent: night ? 72 : 56)
         renderer.setMaterial(
             Mat.plate.rawValue,
             color: rgba(KeyStyle.metalDarkColor),
-            specular: 0.4, exponent: 24)
+            specular: night ? 0.65 : 0.55,
+            exponent: night ? 44 : 36)
         renderer.setMaterial(
             Mat.rivet.rawValue,
             color: rgba(KeyStyle.holeRodColor),
-            specular: 0.65, exponent: 48)
+            specular: 0.95, exponent: 80)
+        renderer.setMaterial(
+            Mat.highlight.rawValue,
+            color: rgba(KeyStyle.rodHighlightColor),
+            specular: 0.4, exponent: 24)
+        renderer.setMaterial(
+            Mat.edge.rawValue,
+            color: SIMD4(0.02, 0.02, 0.025, 1),
+            specular: 0.15, exponent: 12)
+        // Slot near-black both modes; the steel
+        // rim disc behind it keeps the hole
+        // readable in the charcoal night body.
         renderer.setMaterial(
             Mat.slot.rawValue,
-            color: SIMD4(0.03, 0.03, 0.035, 1),
+            color: SIMD4(0.02, 0.02, 0.025, 1),
             specular: 0, exponent: 1)
+        renderer.setMaterial(
+            Mat.slotRim.rawValue,
+            color: rgba(KeyStyle.metalColor),
+            specular: night ? 0.7 : 0.5,
+            exponent: 40)
         renderer.setMaterial(
             Mat.shadow.rawValue,
             color: SIMD4(0, 0, 0, 1),
             specular: 0, exponent: 1)
-        renderer.ambient = 0.38
-        renderer.keyIntensity = 1.15
+        renderer.ambient = night ? 0.20 : 0.30
+        renderer.keyIntensity = night ? 1.30 : 0.95
         renderer.requestFrame()
     }
 
@@ -343,10 +379,10 @@ final class TypewriterMetalEngine: NSObject {
     }
 
     /// Strip rotation about the common shaft:
-    /// rigid body, head arcs toward the viewer
-    /// out of its slot; a touch of root lift
-    /// keeps the head rising instead of dipping
-    /// on the arc.
+    /// rigid body, head arcs INTO the body
+    /// toward its slot under press (user
+    /// 2026-12-31, reversing lift-out); a touch
+    /// of root sink settles the head in.
     private func applyStrip(_ index: Int, k: Double) {
         guard index < strips.count else { return }
         let strip = strips[index]
@@ -354,7 +390,7 @@ final class TypewriterMetalEngine: NSObject {
             TypewriterLeverMath.pivotAngle(k: k))
         strip.node.pos = SIMD3(
             strip.base.x,
-            strip.base.y + Float(1.5 * k),
+            strip.base.y - Float(1.5 * k),
             strip.base.z)
     }
 
@@ -409,7 +445,7 @@ final class TypewriterMetalEngine: NSObject {
     private func applySpace(k: Double) {
         let f = Float(k)
         for group in spaceGroups {
-            group.pos.y = -3 * f
+            group.node.pos.y = group.baseY - 3 * f
         }
         for hook in spaceHooks {
             hook.eulerX = 0.10 * f
@@ -428,6 +464,28 @@ final class TypewriterMetalEngine: NSObject {
     }
     private func wy(_ y: CGFloat) -> Float {
         Float(worldH / 2 - y)
+    }
+
+    /// Brushed-steel bands on a flat bar: a
+    /// bright highlight strip down the left
+    /// front and a deep edge strip down the
+    /// right, as children in the bar's scaled
+    /// local space (offsets/scales are
+    /// fractions of the bar's own scale, so a
+    /// re-aimed link keeps its bands). This
+    /// geometry, not the shader, is what makes
+    /// a flat face read as metal.
+    private func addBands(to bar: MetalNode) {
+        let hi = bar.add(MetalNode(
+            geo: .box, mat: Mat.highlight.rawValue))
+        hi.pos = SIMD3(-0.32, 0, 0.54)
+        hi.scale = SIMD3(0.24, 0.98, 0.14)
+        hi.alpha = 0.85
+        let edge = bar.add(MetalNode(
+            geo: .box, mat: Mat.edge.rawValue))
+        edge.pos = SIMD3(0.37, 0, 0.54)
+        edge.scale = SIMD3(0.18, 0.98, 0.14)
+        edge.alpha = KeyStyle.darkMode ? 0.8 : 0.65
     }
 
     private func buildNodes() {
@@ -456,8 +514,22 @@ final class TypewriterMetalEngine: NSObject {
         // vertical ellipses a little taller than
         // the strip heads resting in front.
         let slotH = layout.stripTopY
-            - layout.slotTopY + 22
+            - layout.slotTopY + 14
         for cx in stripCenters {
+            // Machined steel rim just behind the
+            // slot disc: separates hole from body
+            // in both modes (charcoal at night).
+            let rim = root.add(
+                MetalNode(geo: .disc,
+                          mat: Mat.slotRim.rawValue))
+            rim.pos = SIMD3(
+                wx(cx),
+                wy(layout.slotTopY + slotH / 2),
+                -6.5)
+            rim.scale = SIMD3(
+                5.5, Float(slotH / 2) + 0.9, 1)
+            rim.alpha = KeyStyle.darkMode
+                ? 0.85 : 0.6
             let slot = root.add(
                 MetalNode(geo: .disc,
                           mat: Mat.slot.rawValue))
@@ -482,7 +554,8 @@ final class TypewriterMetalEngine: NSObject {
                 Float(layout.pivotY
                       - layout.stripTopY),
                 0.5)
-            shadow.alpha = 0.10
+            shadow.alpha = KeyStyle.darkMode
+                ? 0.22 : 0.12
             shadow.shade = .unlit
         }
 
@@ -530,6 +603,7 @@ final class TypewriterMetalEngine: NSObject {
                     (ax + bx) / 2, (ay + by) / 2, 0)
                 seg.eulerZ = -atan2(dx, dy)
                 seg.scale = SIMD3(5, len + 2, 2)
+                addBands(to: seg)
             }
             if let top = points.first {
                 let head = node.add(
@@ -538,9 +612,9 @@ final class TypewriterMetalEngine: NSObject {
                 head.pos = SIMD3(
                     Float(top.x),
                     Float(Double(layout.pivotY)
-                          - top.y),
+                          - top.y) - 1,
                     0)
-                head.scale = SIMD3(2.5, 3.4, 1.1)
+                head.scale = SIMD3(2.4, 2.6, 1.1)
             }
             let collar = node.add(
                 MetalNode(geo: .cylinder,
@@ -577,6 +651,7 @@ final class TypewriterMetalEngine: NSObject {
             stem.pos = stemBase
             stem.scale = SIMD3(
                 4.2, Float(stemLen + 2), 1.8)
+            addBands(to: stem)
             let attachY = min(
                 max(stemEndY + 16,
                     layout.stripTopY + 60),
@@ -592,6 +667,7 @@ final class TypewriterMetalEngine: NSObject {
             let link = root.add(
                 MetalNode(geo: .box,
                           mat: Mat.link.rawValue))
+            addBands(to: link)
             keyLinks[key.id] = KeyLink(
                 stem: stem,
                 stemBase: stemBase,
@@ -622,12 +698,14 @@ final class TypewriterMetalEngine: NSObject {
                    space.midX + space.width * 0.28] {
             let group = root.add(MetalNode())
             group.pos = SIMD3(wx(fx), wy(top), -1)
-            spaceGroups.append(group)
+            spaceGroups.append(
+                (node: group, baseY: wy(top)))
             let plate = group.add(
                 MetalNode(geo: .box,
                           mat: Mat.plate.rawValue))
             plate.pos = SIMD3(0, -5.5, 0)
             plate.scale = SIMD3(34, 11, 2.5)
+            addBands(to: plate)
             for rx: Float in [-11.5, 11.5] {
                 let rivet = group.add(
                     MetalNode(geo: .sphere,
@@ -642,6 +720,7 @@ final class TypewriterMetalEngine: NSObject {
                           mat: Mat.link.rawValue))
             linkBar.pos = SIMD3(0, -7, 0)
             linkBar.scale = SIMD3(7, 15, 2)
+            addBands(to: linkBar)
             spaceLinks.append(link)
             for hx: Float in [-15, 15] {
                 let hook = group.add(MetalNode())
@@ -651,6 +730,7 @@ final class TypewriterMetalEngine: NSObject {
                               mat: Mat.strip.rawValue))
                 leg.pos = SIMD3(0, -12, 0)
                 leg.scale = SIMD3(4.5, 24, 1.8)
+                addBands(to: leg)
                 let tip = hook.add(
                     MetalNode(geo: .box,
                               mat: Mat.strip.rawValue))

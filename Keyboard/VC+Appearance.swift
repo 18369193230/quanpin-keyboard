@@ -283,13 +283,16 @@ extension KeyboardViewController {
             traitCollection.userInterfaceStyle == .dark
         primaryTextColor = KeyboardColorHex.color(
             Settings.colorPrimaryHex) ?? .systemGreen
-        // Typewriter body stays light grey at
-        // night (reference videos), so the
-        // candidate strip keeps dark text there
-        // instead of system .label white.
+        // Typewriter body is light grey by day
+        // (dark candidate text) and deep
+        // charcoal at night (light text, user
+        // 2026-12-31: night is not a white
+        // base), so candidate text follows the
+        // body, not the system label alone.
         candidateTextColor = KeyboardColorHex.color(
             Settings.colorCandidateHex)
             ?? (KeyStyle.typewriter
+                    && !KeyStyle.darkMode
                 ? UIColor(red: 0.13, green: 0.13,
                           blue: 0.14, alpha: 1)
                 : .label)
@@ -298,12 +301,12 @@ extension KeyboardViewController {
         updateSettingsLogo()
         applyLeavesSetting()
         updateToolbarDecor()
-        // Typewriter body: light grey day and
-        // night (reference videos; black caps at
-        // night, candidate text stays dark -- see
-        // candidateTextColor above). Decor themes
-        // keep their dark night body. Appearance
-        // itself is never forced.
+        // Typewriter body: light grey by day,
+        // deep charcoal at night (paperColor
+        // reads the pack body/bodyDark; black
+        // caps + light candidate text at night
+        // -- see candidateTextColor above).
+        // Appearance itself is never forced.
         view.backgroundColor = KeyStyle.typewriter
             || KeyStyle.hasDecor
             ? KeyStyle.paperColor
