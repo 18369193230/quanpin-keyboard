@@ -240,7 +240,7 @@ final class TypewriterMetalEngine {
              0.4, 0.4, 24, 24),
             (.edge, night
                 ? SIMD4(0.30, 0.31, 0.34, 1)
-                : SIMD4(0.36, 0.37, 0.40, 1),
+                : SIMD4(0.20, 0.21, 0.23, 1),
              0.15, 0.15, 12, 12),
             // Day slot/rim lifted (user
             // 2026-12-31: holes too black):
@@ -378,13 +378,19 @@ final class TypewriterMetalEngine {
             // drives the nearest strip by
             // frame, so no key can silently
             // miss its rod.
-            index = keyLinks[id]?.stripIndex
-                ?? keyStripIndex[id]
-                ?? TypewriterLeverMath
-                    .nearestCombIndex(
-                        x: Double(frame.midX),
-                        centers: stripCenters
-                            .map { Double($0) })
+            // Press-time geometry always wins
+            // (user 2027-01-01: Q still dead
+            // with a built link present, log
+            // shows no fallback/heal counter:
+            // the build-time binding pointed
+            // at the wrong strip). Nearest
+            // strip to the key's own centre,
+            // computed now, cannot go stale.
+            index = TypewriterLeverMath
+                .nearestCombIndex(
+                    x: Double(frame.midX),
+                    centers: stripCenters
+                        .map { Double($0) })
             if keyLinks[id] == nil,
                keyStripIndex[id] == nil {
                 PerfLog.recordCounter(
@@ -714,7 +720,7 @@ final class TypewriterMetalEngine {
             geo: .box, mat: Mat.highlight.rawValue))
         hi.pos = SIMD3(-0.32, 0, 0.54)
         hi.scale = SIMD3(0.18, 0.98, 0.14)
-        hi.alpha = 0.50
+        hi.alpha = 0.65
         let edge = bar.add(MetalNode(
             geo: .box, mat: Mat.edge.rawValue))
         edge.pos = SIMD3(0.37, 0, 0.54)
@@ -796,7 +802,7 @@ final class TypewriterMetalEngine {
                 wy(layout.slotTopY + slotH / 2),
                 -12.5)
             rim.scale = SIMD3(
-                3.5, Float(slotH / 2) + 0.6, 1)
+                4.1, Float(slotH / 2) + 0.6, 1)
                 * backFactor(z: -12.5)
             rim.shade = .discAA
             let slot = root.add(
@@ -807,7 +813,7 @@ final class TypewriterMetalEngine {
                 wy(layout.slotTopY + slotH / 2),
                 -12)
             slot.scale = SIMD3(
-                2.9, Float(slotH / 2), 1)
+                3.5, Float(slotH / 2), 1)
                 * backFactor(z: -12)
             slot.shade = .discAA
             // Soft shadow strip on the back
@@ -892,7 +898,7 @@ final class TypewriterMetalEngine {
                     Float(Double(layout.pivotY)
                           - top.y) - hingeLocalY - 3.5,
                     0)
-                head.scale = SIMD3(2.2, 4.0, 1.1)
+                head.scale = SIMD3(2.2, 2.4, 1.1)
             }
             addHinge(to: node, y: hingeLocalY)
             let collar = node.add(
