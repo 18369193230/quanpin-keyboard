@@ -933,10 +933,12 @@ final class ChristmasSceneView: UIView {
         if entry.mounds.isEmpty {
             burstCount[id] = burst
         }
-        // Night: no music-box snow either;
-        // the bulb light is the press effect.
-        let count = KeyStyle.darkMode
-            ? 0 : (entry.mounds.isEmpty ? 22 : 14)
+        // Night press flurry restored
+        // (user 2026-12-31: pressing a key
+        // must shake snow loose at night
+        // too, glowing through the glass).
+        let count = entry.mounds.isEmpty
+            ? 22 : 14
         let flakes = ChristmasMath.flurryFlakes(
             seed: entry.seed, burst: burst,
             count: count)
