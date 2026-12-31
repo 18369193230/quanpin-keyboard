@@ -589,7 +589,7 @@ final class TypewriterMechanismView: UIView {
         headMove.duration = dur
         headMove.timingFunction =
             CAMediaTimingFunction(
-                name: pressed ? .easeOut : .easeInOut)
+                name: pressed ? .easeOut : .easeInEaseOut)
         activeHead.add(headMove, forKey: "activeLift")
         activeHead.transform = headTo
         activeHead.shadowOffset = CGSize(
