@@ -1545,7 +1545,32 @@ extension KeyboardViewController {
                 equalTo: container.trailingAnchor),
         ])
         mechanism.refresh()
+        mountChristmasOverlay(in: container)
         return container
+    }
+
+    /// Christmas 3D snow/bulb overlay above the
+    /// caps (non-interactive; hidden unless a
+    /// snow/bulb decor theme is up). Same mount
+    /// for the full keyboard and nine-grid.
+    private func mountChristmasOverlay(
+        in container: UIView
+    ) {
+        let overlay = ChristmasSceneView()
+        overlay.translatesAutoresizingMaskIntoConstraints
+            = false
+        container.addSubview(overlay)
+        NSLayoutConstraint.activate([
+            overlay.topAnchor.constraint(
+                equalTo: container.topAnchor),
+            overlay.bottomAnchor.constraint(
+                equalTo: container.bottomAnchor),
+            overlay.leadingAnchor.constraint(
+                equalTo: container.leadingAnchor),
+            overlay.trailingAnchor.constraint(
+                equalTo: container.trailingAnchor),
+        ])
+        overlay.refresh()
     }
 
     /// Nine-grid （九宫格） home panel, user-fixed
@@ -1727,7 +1752,24 @@ extension KeyboardViewController {
         outer.isLayoutMarginsRelativeArrangement = true
         outer.layoutMargins = UIEdgeInsets(
             top: 4, left: 6, bottom: 6, right: 6)
-        return outer
+        // Wrap so the Christmas overlay can sit
+        // above the nine-grid caps too.
+        let container = UIView()
+        outer.translatesAutoresizingMaskIntoConstraints
+            = false
+        container.addSubview(outer)
+        NSLayoutConstraint.activate([
+            outer.topAnchor.constraint(
+                equalTo: container.topAnchor),
+            outer.bottomAnchor.constraint(
+                equalTo: container.bottomAnchor),
+            outer.leadingAnchor.constraint(
+                equalTo: container.leadingAnchor),
+            outer.trailingAnchor.constraint(
+                equalTo: container.trailingAnchor),
+        ])
+        mountChristmasOverlay(in: container)
+        return container
     }
 
     /// Vertically scrollable gray symbol column,

@@ -133,6 +133,9 @@ extension KeyboardViewController {
             } else if let mechanism = view
                 as? TypewriterMechanismView {
                 mechanism.refresh()
+            } else if let christmas = view
+                as? ChristmasSceneView {
+                christmas.refresh()
             }
             // Top five function buttons: metal round
             // caps under the theme, same positions,

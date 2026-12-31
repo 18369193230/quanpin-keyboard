@@ -1,0 +1,759 @@
+import Metal
+import QuartzCore
+import UIKit
+import simd
+
+/// Shared hand-written Metal renderer for the
+/// 3D theme scenes (typewriter linkage,
+/// Christmas snow/bulbs). Extracted from the
+/// typewriter engine (2026-12-31) so both
+/// themes share one pipeline instead of
+/// parallel renderers: instanced unit geometry,
+/// one Blinn pipeline, contentsScale 2, two
+/// drawables, depth16, no MSAA, no shadow map.
+/// SceneKit priced +27-32MB on device and was
+/// abandoned; this renderer's target increment
+/// is <8MB and each scene's probes measure it.
+///
+/// The renderer owns the layer, device,
+/// pipeline, geometry/instance buffers and the
+/// display link. Owners keep their node tree
+/// under `root`, register materials by integer
+/// id, and drive animation from `onTick`
+/// (return true while more frames are owed;
+/// the link stops when it returns false, so a
+/// static scene renders nothing). World units
+/// are view points, z=0 at the owner's key
+/// plane, camera solved so that plane maps
+/// 1:1 onto the host bounds.
+enum MetalGeo: CaseIterable {
+    case cylinder, sphere, torus, box, disc
+}
+
+/// How a node shades: lit (Blinn), unlit
+/// (flat colour, e.g. shadow geometry), glow
+/// (soft radial falloff on a disc, for bulb
+/// halos -- alpha fades to the rim).
+enum MetalShade: Float {
+    case lit = 0
+    case unlit = 1
+    case glow = 2
+}
+
+/// Minimal scene node: transform + optional
+/// unit geometry. World matrices compose per
+/// frame; a few hundred nodes is nothing.
+final class MetalNode {
+    var pos = SIMD3<Float>(0, 0, 0)
+    var eulerX: Float = 0
+    var eulerZ: Float = 0
+    var scale = SIMD3<Float>(1, 1, 1)
+    var geo: MetalGeo?
+    var mat: Int = 0
+    var alpha: Float = 1
+    var shade: MetalShade = .lit
+    var children: [MetalNode] = []
+    init() {}
+    init(geo: MetalGeo, mat: Int) {
+        self.geo = geo
+        self.mat = mat
+    }
+    @discardableResult
+    func add(_ child: MetalNode) -> MetalNode {
+        children.append(child)
+        return child
+    }
+}
+
+final class MetalSceneRenderer: NSObject {
+    /// False when Metal/shader/pipeline setup
+    /// failed; owners fall back to 2D drawing.
+    private(set) var isViable = false
+    let root = MetalNode()
+    /// Host size in points; owners keep this in
+    /// sync with their layout before rendering.
+    var worldSize = CGSize(width: 390, height: 260)
+    var ambient: Float = 0.38
+    var keyIntensity: Float = 1.15
+    /// Animation driver: called on the main
+    /// thread per display-link tick with the
+    /// current time; return true while more
+    /// frames are owed.
+    var onTick: ((CFTimeInterval) -> Bool)?
+    /// Fired once after the first presented
+    /// frame (memory probe point).
+    var onFirstFrame: (() -> Void)?
+
+    private let metalLayer = CAMetalLayer()
+    private var device: MTLDevice?
+    private var queue: MTLCommandQueue?
+    private var pipeline: MTLRenderPipelineState?
+    private var depthState: MTLDepthStencilState?
+    private var depthTexture: MTLTexture?
+    private var vertexBuffers: [MetalGeo: MTLBuffer] = [:]
+    private var indexBuffers: [MetalGeo: MTLBuffer] = [:]
+    private var indexCounts: [MetalGeo: Int] = [:]
+    private var instanceBuffers: [MTLBuffer] = []
+    private var instanceSlot = 0
+    /// Instance ceiling per frame. Typewriter
+    /// uses a few hundred; Christmas snow +
+    /// particle pool + bulbs stays under this.
+    static let maxInstances = 768
+    private let frameSemaphore =
+        DispatchSemaphore(value: 2)
+    private var displayLink: CADisplayLink?
+    private var firstFrameLogged = false
+    private var matColor: [Int: SIMD4<Float>] = [:]
+    private var matParams: [Int: SIMD4<Float>] = [:]
+
+    /// `onTop` picks the layer slot in the host:
+    /// typewriter rods sit behind the caps
+    /// (bottom), Christmas snow/glow must sit
+    /// above them (top). The layer never eats
+    /// touches either way (CALayer hit testing
+    /// is not in the UIKit touch path here --
+    /// hosts are non-interactive overlays or
+    /// underlays).
+    init(host: UIView, onTop: Bool) {
+        super.init()
+        metalLayer.frame = host.bounds
+        metalLayer.contentsScale = 2
+        metalLayer.pixelFormat = .bgra8Unorm
+        metalLayer.framebufferOnly = true
+        metalLayer.isOpaque = false
+        metalLayer.backgroundColor =
+            UIColor.clear.cgColor
+        if #available(iOS 17.0, *) {
+            metalLayer.maximumDrawableCount = 2
+        }
+        guard let device = MTLCreateSystemDefaultDevice(),
+              let queue = device.makeCommandQueue()
+        else { return }
+        self.device = device
+        self.queue = queue
+        metalLayer.device = device
+        do {
+            let library = try device.makeLibrary(
+                source: Self.shaderSource, options: nil)
+            let desc = MTLRenderPipelineDescriptor()
+            desc.vertexFunction =
+                library.makeFunction(name: "twVertex")
+            desc.fragmentFunction =
+                library.makeFunction(name: "twFragment")
+            desc.colorAttachments[0].pixelFormat =
+                .bgra8Unorm
+            desc.colorAttachments[0]
+                .isBlendingEnabled = true
+            desc.colorAttachments[0].rgbBlendOperation =
+                .add
+            desc.colorAttachments[0]
+                .alphaBlendOperation = .add
+            desc.colorAttachments[0]
+                .sourceRGBBlendFactor = .one
+            desc.colorAttachments[0]
+                .destinationRGBBlendFactor =
+                .oneMinusSourceAlpha
+            desc.colorAttachments[0]
+                .sourceAlphaBlendFactor = .one
+            desc.colorAttachments[0]
+                .destinationAlphaBlendFactor =
+                .oneMinusSourceAlpha
+            desc.depthAttachmentPixelFormat =
+                .depth16Unorm
+            let vdesc = MTLVertexDescriptor()
+            vdesc.attributes[0].format = .float3
+            vdesc.attributes[0].offset = 0
+            vdesc.attributes[0].bufferIndex = 0
+            vdesc.attributes[1].format = .float3
+            vdesc.attributes[1].offset = 16
+            vdesc.attributes[1].bufferIndex = 0
+            vdesc.layouts[0].stride = 32
+            desc.vertexDescriptor = vdesc
+            pipeline = try device
+                .makeRenderPipelineState(descriptor: desc)
+        } catch {
+            return
+        }
+        let ddesc = MTLDepthStencilDescriptor()
+        ddesc.depthCompareFunction = .less
+        ddesc.isDepthWriteEnabled = true
+        depthState = device
+            .makeDepthStencilState(descriptor: ddesc)
+        buildGeometryBuffers(device: device)
+        // Instance ring: 2 slots matching the
+        // drawable count.
+        for _ in 0..<2 {
+            if let buf = device.makeBuffer(
+                length: Self.maxInstances * 96,
+                options: .storageModeShared) {
+                instanceBuffers.append(buf)
+            }
+        }
+        guard pipeline != nil, depthState != nil,
+              instanceBuffers.count == 2,
+              vertexBuffers.count
+                == MetalGeo.allCases.count
+        else { return }
+        isViable = true
+        if onTop {
+            host.layer.addSublayer(metalLayer)
+        } else {
+            host.layer.insertSublayer(metalLayer, at: 0)
+        }
+    }
+
+    /// Full teardown: layer, device, pipeline,
+    /// buffers and nodes all dropped so the GPU
+    /// memory can actually return. Owners log
+    /// their probe after this.
+    func teardown() {
+        displayLink?.invalidate()
+        displayLink = nil
+        onTick = nil
+        onFirstFrame = nil
+        metalLayer.removeFromSuperlayer()
+        metalLayer.device = nil
+        depthTexture = nil
+        vertexBuffers = [:]
+        indexBuffers = [:]
+        instanceBuffers = []
+        pipeline = nil
+        depthState = nil
+        queue = nil
+        device = nil
+        root.children = []
+        matColor = [:]
+        matParams = [:]
+        isViable = false
+    }
+
+    func resize(to bounds: CGRect) {
+        metalLayer.frame = bounds
+        depthTexture = nil
+    }
+
+    /// Register/replace a material. params:
+    /// x specular strength, y Blinn exponent.
+    func setMaterial(
+        _ id: Int, color: SIMD4<Float>,
+        specular: Float, exponent: Float
+    ) {
+        matColor[id] = color
+        matParams[id] = SIMD4(specular, exponent, 0, 0)
+    }
+
+    func requestFrame() {
+        guard isViable, displayLink == nil else {
+            return
+        }
+        let link = CADisplayLink(
+            target: self,
+            selector: #selector(tick))
+        link.preferredFramesPerSecond = 60
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    @objc private func tick() {
+        let more = onTick?(CACurrentMediaTime())
+            ?? false
+        render()
+        if !more {
+            displayLink?.invalidate()
+            displayLink = nil
+        }
+    }
+
+    // MARK: - Rendering
+
+    private struct Instance {
+        var model: simd_float4x4
+        var color: SIMD4<Float>
+        var params: SIMD4<Float>
+    }
+    private struct Uniforms {
+        var viewProj: simd_float4x4
+        var lightDir: SIMD4<Float>
+        var fillDir: SIMD4<Float>
+        var camPos: SIMD4<Float>
+    }
+
+    private func nodeMatrix(_ node: MetalNode)
+        -> simd_float4x4 {
+        let cx = cos(node.eulerX)
+        let sx = sin(node.eulerX)
+        let cz = cos(node.eulerZ)
+        let sz = sin(node.eulerZ)
+        // T * Rx * Rz * S, column-major.
+        let s = node.scale
+        return simd_float4x4(columns: (
+            SIMD4(cz * s.x, cx * sz * s.x,
+                  sx * sz * s.x, 0),
+            SIMD4(-sz * s.y, cx * cz * s.y,
+                  sx * cz * s.y, 0),
+            SIMD4(0, -sx * s.z, cx * s.z, 0),
+            SIMD4(node.pos.x, node.pos.y,
+                  node.pos.z, 1)))
+    }
+
+    private func collectInstances(
+        _ node: MetalNode, parent: simd_float4x4,
+        into groups: inout [MetalGeo: [Instance]]
+    ) {
+        let world = simd_mul(parent, nodeMatrix(node))
+        if let geo = node.geo {
+            var color = matColor[node.mat]
+                ?? SIMD4(1, 0, 1, 1)
+            color.w *= node.alpha
+            var params = matParams[node.mat]
+                ?? SIMD4(0, 1, 0, 0)
+            params.z = node.shade.rawValue
+            groups[geo, default: []].append(Instance(
+                model: world, color: color,
+                params: params))
+        }
+        for child in node.children {
+            collectInstances(child, parent: world,
+                             into: &groups)
+        }
+    }
+
+    private var worldW: Float {
+        Float(max(worldSize.width, 1))
+    }
+    private var worldH: Float {
+        Float(max(worldSize.height, 1))
+    }
+
+    private func viewProjMatrix() -> simd_float4x4 {
+        let dist = worldH / 2
+            / tan(Float(17) * Float.pi / 180)
+        let eye = SIMD3<Float>(
+            0, worldH * 0.045, dist)
+        let forward = simd_normalize(-eye)
+        let right = simd_normalize(simd_cross(
+            forward, SIMD3<Float>(0, 1, 0)))
+        let up = simd_cross(right, forward)
+        let view = simd_float4x4(columns: (
+            SIMD4(right.x, up.x, -forward.x, 0),
+            SIMD4(right.y, up.y, -forward.y, 0),
+            SIMD4(right.z, up.z, -forward.z, 0),
+            SIMD4(-simd_dot(right, eye),
+                  -simd_dot(up, eye),
+                  simd_dot(forward, eye), 1)))
+        let aspect = worldW / worldH
+        let f = 1 / tan(Float(17) * Float.pi / 180)
+        let near: Float = 20
+        let far: Float = 1600
+        let proj = simd_float4x4(columns: (
+            SIMD4(f / aspect, 0, 0, 0),
+            SIMD4(0, f, 0, 0),
+            SIMD4(0, 0, far / (near - far), -1),
+            SIMD4(0, 0,
+                  near * far / (near - far), 0)))
+        return simd_mul(proj, view)
+    }
+
+    private func render() {
+        guard isViable, let device, let queue,
+              let pipeline, let depthState,
+              let drawable = metalLayer.nextDrawable()
+        else { return }
+        let size = drawable.texture
+        if depthTexture == nil
+            || depthTexture?.width != size.width
+            || depthTexture?.height != size.height {
+            let ddesc = MTLTextureDescriptor
+                .texture2DDescriptor(
+                    pixelFormat: .depth16Unorm,
+                    width: size.width,
+                    height: size.height,
+                    mipmapped: false)
+            ddesc.usage = .renderTarget
+            ddesc.storageMode = .private
+            depthTexture = device
+                .makeTexture(descriptor: ddesc)
+        }
+        guard let depthTexture else { return }
+        var groups: [MetalGeo: [Instance]] = [:]
+        collectInstances(
+            root,
+            parent: matrix_identity_float4x4,
+            into: &groups)
+        let total = groups.values
+            .reduce(0) { $0 + $1.count }
+        guard total <= Self.maxInstances else {
+            return
+        }
+
+        frameSemaphore.wait()
+        let slot = instanceSlot
+        instanceSlot = (instanceSlot + 1)
+            % instanceBuffers.count
+        let instanceBuffer = instanceBuffers[slot]
+        var offset = 0
+        var draws: [(MetalGeo, Int, Int)] = []
+        for geo in MetalGeo.allCases {
+            guard let instances = groups[geo],
+                  !instances.isEmpty else { continue }
+            let bytes = instances.count * 96
+            instances.withUnsafeBytes { raw in
+                instanceBuffer.contents()
+                    .advanced(by: offset)
+                    .copyMemory(
+                        from: raw.baseAddress!,
+                        byteCount: bytes)
+            }
+            draws.append((geo, offset, instances.count))
+            offset += bytes
+        }
+
+        let pass = MTLRenderPassDescriptor()
+        pass.colorAttachments[0].texture =
+            drawable.texture
+        pass.colorAttachments[0].loadAction = .clear
+        pass.colorAttachments[0].clearColor =
+            MTLClearColor(red: 0, green: 0,
+                          blue: 0, alpha: 0)
+        pass.colorAttachments[0].storeAction = .store
+        pass.depthAttachment.texture = depthTexture
+        pass.depthAttachment.loadAction = .clear
+        pass.depthAttachment.clearDepth = 1
+        pass.depthAttachment.storeAction = .dontCare
+
+        guard let cmd = queue.makeCommandBuffer(),
+              let enc = cmd
+                .makeRenderCommandEncoder(
+                    descriptor: pass)
+        else {
+            frameSemaphore.signal()
+            return
+        }
+        enc.setRenderPipelineState(pipeline)
+        enc.setDepthStencilState(depthState)
+        enc.setCullMode(.none)
+        let dist = worldH / 2
+            / tan(Float(17) * Float.pi / 180)
+        var uniforms = Uniforms(
+            viewProj: viewProjMatrix(),
+            lightDir: SIMD4(
+                simd_normalize(
+                    SIMD3<Float>(-70, 110, 460)),
+                keyIntensity),
+            fillDir: SIMD4(
+                simd_normalize(
+                    SIMD3<Float>(180, -40, 380)),
+                0.26),
+            camPos: SIMD4(
+                0, worldH * 0.045, dist,
+                ambient))
+        enc.setVertexBytes(
+            &uniforms, length: MemoryLayout<Uniforms>
+                .stride, index: 2)
+        enc.setFragmentBytes(
+            &uniforms, length: MemoryLayout<Uniforms>
+                .stride, index: 2)
+        for (geo, byteOffset, count) in draws {
+            guard let vb = vertexBuffers[geo],
+                  let ib = indexBuffers[geo],
+                  let indexCount = indexCounts[geo]
+            else { continue }
+            enc.setVertexBuffer(vb, offset: 0, index: 0)
+            enc.setVertexBuffer(
+                instanceBuffer, offset: byteOffset,
+                index: 1)
+            enc.drawIndexedPrimitives(
+                type: .triangle,
+                indexCount: indexCount,
+                indexType: .uint16,
+                indexBuffer: ib,
+                indexBufferOffset: 0,
+                instanceCount: count)
+        }
+        enc.endEncoding()
+        let sem = frameSemaphore
+        cmd.addCompletedHandler { _ in sem.signal() }
+        cmd.present(drawable)
+        cmd.commit()
+        if !firstFrameLogged {
+            firstFrameLogged = true
+            onFirstFrame?()
+        }
+    }
+
+    // MARK: - Unit geometry
+
+    private struct Vertex {
+        var pos: SIMD3<Float>
+        var normal: SIMD3<Float>
+    }
+
+    private func buildGeometryBuffers(
+        device: MTLDevice
+    ) {
+        for geo in MetalGeo.allCases {
+            let (verts, indices) = Self.geometry(geo)
+            guard let vb = device.makeBuffer(
+                    bytes: verts,
+                    length: verts.count * 32,
+                    options: .storageModeShared),
+                  let ib = device.makeBuffer(
+                    bytes: indices,
+                    length: indices.count * 2,
+                    options: .storageModeShared)
+            else { continue }
+            vertexBuffers[geo] = vb
+            indexBuffers[geo] = ib
+            indexCounts[geo] = indices.count
+        }
+    }
+
+    private static func geometry(
+        _ geo: MetalGeo
+    ) -> ([Vertex], [UInt16]) {
+        var verts: [Vertex] = []
+        var indices: [UInt16] = []
+        func add(_ p: SIMD3<Float>,
+                 _ n: SIMD3<Float>) -> UInt16 {
+            verts.append(Vertex(pos: p, normal: n))
+            return UInt16(verts.count - 1)
+        }
+        func tri(_ a: UInt16, _ b: UInt16,
+                 _ c: UInt16) {
+            indices.append(contentsOf: [a, b, c])
+        }
+        func quad(_ a: UInt16, _ b: UInt16,
+                  _ c: UInt16, _ d: UInt16) {
+            tri(a, b, c)
+            tri(a, c, d)
+        }
+        switch geo {
+        case .cylinder:
+            // Unit radius, unit height, axis Y.
+            let seg = 12
+            var top: [UInt16] = []
+            var bottom: [UInt16] = []
+            for i in 0...seg {
+                let a = Float(i) / Float(seg)
+                    * 2 * Float.pi
+                let n = SIMD3<Float>(cos(a), 0, sin(a))
+                top.append(add(
+                    SIMD3(n.x, 0.5, n.z), n))
+                bottom.append(add(
+                    SIMD3(n.x, -0.5, n.z), n))
+            }
+            for i in 0..<seg {
+                quad(bottom[i], bottom[i + 1],
+                     top[i + 1], top[i])
+            }
+            let tc = add(SIMD3(0, 0.5, 0),
+                         SIMD3(0, 1, 0))
+            let bc = add(SIMD3(0, -0.5, 0),
+                         SIMD3(0, -1, 0))
+            for i in 0..<seg {
+                tri(tc, top[i], top[i + 1])
+                tri(bc, bottom[i + 1], bottom[i])
+            }
+        case .sphere:
+            let lat = 12
+            let lon = 16
+            var grid: [[UInt16]] = []
+            for i in 0...lat {
+                let phi = Float(i) / Float(lat)
+                    * Float.pi
+                var row: [UInt16] = []
+                for j in 0...lon {
+                    let theta = Float(j) / Float(lon)
+                        * 2 * Float.pi
+                    let p = SIMD3<Float>(
+                        sin(phi) * cos(theta),
+                        cos(phi),
+                        sin(phi) * sin(theta))
+                    row.append(add(p, p))
+                }
+                grid.append(row)
+            }
+            for i in 0..<lat {
+                for j in 0..<lon {
+                    quad(grid[i][j], grid[i][j + 1],
+                         grid[i + 1][j + 1],
+                         grid[i + 1][j])
+                }
+            }
+        case .torus:
+            // Ring radius 1 in XZ plane, pipe 0.2.
+            let ringSeg = 20
+            let pipeSeg = 8
+            var grid: [[UInt16]] = []
+            for i in 0...ringSeg {
+                let a = Float(i) / Float(ringSeg)
+                    * 2 * Float.pi
+                let centre = SIMD3<Float>(
+                    cos(a), 0, sin(a))
+                var row: [UInt16] = []
+                for j in 0...pipeSeg {
+                    let b = Float(j) / Float(pipeSeg)
+                        * 2 * Float.pi
+                    let n = SIMD3<Float>(
+                        cos(b) * cos(a), sin(b),
+                        cos(b) * sin(a))
+                    row.append(add(
+                        centre + n * 0.2, n))
+                }
+                grid.append(row)
+            }
+            for i in 0..<ringSeg {
+                for j in 0..<pipeSeg {
+                    quad(grid[i][j], grid[i][j + 1],
+                         grid[i + 1][j + 1],
+                         grid[i + 1][j])
+                }
+            }
+        case .box:
+            let faces: [(SIMD3<Float>,
+                         [SIMD3<Float>])] = [
+                (SIMD3(0, 0, 1),
+                 [SIMD3(-0.5, -0.5, 0.5),
+                  SIMD3(0.5, -0.5, 0.5),
+                  SIMD3(0.5, 0.5, 0.5),
+                  SIMD3(-0.5, 0.5, 0.5)]),
+                (SIMD3(0, 0, -1),
+                 [SIMD3(0.5, -0.5, -0.5),
+                  SIMD3(-0.5, -0.5, -0.5),
+                  SIMD3(-0.5, 0.5, -0.5),
+                  SIMD3(0.5, 0.5, -0.5)]),
+                (SIMD3(1, 0, 0),
+                 [SIMD3(0.5, -0.5, 0.5),
+                  SIMD3(0.5, -0.5, -0.5),
+                  SIMD3(0.5, 0.5, -0.5),
+                  SIMD3(0.5, 0.5, 0.5)]),
+                (SIMD3(-1, 0, 0),
+                 [SIMD3(-0.5, -0.5, -0.5),
+                  SIMD3(-0.5, -0.5, 0.5),
+                  SIMD3(-0.5, 0.5, 0.5),
+                  SIMD3(-0.5, 0.5, -0.5)]),
+                (SIMD3(0, 1, 0),
+                 [SIMD3(-0.5, 0.5, 0.5),
+                  SIMD3(0.5, 0.5, 0.5),
+                  SIMD3(0.5, 0.5, -0.5),
+                  SIMD3(-0.5, 0.5, -0.5)]),
+                (SIMD3(0, -1, 0),
+                 [SIMD3(-0.5, -0.5, -0.5),
+                  SIMD3(0.5, -0.5, -0.5),
+                  SIMD3(0.5, -0.5, 0.5),
+                  SIMD3(-0.5, -0.5, 0.5)]),
+            ]
+            for (normal, corners) in faces {
+                let ids = corners.map {
+                    add($0, normal)
+                }
+                quad(ids[0], ids[1], ids[2], ids[3])
+            }
+        case .disc:
+            let seg = 24
+            let centre = add(SIMD3(0, 0, 0),
+                             SIMD3(0, 0, 1))
+            var rim: [UInt16] = []
+            for i in 0...seg {
+                let a = Float(i) / Float(seg)
+                    * 2 * Float.pi
+                rim.append(add(
+                    SIMD3(cos(a), sin(a), 0),
+                    SIMD3(0, 0, 1)))
+            }
+            for i in 0..<seg {
+                tri(centre, rim[i], rim[i + 1])
+            }
+        }
+        return (verts, indices)
+    }
+
+    private static let shaderSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct VertexIn {
+        float3 pos [[attribute(0)]];
+        float3 normal [[attribute(1)]];
+    };
+    struct Instance {
+        float4x4 model;
+        float4 color;
+        float4 params;
+    };
+    struct Uniforms {
+        float4x4 viewProj;
+        float4 lightDir;
+        float4 fillDir;
+        float4 camPos;
+    };
+    struct VertexOut {
+        float4 clip [[position]];
+        float3 worldPos;
+        float3 normal;
+        float3 localPos;
+        float4 color;
+        float4 params;
+    };
+
+    vertex VertexOut twVertex(
+        VertexIn in [[stage_in]],
+        const device Instance *instances
+            [[buffer(1)]],
+        constant Uniforms &u [[buffer(2)]],
+        uint iid [[instance_id]])
+    {
+        Instance inst = instances[iid];
+        float4 world = inst.model
+            * float4(in.pos, 1.0);
+        VertexOut out;
+        out.clip = u.viewProj * world;
+        out.worldPos = world.xyz;
+        out.localPos = in.pos;
+        float3x3 nm = float3x3(
+            inst.model[0].xyz, inst.model[1].xyz,
+            inst.model[2].xyz);
+        out.normal = normalize(nm * in.normal);
+        out.color = inst.color;
+        out.params = inst.params;
+        return out;
+    }
+
+    fragment float4 twFragment(
+        VertexOut in [[stage_in]],
+        constant Uniforms &u [[buffer(2)]])
+    {
+        float alpha = in.color.a;
+        if (in.params.z > 1.5) {
+            // Soft glow disc: radial falloff
+            // from the disc centre, no hard rim.
+            float d = length(in.localPos.xy);
+            float fall = pow(
+                clamp(1.0 - d, 0.0, 1.0), 2.2);
+            float a = alpha * fall;
+            return float4(in.color.rgb * a, a);
+        }
+        if (in.params.z > 0.5) {
+            return float4(in.color.rgb * alpha,
+                          alpha);
+        }
+        float3 n = normalize(in.normal);
+        float3 l = normalize(u.lightDir.xyz);
+        float3 fill = normalize(u.fillDir.xyz);
+        float3 v = normalize(
+            u.camPos.xyz - in.worldPos);
+        float diffuse = u.camPos.w
+            + u.lightDir.w
+                * max(dot(n, l), 0.0)
+            + u.fillDir.w
+                * max(dot(n, fill), 0.0);
+        float3 h = normalize(l + v);
+        float spec = in.params.x
+            * pow(max(dot(n, h), 0.0),
+                  in.params.y);
+        float3 rgb = in.color.rgb * diffuse
+            + spec;
+        return float4(rgb * alpha, alpha);
+    }
+    """
+}

@@ -1,4 +1,3 @@
-import Metal
 import QuartzCore
 import UIKit
 import simd
@@ -23,16 +22,13 @@ struct TypewriterSceneLayout {
     var rodWidth: CGFloat
 }
 
-/// Real 3D typewriter linkage on a hand-written
-/// Metal renderer. SceneKit was prototyped first
-/// and priced on device (2026-12-31 probes:
-/// +27-32MB, over the 20MB gate), so the scene
-/// moved to instanced unit geometry with one
-/// Blinn pipeline: a few hundred instances,
-/// contentsScale 2, two drawables, depth16, no
-/// MSAA, no shadow map (shadow geometry on the
-/// back plane instead). Target increment <8MB;
-/// the same three probes measure it.
+/// Real 3D typewriter linkage on the shared
+/// hand-written Metal renderer (MetalScene.swift;
+/// SceneKit priced +27-32MB on device and was
+/// abandoned). This file is only the linkage:
+/// node construction, press animation, colours.
+/// Renderer, pipeline, geometry and display
+/// link are shared with the Christmas scene.
 ///
 /// Type-basket fan layout: every letter key plus
 /// shift and delete owns one lever, from its
@@ -44,9 +40,8 @@ struct TypewriterSceneLayout {
 /// down and back; segments flex foot-first with
 /// phase lag. Bottom-row keys keep a plain
 /// stem; the space bar compresses its springs.
-/// Motion math lives in Shared/TypewriterLeverMath;
-/// this file only turns node transforms into
-/// instances. Renders only while animating.
+/// Motion math lives in Shared/TypewriterLeverMath.
+/// Renders only while animating.
 final class TypewriterMetalEngine: NSObject {
     /// False when Metal/shader/pipeline setup
     /// failed; the mechanism view then falls back
@@ -55,92 +50,46 @@ final class TypewriterMetalEngine: NSObject {
 
     private var layout: TypewriterSceneLayout
     private weak var host: UIView?
-    private let metalLayer = CAMetalLayer()
-    private var device: MTLDevice?
-    private var queue: MTLCommandQueue?
-    private var pipeline: MTLRenderPipelineState?
-    private var depthState: MTLDepthStencilState?
-    private var depthTexture: MTLTexture?
-    private var vertexBuffers: [Geo: MTLBuffer] = [:]
-    private var indexBuffers: [Geo: MTLBuffer] = [:]
-    private var indexCounts: [Geo: Int] = [:]
-    private var instanceBuffers: [MTLBuffer] = []
-    private var instanceSlot = 0
-    private let frameSemaphore =
-        DispatchSemaphore(value: 2)
-    private var displayLink: CADisplayLink?
-    private var firstFrameLogged = false
+    private let renderer: MetalSceneRenderer
+    private var root: MetalNode { renderer.root }
 
-    private enum Geo: CaseIterable {
-        case cylinder, sphere, torus, box, disc
-    }
-    private enum Mat: Int, CaseIterable {
+    private enum Mat: Int {
         case rod, head, rim, bore, plate, coil,
              shadow
     }
-    private var matColor: [Mat: SIMD4<Float>] = [:]
-    private var matParams: [Mat: SIMD4<Float>] = [:]
-    private var ambient: Float = 0.38
-    private var keyIntensity: Float = 1.15
-
-    /// Minimal scene node: transform + optional
-    /// unit geometry. World matrices are composed
-    /// per frame; a few hundred nodes is nothing.
-    private final class Node {
-        var pos = SIMD3<Float>(0, 0, 0)
-        var eulerX: Float = 0
-        var eulerZ: Float = 0
-        var scale = SIMD3<Float>(1, 1, 1)
-        var geo: Geo?
-        var mat: Mat = .rod
-        var alpha: Float = 1
-        var unlit = false
-        var children: [Node] = []
-        init() {}
-        init(geo: Geo, mat: Mat) {
-            self.geo = geo
-            self.mat = mat
-        }
-        @discardableResult
-        func add(_ child: Node) -> Node {
-            children.append(child)
-            return child
-        }
-    }
-    private let root = Node()
 
     private struct Lever {
-        var pivots: [Node]
+        var pivots: [MetalNode]
         var weights: [Double]
         var totalAngle: Double
         var footBase: SIMD3<Float>
         var footBack: Float
-        var topCylinder: Node
+        var topCylinder: MetalNode
         var topSegLen: CGFloat
         var topDirX: Float
         var topDirY: Float
-        var head: Node
+        var head: MetalNode
         var headBase: SIMD3<Float>
-        var headShadow: Node
+        var headShadow: MetalNode
         var extensionPt: CGFloat
     }
     private var levers: [ObjectIdentifier: Lever] = [:]
     private var leverSegK:
         [ObjectIdentifier: [Double]] = [:]
     private var stemNodes:
-        [ObjectIdentifier: (node: Node,
+        [ObjectIdentifier: (node: MetalNode,
                             base: SIMD3<Float>)] = [:]
     private var stemK: [ObjectIdentifier: Double] = [:]
     private var springPlates:
-        [(node: Node, base: SIMD3<Float>)] = []
+        [(node: MetalNode, base: SIMD3<Float>)] = []
     private var springCoils:
-        [(node: Node, base: SIMD3<Float>,
+        [(node: MetalNode, base: SIMD3<Float>,
           centreX: Float)] = []
     private var springRivets:
-        [(node: Node, base: SIMD3<Float>,
+        [(node: MetalNode, base: SIMD3<Float>,
           centreX: Float)] = []
     private var springHangers:
-        [(node: Node, base: SIMD3<Float>)] = []
+        [(node: MetalNode, base: SIMD3<Float>)] = []
     private var spaceK: Double = 0
     private var pressedKeys: Set<ObjectIdentifier> = []
 
@@ -158,110 +107,29 @@ final class TypewriterMetalEngine: NSObject {
     init(layout: TypewriterSceneLayout, host: UIView) {
         self.layout = layout
         self.host = host
+        renderer = MetalSceneRenderer(
+            host: host, onTop: false)
         super.init()
-        metalLayer.frame = host.bounds
-        metalLayer.contentsScale = 2
-        metalLayer.pixelFormat = .bgra8Unorm
-        metalLayer.framebufferOnly = true
-        metalLayer.isOpaque = false
-        metalLayer.backgroundColor =
-            UIColor.clear.cgColor
-        if #available(iOS 17.0, *) {
-            metalLayer.maximumDrawableCount = 2
+        isViable = renderer.isViable
+        guard isViable else { return }
+        renderer.worldSize = layout.bounds.size
+        renderer.onFirstFrame = {
+            PerfLog.recordLifecycle(
+                "typewriter3dFirstFrame")
         }
-        guard let device = MTLCreateSystemDefaultDevice(),
-              let queue = device.makeCommandQueue()
-        else { return }
-        self.device = device
-        self.queue = queue
-        metalLayer.device = device
-        do {
-            let library = try device.makeLibrary(
-                source: Self.shaderSource, options: nil)
-            let desc = MTLRenderPipelineDescriptor()
-            desc.vertexFunction =
-                library.makeFunction(name: "twVertex")
-            desc.fragmentFunction =
-                library.makeFunction(name: "twFragment")
-            desc.colorAttachments[0].pixelFormat =
-                .bgra8Unorm
-            desc.colorAttachments[0]
-                .isBlendingEnabled = true
-            desc.colorAttachments[0].rgbBlendOperation =
-                .add
-            desc.colorAttachments[0]
-                .alphaBlendOperation = .add
-            desc.colorAttachments[0]
-                .sourceRGBBlendFactor = .one
-            desc.colorAttachments[0]
-                .destinationRGBBlendFactor =
-                .oneMinusSourceAlpha
-            desc.colorAttachments[0]
-                .sourceAlphaBlendFactor = .one
-            desc.colorAttachments[0]
-                .destinationAlphaBlendFactor =
-                .oneMinusSourceAlpha
-            desc.depthAttachmentPixelFormat =
-                .depth16Unorm
-            let vdesc = MTLVertexDescriptor()
-            vdesc.attributes[0].format = .float3
-            vdesc.attributes[0].offset = 0
-            vdesc.attributes[0].bufferIndex = 0
-            vdesc.attributes[1].format = .float3
-            vdesc.attributes[1].offset = 16
-            vdesc.attributes[1].bufferIndex = 0
-            vdesc.layouts[0].stride = 32
-            desc.vertexDescriptor = vdesc
-            pipeline = try device
-                .makeRenderPipelineState(descriptor: desc)
-        } catch {
-            return
+        renderer.onTick = { [weak self] now in
+            self?.tick(now) ?? false
         }
-        let ddesc = MTLDepthStencilDescriptor()
-        ddesc.depthCompareFunction = .less
-        ddesc.isDepthWriteEnabled = true
-        depthState = device
-            .makeDepthStencilState(descriptor: ddesc)
-        buildGeometryBuffers(device: device)
-        // Instance ring: 2 slots matching the
-        // drawable count, 512 instances each.
-        for _ in 0..<2 {
-            if let buf = device.makeBuffer(
-                length: 512 * 96,
-                options: .storageModeShared) {
-                instanceBuffers.append(buf)
-            }
-        }
-        guard pipeline != nil, depthState != nil,
-              instanceBuffers.count == 2,
-              vertexBuffers.count == Geo.allCases.count
-        else { return }
-        isViable = true
         updateColors()
         buildNodes()
-        host.layer.insertSublayer(metalLayer, at: 0)
-        requestFrame()
+        renderer.requestFrame()
     }
 
-    /// Full teardown: layer, device, pipeline,
-    /// buffers and nodes all dropped so the GPU
-    /// memory can actually return. The mechanism
-    /// view logs the probe after this.
+    /// Full teardown via the shared renderer;
+    /// the mechanism view logs the probe after.
     func teardown() {
-        displayLink?.invalidate()
-        displayLink = nil
         anims = []
-        metalLayer.removeFromSuperlayer()
-        metalLayer.device = nil
-        depthTexture = nil
-        vertexBuffers = [:]
-        indexBuffers = [:]
-        instanceBuffers = []
-        pipeline = nil
-        depthState = nil
-        queue = nil
-        device = nil
-        root.children = []
+        renderer.teardown()
         levers = [:]
         leverSegK = [:]
         stemNodes = [:]
@@ -280,12 +148,12 @@ final class TypewriterMetalEngine: NSObject {
         spaceK = 0
         anims = []
         pressedKeys = []
+        renderer.worldSize = layout.bounds.size
         if let host {
-            metalLayer.frame = host.bounds
+            renderer.resize(to: host.bounds)
         }
-        depthTexture = nil
         buildNodes()
-        requestFrame()
+        renderer.requestFrame()
     }
 
     func updateColors() {
@@ -296,26 +164,41 @@ final class TypewriterMetalEngine: NSObject {
             return SIMD4(Float(r), Float(g),
                          Float(b), Float(a))
         }
-        matColor[.rod] = rgba(KeyStyle.metalDarkColor)
-        matColor[.head] = rgba(KeyStyle.metalLightColor)
-        matColor[.rim] = rgba(KeyStyle.metalColor)
-        matColor[.bore] = rgba(UIColor(
-            white: KeyStyle.darkMode ? 0.02 : 0.10,
-            alpha: 1))
-        matColor[.plate] = rgba(KeyStyle.metalDarkColor)
-        matColor[.coil] = rgba(KeyStyle.holeRodColor)
-        matColor[.shadow] = SIMD4(0, 0, 0, 1)
-        // params: specular strength, Blinn exponent
-        matParams[.rod] = SIMD4(0.55, 36, 0, 0)
-        matParams[.head] = SIMD4(0.85, 64, 0, 0)
-        matParams[.rim] = SIMD4(0.7, 48, 0, 0)
-        matParams[.bore] = SIMD4(0.05, 4, 0, 0)
-        matParams[.plate] = SIMD4(0.4, 24, 0, 0)
-        matParams[.coil] = SIMD4(0.65, 48, 0, 0)
-        matParams[.shadow] = SIMD4(0, 1, 1, 0)
-        ambient = KeyStyle.darkMode ? 0.30 : 0.38
-        keyIntensity = KeyStyle.darkMode ? 0.95 : 1.15
-        requestFrame()
+        renderer.setMaterial(
+            Mat.rod.rawValue,
+            color: rgba(KeyStyle.metalDarkColor),
+            specular: 0.55, exponent: 36)
+        renderer.setMaterial(
+            Mat.head.rawValue,
+            color: rgba(KeyStyle.metalLightColor),
+            specular: 0.85, exponent: 64)
+        renderer.setMaterial(
+            Mat.rim.rawValue,
+            color: rgba(KeyStyle.metalColor),
+            specular: 0.7, exponent: 48)
+        renderer.setMaterial(
+            Mat.bore.rawValue,
+            color: rgba(UIColor(
+                white: KeyStyle.darkMode ? 0.02 : 0.10,
+                alpha: 1)),
+            specular: 0.05, exponent: 4)
+        renderer.setMaterial(
+            Mat.plate.rawValue,
+            color: rgba(KeyStyle.metalDarkColor),
+            specular: 0.4, exponent: 24)
+        renderer.setMaterial(
+            Mat.coil.rawValue,
+            color: rgba(KeyStyle.holeRodColor),
+            specular: 0.65, exponent: 48)
+        renderer.setMaterial(
+            Mat.shadow.rawValue,
+            color: SIMD4(0, 0, 0, 1),
+            specular: 0, exponent: 1)
+        renderer.ambient =
+            KeyStyle.darkMode ? 0.30 : 0.38
+        renderer.keyIntensity =
+            KeyStyle.darkMode ? 0.95 : 1.15
+        renderer.requestFrame()
     }
 
     // MARK: - Press motion
@@ -381,9 +264,9 @@ final class TypewriterMetalEngine: NSObject {
     }
 
     /// Press 0.17s soft ease-out-back, release
-    /// 0.42s spring. Display link runs only while
-    /// an animation is in flight (or one static
-    /// frame is owed), then stops.
+    /// 0.42s spring. The shared display link
+    /// runs only while an animation is in flight
+    /// (or one static frame is owed), then stops.
     private func animate(
         tag: String, from: Double, pressed: Bool,
         apply: @escaping (Double, Double) -> Void
@@ -396,23 +279,10 @@ final class TypewriterMetalEngine: NSObject {
             start: CACurrentMediaTime(),
             duration: pressed ? 0.17 : 0.42,
             apply: apply))
-        requestFrame()
+        renderer.requestFrame()
     }
 
-    private func requestFrame() {
-        guard isViable, displayLink == nil else {
-            return
-        }
-        let link = CADisplayLink(
-            target: self,
-            selector: #selector(tick))
-        link.preferredFramesPerSecond = 60
-        link.add(to: .main, forMode: .common)
-        displayLink = link
-    }
-
-    @objc private func tick() {
-        let now = CACurrentMediaTime()
+    private func tick(_ now: CFTimeInterval) -> Bool {
         var remaining: [Anim] = []
         for anim in anims {
             let u = min(
@@ -430,11 +300,7 @@ final class TypewriterMetalEngine: NSObject {
             }
         }
         anims = remaining
-        render()
-        if anims.isEmpty {
-            displayLink?.invalidate()
-            displayLink = nil
-        }
+        return !anims.isEmpty
     }
 
     private func applyLever(
@@ -576,13 +442,11 @@ final class TypewriterMetalEngine: NSObject {
             // Hole: bore disc + rim torus, sized to
             // the ~9.3pt hole pitch (rim outer
             // diameter 8.2, bore 6.4, head 4.4).
-            let bore = root.add(Node(geo: .disc,
-                                     mat: .bore))
+            let bore = root.add(MetalNode(geo: .disc, mat: Mat.bore.rawValue))
             bore.pos = SIMD3(wx(holeX),
                              wy(layout.holeY), -1.6)
             bore.scale = SIMD3(3.2, 3.2, 1)
-            let rim = root.add(Node(geo: .torus,
-                                    mat: .rim))
+            let rim = root.add(MetalNode(geo: .torus, mat: Mat.rim.rawValue))
             rim.pos = SIMD3(wx(holeX),
                             wy(layout.holeY), -0.6)
             rim.eulerX = Float.pi / 2
@@ -595,7 +459,7 @@ final class TypewriterMetalEngine: NSObject {
             let shadowLen = Float(
                 (footY - layout.holeY) * 1.02)
             let rodShadow = root.add(
-                Node(geo: .box, mat: .shadow))
+                MetalNode(geo: .box, mat: Mat.shadow.rawValue))
             rodShadow.pos = SIMD3(
                 wx((key.frame.midX + holeX) / 2) + 5,
                 wy((footY + layout.holeY) / 2) - 5,
@@ -605,15 +469,15 @@ final class TypewriterMetalEngine: NSObject {
                 Double(footY - layout.holeY)))
             rodShadow.scale = SIMD3(2, shadowLen, 0.5)
             rodShadow.alpha = 0.16
-            rodShadow.unlit = true
+            rodShadow.shade = .unlit
             let headShadow = root.add(
-                Node(geo: .disc, mat: .shadow))
+                MetalNode(geo: .disc, mat: Mat.shadow.rawValue))
             headShadow.pos = SIMD3(
                 wx(holeX) + 4, wy(layout.holeY) - 6,
                 -18)
             headShadow.scale = SIMD3(4, 4, 1)
             headShadow.alpha = 0.30
-            headShadow.unlit = true
+            headShadow.shade = .unlit
 
             let points = TypewriterLeverMath
                 .leverPoints(
@@ -628,9 +492,9 @@ final class TypewriterMetalEngine: NSObject {
             // in the pivot frame, so press rotation
             // (x) composes with the cylinder's fan
             // lean (z) without skew.
-            var pivots: [Node] = []
+            var pivots: [MetalNode] = []
             var parent = root
-            var topCylinder = Node()
+            var topCylinder = MetalNode()
             var topSegLen: CGFloat = 1
             var topDirX: Float = 0
             var topDirY: Float = 1
@@ -638,7 +502,7 @@ final class TypewriterMetalEngine: NSObject {
             for i in 0..<(points.count - 1) {
                 let p0 = points[i]
                 let p1 = points[i + 1]
-                let pivot = parent.add(Node())
+                let pivot = parent.add(MetalNode())
                 if i == 0 {
                     pivot.pos = SIMD3(
                         wx(CGFloat(p0.x)),
@@ -651,14 +515,14 @@ final class TypewriterMetalEngine: NSObject {
                 }
                 pivots.append(pivot)
                 let joint = pivot.add(
-                    Node(geo: .sphere, mat: .rim))
+                    MetalNode(geo: .sphere, mat: Mat.rim.rawValue))
                 joint.scale = SIMD3(2.1, 2.1, 2.1)
                 let dx = CGFloat(p1.x - p0.x)
                 let dy = CGFloat(p0.y - p1.y)
                 let segLen = (dx * dx + dy * dy)
                     .squareRoot()
                 let cyl = pivot.add(
-                    Node(geo: .cylinder, mat: .rod))
+                    MetalNode(geo: .cylinder, mat: Mat.rod.rawValue))
                 cyl.pos = SIMD3(Float(dx / 2),
                                 Float(dy / 2), 0)
                 cyl.eulerZ = Float(
@@ -676,7 +540,7 @@ final class TypewriterMetalEngine: NSObject {
                 parent = pivot
             }
             let head = parent.add(
-                Node(geo: .sphere, mat: .head))
+                MetalNode(geo: .sphere, mat: Mat.head.rawValue))
             head.pos = headBase
             head.scale = SIMD3(2.2, 2.2, 2.2)
             // Shorter levers (top row) flex through
@@ -711,18 +575,18 @@ final class TypewriterMetalEngine: NSObject {
             && key.frame.midY
                 >= layout.bottomRowY - 10 {
             let length = key.frame.height + 12
-            let pivot = root.add(Node())
+            let pivot = root.add(MetalNode())
             let base = SIMD3(
                 wx(key.frame.midX),
                 wy(key.frame.minY - 7), -3)
             pivot.pos = base
             let stem = pivot.add(
-                Node(geo: .cylinder, mat: .rod))
+                MetalNode(geo: .cylinder, mat: Mat.rod.rawValue))
             let r = max(rodR * 0.92, 0.7)
             stem.pos = SIMD3(0, -Float(length / 2), 0)
             stem.scale = SIMD3(r, Float(length), r)
             let joint = pivot.add(
-                Node(geo: .sphere, mat: .rim))
+                MetalNode(geo: .sphere, mat: Mat.rim.rawValue))
             joint.pos = SIMD3(0, -Float(length), 0)
             joint.scale = SIMD3(2.1, 2.1, 2.1)
             stemNodes[key.id] = (pivot, base)
@@ -739,14 +603,14 @@ final class TypewriterMetalEngine: NSObject {
         for fx in [space.midX - space.width * 0.28,
                    space.midX + space.width * 0.28] {
             let plate = root.add(
-                Node(geo: .box, mat: .plate))
+                MetalNode(geo: .box, mat: Mat.plate.rawValue))
             plate.pos = SIMD3(wx(fx),
                               wy(top + 6.5), -2)
             plate.scale = SIMD3(28, 13, 2.5)
             springPlates.append((plate, plate.pos))
             for i in 0..<5 {
                 let coil = root.add(
-                    Node(geo: .torus, mat: .coil))
+                    MetalNode(geo: .torus, mat: Mat.coil.rawValue))
                 coil.pos = SIMD3(
                     wx(fx - 8 + CGFloat(i) * 4),
                     wy(top + 6.5), 0.5)
@@ -757,7 +621,7 @@ final class TypewriterMetalEngine: NSObject {
             }
             for rx in [fx - 11.5, fx + 11.5] {
                 let rivet = root.add(
-                    Node(geo: .sphere, mat: .coil))
+                    MetalNode(geo: .sphere, mat: Mat.coil.rawValue))
                 rivet.pos = SIMD3(
                     wx(rx), wy(top + 6.5), 0.5)
                 rivet.scale = SIMD3(1.6, 1.6, 1.6)
@@ -766,7 +630,7 @@ final class TypewriterMetalEngine: NSObject {
             }
             for hx in [fx - 17, fx + 17] {
                 let hanger = root.add(
-                    Node(geo: .cylinder, mat: .rod))
+                    MetalNode(geo: .cylinder, mat: Mat.rod.rawValue))
                 hanger.pos = SIMD3(
                     wx(hx), wy(top + 11), -2)
                 hanger.scale = SIMD3(rodR, 22, rodR)
@@ -776,477 +640,4 @@ final class TypewriterMetalEngine: NSObject {
         }
     }
 
-    // MARK: - Rendering
-
-    private struct Instance {
-        var model: simd_float4x4
-        var color: SIMD4<Float>
-        var params: SIMD4<Float>
-    }
-    private struct Uniforms {
-        var viewProj: simd_float4x4
-        var lightDir: SIMD4<Float>
-        var fillDir: SIMD4<Float>
-        var camPos: SIMD4<Float>
-    }
-
-    private func nodeMatrix(_ node: Node)
-        -> simd_float4x4 {
-        let cx = cos(node.eulerX)
-        let sx = sin(node.eulerX)
-        let cz = cos(node.eulerZ)
-        let sz = sin(node.eulerZ)
-        // T * Rx * Rz * S, column-major.
-        let s = node.scale
-        return simd_float4x4(columns: (
-            SIMD4(cz * s.x, cx * sz * s.x,
-                  sx * sz * s.x, 0),
-            SIMD4(-sz * s.y, cx * cz * s.y,
-                  sx * cz * s.y, 0),
-            SIMD4(0, -sx * s.z, cx * s.z, 0),
-            SIMD4(node.pos.x, node.pos.y,
-                  node.pos.z, 1)))
-    }
-
-    private func collectInstances(
-        _ node: Node, parent: simd_float4x4,
-        into groups: inout [Geo: [Instance]]
-    ) {
-        let world = simd_mul(parent, nodeMatrix(node))
-        if let geo = node.geo {
-            var color = matColor[node.mat]
-                ?? SIMD4(1, 0, 1, 1)
-            color.w *= node.alpha
-            var params = matParams[node.mat]
-                ?? SIMD4(0, 1, 0, 0)
-            if node.unlit { params.z = 1 }
-            groups[geo, default: []].append(Instance(
-                model: world, color: color,
-                params: params))
-        }
-        for child in node.children {
-            collectInstances(child, parent: world,
-                             into: &groups)
-        }
-    }
-
-    private func viewProjMatrix() -> simd_float4x4 {
-        let dist = Float(worldH / 2)
-            / tan(Float(17) * Float.pi / 180)
-        let eye = SIMD3<Float>(
-            0, Float(worldH * 0.045), dist)
-        let forward = simd_normalize(-eye)
-        let right = simd_normalize(simd_cross(
-            forward, SIMD3<Float>(0, 1, 0)))
-        let up = simd_cross(right, forward)
-        let view = simd_float4x4(columns: (
-            SIMD4(right.x, up.x, -forward.x, 0),
-            SIMD4(right.y, up.y, -forward.y, 0),
-            SIMD4(right.z, up.z, -forward.z, 0),
-            SIMD4(-simd_dot(right, eye),
-                  -simd_dot(up, eye),
-                  simd_dot(forward, eye), 1)))
-        let aspect = Float(worldW / max(worldH, 1))
-        let f = 1 / tan(Float(17) * Float.pi / 180)
-        let near: Float = 20
-        let far: Float = 1600
-        let proj = simd_float4x4(columns: (
-            SIMD4(f / aspect, 0, 0, 0),
-            SIMD4(0, f, 0, 0),
-            SIMD4(0, 0, far / (near - far), -1),
-            SIMD4(0, 0,
-                  near * far / (near - far), 0)))
-        return simd_mul(proj, view)
-    }
-
-    private func render() {
-        guard isViable, let device, let queue,
-              let pipeline, let depthState,
-              let drawable = metalLayer.nextDrawable()
-        else { return }
-        let size = drawable.texture
-        if depthTexture == nil
-            || depthTexture?.width != size.width
-            || depthTexture?.height != size.height {
-            let ddesc = MTLTextureDescriptor
-                .texture2DDescriptor(
-                    pixelFormat: .depth16Unorm,
-                    width: size.width,
-                    height: size.height,
-                    mipmapped: false)
-            ddesc.usage = .renderTarget
-            ddesc.storageMode = .private
-            depthTexture = device
-                .makeTexture(descriptor: ddesc)
-        }
-        guard let depthTexture else { return }
-        var groups: [Geo: [Instance]] = [:]
-        collectInstances(
-            root,
-            parent: matrix_identity_float4x4,
-            into: &groups)
-        let total = groups.values
-            .reduce(0) { $0 + $1.count }
-        guard total <= 512 else { return }
-
-        frameSemaphore.wait()
-        let slot = instanceSlot
-        instanceSlot = (instanceSlot + 1)
-            % instanceBuffers.count
-        let instanceBuffer = instanceBuffers[slot]
-        var offset = 0
-        var draws: [(Geo, Int, Int)] = []
-        for geo in Geo.allCases {
-            guard let instances = groups[geo],
-                  !instances.isEmpty else { continue }
-            let bytes = instances.count * 96
-            instances.withUnsafeBytes { raw in
-                instanceBuffer.contents()
-                    .advanced(by: offset)
-                    .copyMemory(
-                        from: raw.baseAddress!,
-                        byteCount: bytes)
-            }
-            draws.append((geo, offset, instances.count))
-            offset += bytes
-        }
-
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture =
-            drawable.texture
-        pass.colorAttachments[0].loadAction = .clear
-        pass.colorAttachments[0].clearColor =
-            MTLClearColor(red: 0, green: 0,
-                          blue: 0, alpha: 0)
-        pass.colorAttachments[0].storeAction = .store
-        pass.depthAttachment.texture = depthTexture
-        pass.depthAttachment.loadAction = .clear
-        pass.depthAttachment.clearDepth = 1
-        pass.depthAttachment.storeAction = .dontCare
-
-        guard let cmd = queue.makeCommandBuffer(),
-              let enc = cmd
-                .makeRenderCommandEncoder(
-                    descriptor: pass)
-        else {
-            frameSemaphore.signal()
-            return
-        }
-        enc.setRenderPipelineState(pipeline)
-        enc.setDepthStencilState(depthState)
-        enc.setCullMode(.none)
-        let dist = Float(worldH / 2)
-            / tan(Float(17) * Float.pi / 180)
-        var uniforms = Uniforms(
-            viewProj: viewProjMatrix(),
-            lightDir: SIMD4(
-                simd_normalize(
-                    SIMD3<Float>(-70, 110, 460)),
-                keyIntensity),
-            fillDir: SIMD4(
-                simd_normalize(
-                    SIMD3<Float>(180, -40, 380)),
-                0.26),
-            camPos: SIMD4(
-                0, Float(worldH * 0.045), dist,
-                ambient))
-        enc.setVertexBytes(
-            &uniforms, length: MemoryLayout<Uniforms>
-                .stride, index: 2)
-        enc.setFragmentBytes(
-            &uniforms, length: MemoryLayout<Uniforms>
-                .stride, index: 2)
-        for (geo, byteOffset, count) in draws {
-            guard let vb = vertexBuffers[geo],
-                  let ib = indexBuffers[geo],
-                  let indexCount = indexCounts[geo]
-            else { continue }
-            enc.setVertexBuffer(vb, offset: 0, index: 0)
-            enc.setVertexBuffer(
-                instanceBuffer, offset: byteOffset,
-                index: 1)
-            enc.drawIndexedPrimitives(
-                type: .triangle,
-                indexCount: indexCount,
-                indexType: .uint16,
-                indexBuffer: ib,
-                indexBufferOffset: 0,
-                instanceCount: count)
-        }
-        enc.endEncoding()
-        let sem = frameSemaphore
-        cmd.addCompletedHandler { _ in sem.signal() }
-        cmd.present(drawable)
-        cmd.commit()
-        if !firstFrameLogged {
-            firstFrameLogged = true
-            PerfLog.recordLifecycle(
-                "typewriter3dFirstFrame")
-        }
-    }
-
-    // MARK: - Unit geometry
-
-    private struct Vertex {
-        var pos: SIMD3<Float>
-        var normal: SIMD3<Float>
-    }
-
-    private func buildGeometryBuffers(
-        device: MTLDevice
-    ) {
-        for geo in Geo.allCases {
-            let (verts, indices) = Self.geometry(geo)
-            guard let vb = device.makeBuffer(
-                    bytes: verts,
-                    length: verts.count * 32,
-                    options: .storageModeShared),
-                  let ib = device.makeBuffer(
-                    bytes: indices,
-                    length: indices.count * 2,
-                    options: .storageModeShared)
-            else { continue }
-            vertexBuffers[geo] = vb
-            indexBuffers[geo] = ib
-            indexCounts[geo] = indices.count
-        }
-    }
-
-    private static func geometry(
-        _ geo: Geo
-    ) -> ([Vertex], [UInt16]) {
-        var verts: [Vertex] = []
-        var indices: [UInt16] = []
-        func add(_ p: SIMD3<Float>,
-                 _ n: SIMD3<Float>) -> UInt16 {
-            verts.append(Vertex(pos: p, normal: n))
-            return UInt16(verts.count - 1)
-        }
-        func tri(_ a: UInt16, _ b: UInt16,
-                 _ c: UInt16) {
-            indices.append(contentsOf: [a, b, c])
-        }
-        func quad(_ a: UInt16, _ b: UInt16,
-                  _ c: UInt16, _ d: UInt16) {
-            tri(a, b, c)
-            tri(a, c, d)
-        }
-        switch geo {
-        case .cylinder:
-            // Unit radius, unit height, axis Y.
-            let seg = 12
-            var top: [UInt16] = []
-            var bottom: [UInt16] = []
-            for i in 0...seg {
-                let a = Float(i) / Float(seg)
-                    * 2 * Float.pi
-                let n = SIMD3<Float>(cos(a), 0, sin(a))
-                top.append(add(
-                    SIMD3(n.x, 0.5, n.z), n))
-                bottom.append(add(
-                    SIMD3(n.x, -0.5, n.z), n))
-            }
-            for i in 0..<seg {
-                quad(bottom[i], bottom[i + 1],
-                     top[i + 1], top[i])
-            }
-            let tc = add(SIMD3(0, 0.5, 0),
-                         SIMD3(0, 1, 0))
-            let bc = add(SIMD3(0, -0.5, 0),
-                         SIMD3(0, -1, 0))
-            for i in 0..<seg {
-                tri(tc, top[i], top[i + 1])
-                tri(bc, bottom[i + 1], bottom[i])
-            }
-        case .sphere:
-            let lat = 12
-            let lon = 16
-            var grid: [[UInt16]] = []
-            for i in 0...lat {
-                let phi = Float(i) / Float(lat)
-                    * Float.pi
-                var row: [UInt16] = []
-                for j in 0...lon {
-                    let theta = Float(j) / Float(lon)
-                        * 2 * Float.pi
-                    let p = SIMD3<Float>(
-                        sin(phi) * cos(theta),
-                        cos(phi),
-                        sin(phi) * sin(theta))
-                    row.append(add(p, p))
-                }
-                grid.append(row)
-            }
-            for i in 0..<lat {
-                for j in 0..<lon {
-                    quad(grid[i][j], grid[i][j + 1],
-                         grid[i + 1][j + 1],
-                         grid[i + 1][j])
-                }
-            }
-        case .torus:
-            // Ring radius 1 in XZ plane, pipe 0.2.
-            let ringSeg = 20
-            let pipeSeg = 8
-            var grid: [[UInt16]] = []
-            for i in 0...ringSeg {
-                let a = Float(i) / Float(ringSeg)
-                    * 2 * Float.pi
-                let centre = SIMD3<Float>(
-                    cos(a), 0, sin(a))
-                var row: [UInt16] = []
-                for j in 0...pipeSeg {
-                    let b = Float(j) / Float(pipeSeg)
-                        * 2 * Float.pi
-                    let n = SIMD3<Float>(
-                        cos(b) * cos(a), sin(b),
-                        cos(b) * sin(a))
-                    row.append(add(
-                        centre + n * 0.2, n))
-                }
-                grid.append(row)
-            }
-            for i in 0..<ringSeg {
-                for j in 0..<pipeSeg {
-                    quad(grid[i][j], grid[i][j + 1],
-                         grid[i + 1][j + 1],
-                         grid[i + 1][j])
-                }
-            }
-        case .box:
-            let faces: [(SIMD3<Float>,
-                         [SIMD3<Float>])] = [
-                (SIMD3(0, 0, 1),
-                 [SIMD3(-0.5, -0.5, 0.5),
-                  SIMD3(0.5, -0.5, 0.5),
-                  SIMD3(0.5, 0.5, 0.5),
-                  SIMD3(-0.5, 0.5, 0.5)]),
-                (SIMD3(0, 0, -1),
-                 [SIMD3(0.5, -0.5, -0.5),
-                  SIMD3(-0.5, -0.5, -0.5),
-                  SIMD3(-0.5, 0.5, -0.5),
-                  SIMD3(0.5, 0.5, -0.5)]),
-                (SIMD3(1, 0, 0),
-                 [SIMD3(0.5, -0.5, 0.5),
-                  SIMD3(0.5, -0.5, -0.5),
-                  SIMD3(0.5, 0.5, -0.5),
-                  SIMD3(0.5, 0.5, 0.5)]),
-                (SIMD3(-1, 0, 0),
-                 [SIMD3(-0.5, -0.5, -0.5),
-                  SIMD3(-0.5, -0.5, 0.5),
-                  SIMD3(-0.5, 0.5, 0.5),
-                  SIMD3(-0.5, 0.5, -0.5)]),
-                (SIMD3(0, 1, 0),
-                 [SIMD3(-0.5, 0.5, 0.5),
-                  SIMD3(0.5, 0.5, 0.5),
-                  SIMD3(0.5, 0.5, -0.5),
-                  SIMD3(-0.5, 0.5, -0.5)]),
-                (SIMD3(0, -1, 0),
-                 [SIMD3(-0.5, -0.5, -0.5),
-                  SIMD3(0.5, -0.5, -0.5),
-                  SIMD3(0.5, -0.5, 0.5),
-                  SIMD3(-0.5, -0.5, 0.5)]),
-            ]
-            for (normal, corners) in faces {
-                let ids = corners.map {
-                    add($0, normal)
-                }
-                quad(ids[0], ids[1], ids[2], ids[3])
-            }
-        case .disc:
-            let seg = 24
-            let centre = add(SIMD3(0, 0, 0),
-                             SIMD3(0, 0, 1))
-            var rim: [UInt16] = []
-            for i in 0...seg {
-                let a = Float(i) / Float(seg)
-                    * 2 * Float.pi
-                rim.append(add(
-                    SIMD3(cos(a), sin(a), 0),
-                    SIMD3(0, 0, 1)))
-            }
-            for i in 0..<seg {
-                tri(centre, rim[i], rim[i + 1])
-            }
-        }
-        return (verts, indices)
-    }
-
-    private static let shaderSource = """
-    #include <metal_stdlib>
-    using namespace metal;
-
-    struct VertexIn {
-        float3 pos [[attribute(0)]];
-        float3 normal [[attribute(1)]];
-    };
-    struct Instance {
-        float4x4 model;
-        float4 color;
-        float4 params;
-    };
-    struct Uniforms {
-        float4x4 viewProj;
-        float4 lightDir;
-        float4 fillDir;
-        float4 camPos;
-    };
-    struct VertexOut {
-        float4 clip [[position]];
-        float3 worldPos;
-        float3 normal;
-        float4 color;
-        float4 params;
-    };
-
-    vertex VertexOut twVertex(
-        VertexIn in [[stage_in]],
-        const device Instance *instances
-            [[buffer(1)]],
-        constant Uniforms &u [[buffer(2)]],
-        uint iid [[instance_id]])
-    {
-        Instance inst = instances[iid];
-        float4 world = inst.model
-            * float4(in.pos, 1.0);
-        VertexOut out;
-        out.clip = u.viewProj * world;
-        out.worldPos = world.xyz;
-        float3x3 nm = float3x3(
-            inst.model[0].xyz, inst.model[1].xyz,
-            inst.model[2].xyz);
-        out.normal = normalize(nm * in.normal);
-        out.color = inst.color;
-        out.params = inst.params;
-        return out;
-    }
-
-    fragment float4 twFragment(
-        VertexOut in [[stage_in]],
-        constant Uniforms &u [[buffer(2)]])
-    {
-        float alpha = in.color.a;
-        if (in.params.z > 0.5) {
-            return float4(in.color.rgb * alpha,
-                          alpha);
-        }
-        float3 n = normalize(in.normal);
-        float3 l = normalize(u.lightDir.xyz);
-        float3 fill = normalize(u.fillDir.xyz);
-        float3 v = normalize(
-            u.camPos.xyz - in.worldPos);
-        float diffuse = u.camPos.w
-            + u.lightDir.w
-                * max(dot(n, l), 0.0)
-            + u.fillDir.w
-                * max(dot(n, fill), 0.0);
-        float3 h = normalize(l + v);
-        float spec = in.params.x
-            * pow(max(dot(n, h), 0.0),
-                  in.params.y);
-        float3 rgb = in.color.rgb * diffuse
-            + spec;
-        return float4(rgb * alpha, alpha);
-    }
-    """
 }

@@ -133,13 +133,35 @@ enum KeyStyle {
     static var rodEdgeColor: UIColor {
         UIColor(white: 0, alpha: darkMode ? 0.55 : 0.45)
     }
-    /// Typewriter rod hook: the mechanism underlay
-    /// registers here to drive the pressed key's
-    /// linkage. leverOwner identifies the current
-    /// registrant so a torn-down panel cannot clear
-    /// a rebuilt panel's hook in its deinit.
-    static var leverPressed: ((UIView, Bool) -> Void)?
-    static var leverOwner: ObjectIdentifier?
+    /// Press observers for the 3D theme scenes:
+    /// the typewriter mechanism underlay and the
+    /// Christmas overlay both register here (they
+    /// coexist in the letters panel, each guards
+    /// on its own theme). Keyed by owner identity
+    /// so a torn-down panel cannot clear a rebuilt
+    /// panel's registration in its deinit. Covers
+    /// every KeyButton/DeleteKey highlight change,
+    /// space and bottom row included.
+    private static var pressObservers:
+        [ObjectIdentifier: (UIView, Bool) -> Void] = [:]
+    static func addPressObserver(
+        owner: ObjectIdentifier,
+        handler: @escaping (UIView, Bool) -> Void
+    ) {
+        pressObservers[owner] = handler
+    }
+    static func removePressObserver(
+        owner: ObjectIdentifier
+    ) {
+        pressObservers[owner] = nil
+    }
+    static func notifyPress(
+        _ key: UIView, pressed: Bool
+    ) {
+        for handler in pressObservers.values {
+            handler(key, pressed)
+        }
+    }
     /// Geometry param from the theme pack, else the
     /// built-in default (preview geometry).
     static func param(_ name: String,
@@ -491,8 +513,9 @@ final class TypewriterMechanismView: UIView {
         isUserInteractionEnabled = false
         backgroundColor = .clear
         contentMode = .redraw
-        KeyStyle.leverOwner = ObjectIdentifier(self)
-        KeyStyle.leverPressed = { [weak self] key, pressed in
+        KeyStyle.addPressObserver(
+            owner: ObjectIdentifier(self)
+        ) { [weak self] key, pressed in
             self?.setActive(key: key, pressed: pressed)
         }
     }
@@ -502,17 +525,15 @@ final class TypewriterMechanismView: UIView {
     }
 
     deinit {
-        // Only clear the hook if it still points at
-        // this instance; a rebuilt panel's mechanism
-        // may already have taken it over. The scene
-        // dies with the view tree on hide (no probe
+        // Unregister only our own press observer;
+        // a rebuilt panel's mechanism registers
+        // under its own identity. The scene dies
+        // with the view tree on hide (no probe
         // here: it would flood the lifecycle ring
         // every popup); pressure/theme teardowns
         // below are explicit and probed.
-        if KeyStyle.leverOwner == ObjectIdentifier(self) {
-            KeyStyle.leverPressed = nil
-            KeyStyle.leverOwner = nil
-        }
+        KeyStyle.removePressObserver(
+            owner: ObjectIdentifier(self))
     }
 
     /// Thin rod only (~1.5pt): pushed packs still
@@ -1089,6 +1110,18 @@ final class KeyButton: UIControl {
     private let glassView = makeGlassView()
     private let cap = TypewriterCapLayer()
     private var decor = KeyDecorLayers()
+    /// Set by the Christmas 3D overlay for keys
+    /// it covers: 3D snow/bulbs replace the 2D
+    /// decor snow/bulb on those keys (leaves,
+    /// frost and cat hat stay 2D). Cleared when
+    /// the scene tears down, restoring 2D.
+    var suppressSnowBulbDecor = false {
+        didSet {
+            if suppressSnowBulbDecor != oldValue {
+                refreshDecor()
+            }
+        }
+    }
 
     private let mainLabel = UILabel()
     private let altLabel = UILabel()
@@ -1254,7 +1287,8 @@ final class KeyButton: UIControl {
         decor.refresh(
             bounds: bounds,
             seedText: mainLabel.text ?? "",
-            chromeHidden: chromeHidden)
+            chromeHidden: chromeHidden,
+            suppressSnowBulb: suppressSnowBulbDecor)
     }
 
     private var shadowPathSize: CGSize = .zero
@@ -1327,7 +1361,7 @@ final class KeyButton: UIControl {
                 : (solidBackground ? keyBackground
                    : KeyStyle.capColor))
         }
-        KeyStyle.leverPressed?(self, highlighted)
+        KeyStyle.notifyPress(self, pressed: highlighted)
         decor.setLit(highlighted, animated: true)
         // Physical key travel: sink slightly and lose the drop shadow.
         // Shadow stays constant: toggling shadow opacity/offset per
@@ -1751,7 +1785,14 @@ final class DeleteKey: UIControl {
     private let glassView = makeGlassView()
     private let cap = TypewriterCapLayer()
     private var decor = KeyDecorLayers()
-
+    /// See KeyButton.suppressSnowBulbDecor.
+    var suppressSnowBulbDecor = false {
+        didSet {
+            if suppressSnowBulbDecor != oldValue {
+                refreshDecor()
+            }
+        }
+    }
 
     init() {
         super.init(frame: .zero)
@@ -1817,7 +1858,8 @@ final class DeleteKey: UIControl {
     func refreshDecor() {
         decor.refresh(
             bounds: bounds, seedText: "delete",
-            chromeHidden: false)
+            chromeHidden: false,
+            suppressSnowBulb: suppressSnowBulbDecor)
     }
 
     private var restingBackground: UIColor {
@@ -1872,7 +1914,7 @@ final class DeleteKey: UIControl {
                 ? KeyStyle.deletePressedColor
                 : KeyStyle.deleteCapColor)
         }
-        KeyStyle.leverPressed?(self, highlighted)
+        KeyStyle.notifyPress(self, pressed: highlighted)
         decor.setLit(highlighted, animated: false)
         KeyStyle.lift(self, pressed: highlighted)
     }
@@ -2162,7 +2204,8 @@ struct KeyDecorLayers {
 
     mutating func refresh(
         bounds: CGRect, seedText: String,
-        chromeHidden: Bool
+        chromeHidden: Bool,
+        suppressSnowBulb: Bool = false
     ) {
         var hash: UInt64 = 1469598103934665603
         for byte in seedText.utf8 {
@@ -2172,7 +2215,7 @@ struct KeyDecorLayers {
         hash ^= UInt64(bounds.width.rounded())
             &* 2654435761
         let next = KeyStyle.hasDecor
-            ? "\(KeyStyle.theme)|\(KeyStyle.palette?.version ?? "")|\(KeyStyle.darkMode)|\(bounds.width)|\(bounds.height)|\(hash)"
+            ? "\(KeyStyle.theme)|\(KeyStyle.palette?.version ?? "")|\(KeyStyle.darkMode)|\(bounds.width)|\(bounds.height)|\(hash)|\(suppressSnowBulb)"
             : ""
         guard next != signature else { return }
         signature = next
@@ -2185,7 +2228,8 @@ struct KeyDecorLayers {
             bulb: bulbLayer, detail: bulbDetailLayer,
             shards: snowShardLayers, glow: bulbGlow,
             bounds: bounds, seed: hash,
-            chromeHidden: chromeHidden)
+            chromeHidden: chromeHidden,
+            suppressSnowBulb: suppressSnowBulb)
     }
 
     /// Press effect (user 2026-12-30): night
@@ -2362,7 +2406,8 @@ enum ThemeDecorRenderer {
         shards: [CAShapeLayer],
         glow: CAGradientLayer,
         bounds: CGRect, seed: UInt64,
-        chromeHidden: Bool
+        chromeHidden: Bool,
+        suppressSnowBulb: Bool = false
     ) {
         decor.isHidden = true
         shade.isHidden = true
@@ -2399,7 +2444,8 @@ enum ThemeDecorRenderer {
                 frost.isHidden = false
             }
         }
-        if let snow = KeyStyle.decor("snow"),
+        if !suppressSnowBulb,
+           let snow = KeyStyle.decor("snow"),
            snow.showsIn(dark: dark, defaultMode: 0),
            rng.next() < snow.param("density", 0.62) {
             let pile = snowPaths(
@@ -2531,7 +2577,8 @@ enum ThemeDecorRenderer {
             leavesLight.lineCap = .round
             leavesLight.isHidden = sprigs.light == nil
         }
-        if let element = KeyStyle.decor("bulb"),
+        if !suppressSnowBulb,
+           let element = KeyStyle.decor("bulb"),
            element.showsIn(dark: dark, defaultMode: 1) {
             // Per-key random hue over the full
             // colour wheel (user 2026-12-31), not

@@ -600,13 +600,13 @@ extension KeyboardViewController {
             }
             Engine.shared.clearCaches()
             LibimeBridge.shared.clearCaches()
-            // Typewriter 3D linkage is decoration:
-            // shed the Metal scene under pressure
-            // (2D static rods carry the theme, rebuild
-            // suppressed 60s). Hide needs no branch:
-            // viewWillDisappear tears the whole tree
-            // down, scene included.
-            teardownTypewriterScene()
+            // 3D theme scenes are decoration: shed
+            // the Metal scenes under pressure (2D
+            // static rods / decor carry the themes,
+            // rebuild suppressed 60s). Hide needs
+            // no branch: viewWillDisappear tears
+            // the whole tree down, scenes included.
+            teardownThemeScenes()
             // Pressure release: no immediate reload (its
             // load peak would land while memory is short).
             VimeMLReranker.shared.release(cooldown: 60)
@@ -672,16 +672,20 @@ extension KeyboardViewController {
         ArenaRelief.boundary()
     }
 
-    /// Find the letters panel's typewriter mechanism
-    /// (same tree-walk shape as applyKeyStyleToTree)
-    /// and shed its 3D scene. Never force-load the
-    /// view from a pressure callback.
-    private func teardownTypewriterScene() {
+    /// Find the letters panel's 3D theme scenes
+    /// (typewriter mechanism, Christmas overlay;
+    /// same tree-walk shape as applyKeyStyleToTree)
+    /// and shed them. Never force-load the view
+    /// from a pressure callback.
+    private func teardownThemeScenes() {
         guard viewTreeBuilt else { return }
         func walk(_ view: UIView) {
             if let mechanism = view
                 as? TypewriterMechanismView {
                 mechanism.teardownForMemoryPressure()
+            } else if let christmas = view
+                as? ChristmasSceneView {
+                christmas.teardownForMemoryPressure()
             }
             view.subviews.forEach(walk)
         }

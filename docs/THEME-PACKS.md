@@ -33,6 +33,11 @@
 - `mechanism: typewriter` 的连杆是真 3D：自写 Metal 场景（`Keyboard/TypewriterMetal.swift`，实例化单位几何+Blinn 光照）在键帽下层，type-basket 扇形布局（2026-12-31 用户改向，推翻 17 根共享杆）：每个字母键+shift+删除各有一根自己的连杆（约 28 根），从键帽后杆脚经行间缝隙铰链分段、扇形收拢到顶部它自己的孔（孔排收在 W–O 中间带、孔距约 0.26 键距、rim 直径约 8.2pt 不重叠，孔位顺序与键位左右顺序一致不交叉）；底栏功能键只留杆段不占孔，空格走两组弹簧铰链。按下哪键抬哪根：杆脚下压后退、铰链段脚先头后相位滞后递进弯曲、顶段滑出使杆头朝屏幕外 Z 轴抬出孔（透视放大+投影加深），按下 0.17s 柔和曲线带轻微过冲，松手弹簧回弹；空格按下两组弹簧真压缩（圈高收紧+支架下压）。活动杆永不画到键帽前面（场景整层在键帽下），不靠变粗/变色/横移装动作。键帽、字形、触控几何不变。旧包 `hairpinStart`/`hairpinSpacing` 参数不再读取，带了也不影响布局。
 - 内存：SceneKit 原型真机探针实测增量 +27–32MB（2026-12-31 日志：37.3→69.7MB、37.5→64.5MB，mallocInUse 只涨约 2MB，涨的是框架/GPU/IOSurface），超 >20MB 门，已整套换自写轻量 Metal：contentsScale 2、双 drawable、depth16、无 MSAA、无 shadow map（后平面影子几何）、实例缓冲几百实例，目标增量 <8MB。场景仅打字机主题激活时懒建，静止停渲染（动画期间才 CADisplayLink），PerfLog 探针 `typewriter3dBuildStart` / `typewriter3dFirstFrame` / `typewriter3dTeardown` 同名同口径复测。切走主题、内存警告/压力（`trimMemory(full:true)`）完整拆除并抑制重建 60 秒；隐藏拆树场景随之销毁；avail≤56MB、冷却期或 Metal/shader 初始化失败回退 2D 静态绘制（扇形连杆+孔+铰链点，弹簧静态），参数口径与 3D 一致。
 - 主题包仍只带数据：palette/params 照常驱动 3D 材质颜色与几何参数，包格式不变。
+- 渲染器已抽共享件 `Keyboard/MetalScene.swift`（实例化单位几何+Blinn 管线+静止停渲染+拆除），打字机与圣诞共用，不平行再写一套。
+
+## 圣诞真 3D（2026-12-31，用户拍板）
+
+- decor 含 `snow`/`bulb` 的主题（圣诞内置包或同元素推送包）在全键盘+九宫格字母面板上由真 3D 接管雪/灯：覆盖层在键帽之上（不吃触摸），白天雪堆真堆键帽顶沿（种子稳定、density/thickness 仍由包参数驱动）、按下粒子溅开+雪堆下沉、松手平滑重新积起；夜间每键彩灯真发光体+软光晕，按下整键盘光波按距离逐环扩散衰减（中间强度）。`leaves`/冻裂/`catHat`/`expandIcon`/四键糖果图案继续 2D decor；3D 激活时覆盖到的键抑制 2D 雪/灯防双画，数字/符号面板保留 2D。探针 `christmas3dBuildStart`/`christmas3dFirstFrame`/`christmas3dTeardown`，目标增量 <8MB；切主题/内存压力拆除+60 秒冷却，avail≤56MB 或 Metal 失败回退 2D decor 全量。
 
 ## 流程
 1. App 主题页打开时拉 manifest（绕本地缓存），列出 theme-pack 卡片（一行两个，预览图缩小），卡片下有明确按钮：未装「下载」、有新版「更新到 x」、最新「已是最新」、清单没拉到「检查更新（重试）」（用户 2026-12-30 亲定，不自动下载）。点卡片只切换已装主题，未装的提示先点下载。内置复古打字机卡片必须挂远程条目——2026-12-30 真机推 v4 没变化，根源就是该卡 entry 为 nil、远程行又被过滤。墨绿打字机未经用户批准推送，已于 2026-12-30 从服务器 manifest 撤下，不得再推未经批准的主题。
