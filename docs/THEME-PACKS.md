@@ -26,12 +26,12 @@
 ```
 - `mechanism` 选内置渲染器：`typewriter`（圆键帽+连杆）/ `glass`（默认键帽换色）。主题包只带数据不带代码；新形状/新动效仍需发版加渲染器。
 - palette 键：body/cap/glyph/metal/rod/holeRod/wall/delete，夜间变体加 `Dark` 后缀，缺失时夜间沿用白天值，未给的键用内置配色。`holeRod` 是洞内那段杆的亮钢色（深色杆画在黑洞上会糊成粗黑胶囊，2026-12-30 真机截图）。
-- `params` 几何参数（数字，0–100，缺失用内置预览值，2026-12-30 按效果图逐项量）：`rodWidth`1.5（细杆，代码钳制≤1.6，旧包粗杆值忽略）、`hairpinStart`1.46/`hairpinSpacing`0.38（首杆位置/杆距，键距倍数，2026-12-30 按清楚参考图逐像素量：17 根在 W–O 中间带、顶部一排孔（杆头在孔内，2026-12-31 用户定：孔不是回环；按下 Z 轴抬起放大+影子加深，不左右摆））、`topInset`34（顶排上方孔排区）、`bottomInset`44（空格弹簧区；按效果图比例行距约44pt、帽径约36pt，效果图行距约43pt/帽径约35.5pt）、`rowSpacing`8、`capGrow`0/`capShrink`2、`capHeight`36、`shadowOffsetY`4/`shadowRadius`6/`shadowOpacity`32/`shadowOpacityDark`45（键帽投影偏移/模糊半径 pt、不透明度百分比，按下按比例收影，2026-12-30 参数化）、`wallOffset`1.8（键帽侧壁厚度）。连杆/键帽/行距尺寸位置由此走推送，不再写死；新形状仍需发版。
+- `params` 几何参数（数字，0–100，缺失用内置预览值，2026-12-30 按效果图逐项量）：`rodWidth`1.5（细杆，代码钳制≤1.6，旧包粗杆值忽略）、`hairpinStart`/`hairpinSpacing` 已废弃不读（2026-12-31 扇形布局后孔位由 W–O 带宽和连杆数算，旧包带了忽略；顶部一排孔、杆头在孔内，孔不是回环，按下 Z 轴抬起放大+影子加深，不左右摆）、`topInset`34（顶排上方孔排区）、`bottomInset`44（空格弹簧区；按效果图比例行距约44pt、帽径约36pt，效果图行距约43pt/帽径约35.5pt）、`rowSpacing`8、`capGrow`0/`capShrink`2、`capHeight`36、`shadowOffsetY`4/`shadowRadius`6/`shadowOpacity`32/`shadowOpacityDark`45（键帽投影偏移/模糊半径 pt、不透明度百分比，按下按比例收影，2026-12-30 参数化）、`wallOffset`1.8（键帽侧壁厚度）。连杆/键帽/行距尺寸位置由此走推送，不再写死；新形状仍需发版。
 
 ## 打字机连杆引擎（2026-12-31，用户亲定加引擎）
 
-- `mechanism: typewriter` 的连杆是真 3D：SceneKit 场景（`Keyboard/TypewriterScene.swift`）在键帽下层，17 根主杆（W–O 中间带，`hairpinStart`/`hairpinSpacing` 口径不变）顶部是孔（深色孔腔+金属 rim，杆头钢球坐在孔内）；每键一根键下杆段在键帽后（含 shift/删除/边缘键，空格走两组弹簧铰链）。按下：最近一根主杆绕底部水平轴转动、杆头朝屏幕外 Z 轴抬出孔（透视放大+投影加深）并上移，键下段同步下压后退；松手弹簧回弹带小过冲。活动杆永不画到键帽前面（场景整层在键帽下），不靠变粗/变色/横移装动作。键帽、字形、触控几何不变。
-- 内存：场景仅打字机主题激活时懒建，静止停渲染、无物理/纹理、几何材质共享、MSAA 2x、投影图 1024。PerfLog 生命周期探针 `typewriter3dBuildStart` / `typewriter3dFirstFrame` / `typewriter3dTeardown` 量增量与回落（真机判：增量≤15MB 继续 SceneKit，>20MB 转自写 Metal）。切走主题、内存警告/压力（`trimMemory(full:true)`）完整拆除场景并抑制重建 60 秒；隐藏时整棵视图树拆除、场景随之销毁，下次弹出重建。avail≤56MB 或冷却期内回退 2D 静态杆/孔/弹簧绘制（无活动覆盖层），参数口径与 3D 一致。
+- `mechanism: typewriter` 的连杆是真 3D：自写 Metal 场景（`Keyboard/TypewriterMetal.swift`，实例化单位几何+Blinn 光照）在键帽下层，type-basket 扇形布局（2026-12-31 用户改向，推翻 17 根共享杆）：每个字母键+shift+删除各有一根自己的连杆（约 28 根），从键帽后杆脚经行间缝隙铰链分段、扇形收拢到顶部它自己的孔（孔排收在 W–O 中间带、孔距约 0.26 键距、rim 直径约 8.2pt 不重叠，孔位顺序与键位左右顺序一致不交叉）；底栏功能键只留杆段不占孔，空格走两组弹簧铰链。按下哪键抬哪根：杆脚下压后退、铰链段脚先头后相位滞后递进弯曲、顶段滑出使杆头朝屏幕外 Z 轴抬出孔（透视放大+投影加深），按下 0.17s 柔和曲线带轻微过冲，松手弹簧回弹；空格按下两组弹簧真压缩（圈高收紧+支架下压）。活动杆永不画到键帽前面（场景整层在键帽下），不靠变粗/变色/横移装动作。键帽、字形、触控几何不变。旧包 `hairpinStart`/`hairpinSpacing` 参数不再读取，带了也不影响布局。
+- 内存：SceneKit 原型真机探针实测增量 +27–32MB（2026-12-31 日志：37.3→69.7MB、37.5→64.5MB，mallocInUse 只涨约 2MB，涨的是框架/GPU/IOSurface），超 >20MB 门，已整套换自写轻量 Metal：contentsScale 2、双 drawable、depth16、无 MSAA、无 shadow map（后平面影子几何）、实例缓冲几百实例，目标增量 <8MB。场景仅打字机主题激活时懒建，静止停渲染（动画期间才 CADisplayLink），PerfLog 探针 `typewriter3dBuildStart` / `typewriter3dFirstFrame` / `typewriter3dTeardown` 同名同口径复测。切走主题、内存警告/压力（`trimMemory(full:true)`）完整拆除并抑制重建 60 秒；隐藏拆树场景随之销毁；avail≤56MB、冷却期或 Metal/shader 初始化失败回退 2D 静态绘制（扇形连杆+孔+铰链点，弹簧静态），参数口径与 3D 一致。
 - 主题包仍只带数据：palette/params 照常驱动 3D 材质颜色与几何参数，包格式不变。
 
 ## 流程

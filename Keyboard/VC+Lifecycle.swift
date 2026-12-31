@@ -601,7 +601,7 @@ extension KeyboardViewController {
             Engine.shared.clearCaches()
             LibimeBridge.shared.clearCaches()
             // Typewriter 3D linkage is decoration:
-            // shed the SceneKit scene under pressure
+            // shed the Metal scene under pressure
             // (2D static rods carry the theme, rebuild
             // suppressed 60s). Hide needs no branch:
             // viewWillDisappear tears the whole tree
