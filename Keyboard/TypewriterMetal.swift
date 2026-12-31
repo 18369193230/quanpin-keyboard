@@ -377,8 +377,25 @@ final class TypewriterMetalEngine {
         // wedge that stopped Q).
         let index: Int?
         if pressed {
+            // Geometry fallback (user
+            // 2027-01-01: Q rod still dead
+            // while W/A move the same strip):
+            // a press with no built link
+            // drives the nearest strip by
+            // frame, so no key can silently
+            // miss its rod.
             index = keyLinks[id]?.stripIndex
                 ?? keyStripIndex[id]
+                ?? TypewriterLeverMath
+                    .nearestCombIndex(
+                        x: Double(frame.midX),
+                        centers: stripCenters
+                            .map { Double($0) })
+            if keyLinks[id] == nil,
+               keyStripIndex[id] == nil {
+                PerfLog.recordCounter(
+                    "twPressNoLink")
+            }
             keyStrip[id] = index
         } else {
             index = keyStrip.removeValue(
@@ -757,16 +774,14 @@ final class TypewriterMetalEngine {
             pivotY: Double(layout.pivotY),
             hingeY: Double(layout.hingeY))
 
-        // Slots first (behind everything): dark
-        // vertical ellipses taller than the
-        // strip heads resting in front. Bottom
-        // pinned 9.7 below the (unraised)
-        // head top, so the hole keeps its
-        // raised position, 25 height
-        // (slimmer rods/holes, user
-        // 2026-12-31).
+        // Slots first (behind everything):
+        // narrow dark vertical slots like the
+        // reference photo (user 2027-01-01:
+        // only the slot changes, layout and
+        // rod heads untouched): 5.8 wide,
+        // 20 tall, top anchored as before.
         let slotH = layout.stripTopY
-            - layout.slotTopY + 9.7
+            - layout.slotTopY + 4.7
         for cx in stripCenters {
             // Machined steel rim just behind the
             // slot disc: separates hole from body
@@ -787,7 +802,7 @@ final class TypewriterMetalEngine {
                 wy(layout.slotTopY + slotH / 2),
                 -12.5)
             rim.scale = SIMD3(
-                5.6, Float(slotH / 2) + 0.8, 1)
+                3.5, Float(slotH / 2) + 0.6, 1)
                 * backFactor(z: -12.5)
             rim.shade = .discAA
             let slot = root.add(
@@ -798,7 +813,7 @@ final class TypewriterMetalEngine {
                 wy(layout.slotTopY + slotH / 2),
                 -12)
             slot.scale = SIMD3(
-                4.75, Float(slotH / 2), 1)
+                2.9, Float(slotH / 2), 1)
                 * backFactor(z: -12)
             slot.shade = .discAA
             // Soft shadow strip on the back

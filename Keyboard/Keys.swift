@@ -90,18 +90,19 @@ enum KeyStyle {
                       blue: 0.74, alpha: 1)
     }
     static var metalColor: UIColor {
-        // Day base lifted with the rod
-        // (user 2026-12-31: day linkage too
-        // black). A pushed pack's metal
-        // (#9A9C9E, 0.60) already sits above
-        // this floor, so the lift lands
-        // whether or not a pack is up;
-        // night branch untouched.
-        themed("metal", darkMode
-            ? UIColor(red: 0.52, green: 0.535,
-                      blue: 0.565, alpha: 1)
-            : UIColor(red: 0.52, green: 0.535,
-                      blue: 0.56, alpha: 1))
+        // Day gunmetal like the reference
+        // photo (user 2027-01-01), hardcoded
+        // so a pushed pack's pale metal
+        // cannot wash it out; night keeps
+        // the themed value.
+        darkMode
+            ? themed("metal",
+                     UIColor(red: 0.52,
+                             green: 0.535,
+                             blue: 0.565,
+                             alpha: 1))
+            : UIColor(red: 0.32, green: 0.335,
+                      blue: 0.36, alpha: 1)
     }
     static var metalLightColor: UIColor {
         darkMode
@@ -119,11 +120,11 @@ enum KeyStyle {
     /// drawn as geometry in 3D and strokes in
     /// 2D) carry the metal read, so the base
     /// itself must not go pale or black. Day
-    /// base lifted 0.45->0.52 (user
-    /// 2026-12-31: day linkage too black;
-    /// diffuse-rendered ~0.68 against the
-    /// ~0.91 body, short of the ~0.71
-    /// washout). Night base is a touch
+    /// day base set 0.32 gunmetal (user
+    /// 2027-01-01: reference-photo metal;
+    /// dark steel base, bright highlight
+    /// band, near-black edge). Night
+    /// base is a touch
     /// lighter/bluer to read against the
     /// charcoal body. Do not take
     /// the pack's rodDark here -- the pushed
@@ -133,8 +134,8 @@ enum KeyStyle {
         darkMode
             ? UIColor(red: 0.50, green: 0.52,
                       blue: 0.55, alpha: 1)
-            : UIColor(red: 0.52, green: 0.535,
-                      blue: 0.56, alpha: 1)
+            : UIColor(red: 0.32, green: 0.335,
+                      blue: 0.36, alpha: 1)
     }
     /// Rod cylinder shading (user 2026-12-31:
     /// linkage must read as metal): a bright
@@ -146,15 +147,15 @@ enum KeyStyle {
         darkMode
             ? UIColor(red: 0.68, green: 0.70,
                       blue: 0.74, alpha: 0.50)
-            : UIColor(red: 0.66, green: 0.68,
-                      blue: 0.71, alpha: 0.55)
+            : UIColor(red: 0.75, green: 0.77,
+                      blue: 0.80, alpha: 0.55)
     }
     static var rodEdgeColor: UIColor {
         darkMode
             ? UIColor(red: 0.30, green: 0.31,
                       blue: 0.34, alpha: 0.50)
-            : UIColor(red: 0.34, green: 0.35,
-                      blue: 0.38, alpha: 0.45)
+            : UIColor(red: 0.15, green: 0.155,
+                      blue: 0.17, alpha: 0.45)
     }
     /// Press observers for the 3D theme scenes:
     /// the typewriter mechanism underlay and the
@@ -239,8 +240,8 @@ enum KeyStyle {
         darkMode
             ? UIColor(red: 0.52, green: 0.545,
                       blue: 0.58, alpha: 1)
-            : UIColor(red: 0.52, green: 0.535,
-                      blue: 0.56, alpha: 1)
+            : UIColor(red: 0.32, green: 0.335,
+                      blue: 0.36, alpha: 1)
     }
     static var glyphColor: UIColor {
         themed("glyph", darkMode
@@ -956,22 +957,18 @@ final class TypewriterMechanismView: UIView {
                 count: TypewriterLeverMath.combCount,
                 bandStart: Double(bandStart),
                 bandEnd: Double(bandEnd))
-        // Slot holes behind the strip heads:
-        // dark vertical ellipses, taller than
-        // the heads resting in front. Bottom
-        // pinned 9.7 below the (unraised)
-        // head top, so the hole keeps its
-        // raised position, 25 height
-        // (slimmer rods/holes, user
-        // 2026-12-31).
-        let slotH = stripTopY - slotTopY + 9.7
+        // Narrow dark slots behind the strip
+        // heads, reference-photo style (user
+        // 2027-01-01: only the slot changes):
+        // 5.8 wide, 20 tall, top anchored.
+        let slotH = stripTopY - slotTopY + 4.7
         for center in centers {
             let cx = CGFloat(center)
             let slot = UIBezierPath(
                 roundedRect: CGRect(
-                    x: cx - 4.75, y: slotTopY,
-                    width: 9.5, height: slotH),
-                cornerRadius: 4.75)
+                    x: cx - 2.9, y: slotTopY,
+                    width: 5.8, height: slotH),
+                cornerRadius: 2.9)
             (KeyStyle.darkMode
                 ? UIColor(red: 0.08, green: 0.085,
                           blue: 0.095, alpha: 1)
