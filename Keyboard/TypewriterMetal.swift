@@ -31,9 +31,13 @@ struct TypewriterSceneLayout {
 /// under the round cap, key stem, U-fork
 /// hinge (two prongs + bridge) on a pivot
 /// pin, return spring (stacked coil rings),
-/// pull link with riveted ends, hammer arm
-/// + hammer head on a base bracket with
-/// rivets. The space bar runs two assemblies
+/// pull link, hammer arm + hammer head on
+/// a base bracket. Parts are sized to read
+/// at a glance in the row gap (1.0.143 was
+/// all-black unreadable lumps on device:
+/// parts too small, steel too dark); small
+/// rivets/pads/lugs are deleted. The space
+/// bar runs two assemblies
 /// side by side. Parts live under the cap
 /// and show in the row gap; nothing crosses
 /// into a neighbouring column. Pressing
@@ -61,15 +65,14 @@ final class TypewriterMetalEngine {
     /// sinks under press; `fork` turns on
     /// its pin; `spring` squashes from its
     /// base; `hammer` lifts about its pivot;
-    /// `link` + end rivets re-aim between
-    /// the fork lug and the hammer lug.
+    /// `link` re-aims between the fork
+    /// pin end and the hammer arm.
     private struct Assembly {
         var moving: MetalNode
         var fork: MetalNode
         var spring: MetalNode
         var hammer: MetalNode
         var link: MetalNode
-        var linkRivets: [MetalNode]
     }
     private var assemblies:
         [ObjectIdentifier: [Assembly]] = [:]
@@ -113,47 +116,41 @@ final class TypewriterMetalEngine {
     }
 
     func updateColors() {
-        func rgba(_ c: UIColor) -> SIMD4<Float> {
-            var r: CGFloat = 0, g: CGFloat = 0
-            var b: CGFloat = 0, a: CGFloat = 0
-            c.getRed(&r, green: &g, blue: &b, alpha: &a)
-            return SIMD4(Float(r), Float(g),
-                         Float(b), Float(a))
-        }
-        // Brushed steel, mid-tone (user
-        // 2026-12-31: 1.0.141 all-black was
-        // wrecked, callback to mid light steel
-        // by day, mid grey standing out on the
-        // charcoal night body). Ambient/key
-        // sit between the pale and black
-        // extremes; specular carries the metal
-        // read on cylinders and pins.
+        // Bright steel (user 2026-12-31:
+        // 1.0.143 assemblies read as all-black
+        // lumps). Day ~0.55-0.62, night mid
+        // grey standing out on charcoal; high
+        // ambient so even side faces never go
+        // near-black. Local colours, not the
+        // pack metal (cap rings keep theirs).
         let night = KeyStyle.darkMode
+        func steel(_ day: Float, _ nightV: Float)
+            -> SIMD4<Float> {
+            let v = night ? nightV : day
+            return SIMD4(v, v * 1.02, v * 1.07, 1)
+        }
         renderer.setMaterial(
             Mat.steel.rawValue,
-            color: rgba(KeyStyle.metalDarkColor),
-            specular: night ? 0.7 : 0.6,
-            exponent: night ? 56 : 44)
+            color: steel(0.58, 0.56),
+            specular: 0.75, exponent: 48)
         renderer.setMaterial(
             Mat.link.rawValue,
-            color: rgba(KeyStyle.metalColor),
-            specular: night ? 0.7 : 0.65,
-            exponent: night ? 56 : 48)
+            color: steel(0.62, 0.60),
+            specular: 0.8, exponent: 52)
         renderer.setMaterial(
             Mat.plate.rawValue,
-            color: rgba(KeyStyle.metalDarkColor),
-            specular: night ? 0.65 : 0.55,
-            exponent: night ? 44 : 36)
+            color: steel(0.55, 0.53),
+            specular: 0.65, exponent: 40)
         renderer.setMaterial(
             Mat.rivet.rawValue,
-            color: rgba(KeyStyle.holeRodColor),
+            color: steel(0.68, 0.66),
             specular: 0.95, exponent: 80)
         renderer.setMaterial(
             Mat.spring.rawValue,
-            color: SIMD4(0.34, 0.35, 0.38, 1),
-            specular: 0.8, exponent: 64)
-        renderer.ambient = night ? 0.27 : 0.34
-        renderer.keyIntensity = night ? 1.18 : 1.05
+            color: steel(0.52, 0.54),
+            specular: 0.85, exponent: 56)
+        renderer.ambient = night ? 0.42 : 0.55
+        renderer.keyIntensity = night ? 1.1 : 1.0
         renderer.requestFrame()
     }
 
@@ -225,7 +222,7 @@ final class TypewriterMetalEngine {
     /// clip/stem/fork sink, fork turns on its
     /// pin, spring compresses from its base,
     /// hammer arm lifts, pull link re-aims
-    /// between its two riveted ends.
+    /// between fork pin and hammer arm.
     private func apply(
         _ id: ObjectIdentifier, k: Double
     ) {
@@ -256,13 +253,7 @@ final class TypewriterMetalEngine {
             asm.link.pos = SIMD3(
                 (ax + bx) / 2, (ay + by) / 2, 1.5)
             asm.link.eulerZ = -atan2(dx, dy)
-            asm.link.scale = SIMD3(3.4, len + 3, 1.5)
-            if asm.linkRivets.count == 2 {
-                asm.linkRivets[0].pos =
-                    SIMD3(ax, ay, 2.4)
-                asm.linkRivets[1].pos =
-                    SIMD3(bx, by, 2.4)
-            }
+            asm.link.scale = SIMD3(5.5, len + 4, 2.2)
         }
     }
 
@@ -319,110 +310,85 @@ final class TypewriterMetalEngine {
         let wide = frame.width > 110
 
         // Moving group: cap clip, stem, fork.
+        // Sizes ~2x the 1.0.143 parts so each
+        // piece reads in the row gap.
         let moving = origin.add(MetalNode())
         let clip = moving.add(MetalNode(
             geo: .box, mat: Mat.plate.rawValue))
-        clip.pos = SIMD3(0, -1.5, -1)
-        clip.scale = SIMD3(wide ? 22 : 14, 4, 3)
+        clip.pos = SIMD3(0, -2, -1)
+        clip.scale = SIMD3(wide ? 30 : 21, 6, 4)
         let stem = moving.add(MetalNode(
             geo: .cylinder, mat: Mat.steel.rawValue))
-        stem.pos = SIMD3(0, -8, -1)
-        stem.scale = SIMD3(2.2, 13, 2.2)
-        // Pull-link lug on the stem's side.
-        let lug = moving.add(MetalNode(
-            geo: .box, mat: Mat.link.rawValue))
-        lug.pos = SIMD3(5.5, -7, 0.5)
-        lug.scale = SIMD3(4, 4, 2)
+        stem.pos = SIMD3(0, -12, -1)
+        stem.scale = SIMD3(3.4, 21, 3.4)
 
         // U-fork on its pivot pin (pin axis
-        // toward viewer): two prongs + bridge,
-        // turning as one about the pin.
+        // toward viewer): two prongs flanking
+        // the stem + bridge, turning as one
+        // about the pin at y=-25.
         let fork = moving.add(MetalNode())
-        fork.pos = SIMD3(0, -17, -1)
-        for px: Float in [-4.5, 4.5] {
+        fork.pos = SIMD3(0, -25, -1)
+        for px: Float in [-8, 8] {
             let prong = fork.add(MetalNode(
                 geo: .box, mat: Mat.steel.rawValue))
-            prong.pos = SIMD3(px, 2.5, 0)
-            prong.scale = SIMD3(3, 8, 2.4)
+            prong.pos = SIMD3(px, 8, 0)
+            prong.scale = SIMD3(5, 17, 3.6)
         }
         let bridge = fork.add(MetalNode(
             geo: .box, mat: Mat.steel.rawValue))
-        bridge.pos = SIMD3(0, 5.5, 0)
-        bridge.scale = SIMD3(12, 3, 2.4)
+        bridge.pos = SIMD3(0, 1, 0)
+        bridge.scale = SIMD3(21, 5.5, 3.6)
         let pin = fork.add(MetalNode(
             geo: .cylinder, mat: Mat.rivet.rawValue))
         pin.eulerX = Float.pi / 2
-        pin.scale = SIMD3(1.7, 5, 1.7)
+        pin.pos = SIMD3(0, 0, 1.5)
+        pin.scale = SIMD3(3.2, 7, 3.2)
 
-        // Return spring: coil rings stacked
-        // beside the stem, squashing from the
-        // base plate under press.
+        // Return spring: three clear coil
+        // rings left of the stem, squashing
+        // from the base under press. Origin
+        // at the spring foot so scale.y
+        // compresses upward rings down.
         let spring = origin.add(MetalNode())
-        spring.pos = SIMD3(-6.5, -20, -2)
+        spring.pos = SIMD3(-11.5, -33, -2)
         for i in 0..<3 {
             let ring = spring.add(MetalNode(
                 geo: .torus, mat: Mat.spring.rawValue))
             ring.pos = SIMD3(
-                0, 2.2 + Float(i) * 3.4, 0)
-            ring.scale = SIMD3(4.2, 1.7, 4.2)
+                0, 4 + Float(i) * 7.5, 0)
+            ring.scale = SIMD3(6, 2.6, 6)
         }
 
-        // Hammer arm + head on the base pivot:
-        // bent arm rising to the head block at
-        // the key's right gap, attach lug where
-        // the pull link lands.
+        // Hammer arm + head on the base pivot
+        // (-10,-33): thick arm rising right to
+        // the head block in the key's right
+        // gap. Pull link lands mid-arm.
         let hammer = origin.add(MetalNode())
-        hammer.pos = SIMD3(-8, -21, -0.5)
+        hammer.pos = SIMD3(-10, -33, -0.5)
         let arm = hammer.add(MetalNode(
             geo: .box, mat: Mat.link.rawValue))
-        arm.pos = SIMD3(9, 6, 0)
-        arm.eulerZ = -atan2(Float(18), Float(12))
-        arm.scale = SIMD3(3.6, 23, 1.8)
+        arm.pos = SIMD3(12, 9, 0)
+        arm.eulerZ = -atan2(Float(24), Float(18))
+        arm.scale = SIMD3(5.5, 31, 2.6)
         let head = hammer.add(MetalNode(
             geo: .box, mat: Mat.plate.rawValue))
-        head.pos = SIMD3(18, 12, 0)
-        head.scale = SIMD3(8, 6, 3.4)
-        let pad = hammer.add(MetalNode(
-            geo: .sphere, mat: Mat.rivet.rawValue))
-        pad.pos = SIMD3(18, 15.2, 0)
-        pad.scale = SIMD3(3.6, 2.0, 1.8)
-        let hammerLug = hammer.add(MetalNode(
-            geo: .box, mat: Mat.link.rawValue))
-        hammerLug.pos = SIMD3(10, 8, 0.8)
-        hammerLug.scale = SIMD3(4.5, 4.5, 2)
+        head.pos = SIMD3(24, 18, 0)
+        head.scale = SIMD3(12, 9, 4.5)
 
-        // Pull link + its two end rivets
-        // (re-aimed in apply).
+        // Pull link (re-aimed in apply).
         let link = origin.add(MetalNode(
             geo: .box, mat: Mat.link.rawValue))
-        var rivets: [MetalNode] = []
-        for _ in 0..<2 {
-            let rivet = origin.add(MetalNode(
-                geo: .sphere, mat: Mat.rivet.rawValue))
-            rivet.scale = SIMD3(1.6, 1.6, 1.6)
-            rivets.append(rivet)
-        }
 
-        // Base bracket: plate, pivot post,
-        // rivets. Fixed to the body.
+        // Base bracket plate, fixed to body.
         let plate = origin.add(MetalNode(
             geo: .box, mat: Mat.plate.rawValue))
-        plate.pos = SIMD3(0, -24.5, -3)
-        plate.scale = SIMD3(wide ? 30 : 22, 3.5, 3)
-        let post = origin.add(MetalNode(
-            geo: .box, mat: Mat.plate.rawValue))
-        post.pos = SIMD3(-8, -22, -2)
-        post.scale = SIMD3(4.5, 7, 3)
-        for rx: Float in [-8, 8] {
-            let rivet = origin.add(MetalNode(
-                geo: .sphere, mat: Mat.rivet.rawValue))
-            rivet.pos = SIMD3(rx, -24.5, -1.2)
-            rivet.scale = SIMD3(1.6, 1.6, 1.6)
-        }
+        plate.pos = SIMD3(0, -35, -3)
+        plate.scale = SIMD3(wide ? 40 : 32, 5, 4)
 
         return Assembly(
             moving: moving, fork: fork,
             spring: spring, hammer: hammer,
-            link: link, linkRivets: rivets)
+            link: link)
     }
+
 }

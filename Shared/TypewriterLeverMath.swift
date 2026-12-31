@@ -60,17 +60,18 @@ enum TypewriterLeverMath {
         k: Double
     ) -> (a: (x: Double, y: Double),
           b: (x: Double, y: Double)) {
-        let a = (x: 5.5, y: 7 + stemDrop(k: k))
-        // Hammer pivot at (-8, 21); attach rests
-        // at (2, 13), i.e. (10, -8) from pivot.
-        // Rotating by hammerAngle in view coords
-        // (y down) lifts the attach point.
+        let a = (x: 8.0, y: 10 + stemDrop(k: k))
+        // Hammer pivot at (-10, 33); attach
+        // rests at (6, 20), i.e. (16, -13)
+        // from pivot (mid-arm). Rotating by
+        // hammerAngle in view coords (y down)
+        // lifts the attach point.
         let angle = hammerAngle(k: k)
-        let dx = 10.0
-        let dy = -8.0
+        let dx = 16.0
+        let dy = -13.0
         let rx = dx * cos(angle) + dy * sin(angle)
         let ry = -dx * sin(angle) + dy * cos(angle)
-        let b = (x: -8 + rx, y: 21 + ry)
+        let b = (x: -10 + rx, y: 33 + ry)
         return (a: a, b: b)
     }
 

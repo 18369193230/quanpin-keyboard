@@ -770,7 +770,11 @@ final class TypewriterMechanismView: UIView {
     /// zigzag, pull link, hammer arm + head,
     /// base plate. Static; no active overlay.
     private func drawStaticMechanism() {
-        let rod = KeyStyle.metalDarkColor
+        let rod = KeyStyle.darkMode
+            ? UIColor(red: 0.56, green: 0.57,
+                      blue: 0.60, alpha: 1)
+            : UIColor(red: 0.58, green: 0.59,
+                      blue: 0.62, alpha: 1)
         func stroke(_ path: UIBezierPath,
                     _ color: UIColor,
                     _ width: CGFloat) {
@@ -800,61 +804,57 @@ final class TypewriterMechanismView: UIView {
                     _ dy: CGFloat) -> CGPoint {
                 CGPoint(x: cx + dx, y: capBottom + dy)
             }
-            // Base plate + rivets.
+            // Same enlarged readable parts as
+            // the 3D scene, bright steel (the
+            // 1.0.143 small dark parts read as
+            // black lumps on device).
+            // Base plate.
             let plate = UIBezierPath(
                 roundedRect: CGRect(
-                    x: cx - 11, y: capBottom + 23,
-                    width: 22, height: 3.5),
-                cornerRadius: 1.5)
-            rod.withAlphaComponent(0.92).setFill()
-            plate.fill()
-            for rx in [cx - 8, cx + 8] {
-                let rivet = UIBezierPath(
-                    ovalIn: CGRect(
-                        x: rx - 1.6,
-                        y: capBottom + 23.2,
-                        width: 3.2, height: 3.2))
-                KeyStyle.holeRodColor.setFill()
-                rivet.fill()
-            }
-            // Hammer arm + head.
-            bar(pt(-8, 21), pt(10, 9), width: 3.6)
-            let head = UIBezierPath(
-                roundedRect: CGRect(
-                    x: cx + 6, y: capBottom + 5,
-                    width: 8, height: 6),
+                    x: cx - 16, y: capBottom + 32.5,
+                    width: 32, height: 5),
                 cornerRadius: 2)
             rod.setFill()
+            plate.fill()
+            // Hammer arm + head.
+            bar(pt(-10, 33), pt(14, 15), width: 5.5)
+            let head = UIBezierPath(
+                roundedRect: CGRect(
+                    x: cx + 8, y: capBottom + 10.5,
+                    width: 12, height: 9),
+                cornerRadius: 2.5)
+            rod.setFill()
             head.fill()
-            // Return spring zigzag.
+            // Return spring zigzag, three turns.
             let spring = UIBezierPath()
-            spring.move(to: pt(-6.5, 10))
-            for i in 1...4 {
+            spring.move(to: pt(-11.5, 8))
+            for i in 1...6 {
                 spring.addLine(to: pt(
-                    i % 2 == 0 ? -9.5 : -3.5,
-                    10 + CGFloat(i) * 2.4))
+                    i % 2 == 0 ? -16 : -7,
+                    8 + CGFloat(i) * 3.8))
             }
-            stroke(spring, rod, 1.8)
+            stroke(spring, rod, 2.8)
             // Clip + stem.
             let clip = UIBezierPath(
                 roundedRect: CGRect(
-                    x: cx - 7, y: capBottom - 3.5,
-                    width: 14, height: 4),
-                cornerRadius: 1.5)
+                    x: cx - 10.5, y: capBottom - 5,
+                    width: 21, height: 6),
+                cornerRadius: 2)
             rod.setFill()
             clip.fill()
-            bar(pt(0, 1), pt(0, 14), width: 4.2)
-            // U-fork prongs + pivot pin.
-            bar(pt(-4.5, 11), pt(-4.5, 18), width: 3)
-            bar(pt(4.5, 11), pt(4.5, 18), width: 3)
+            bar(pt(0, 1), pt(0, 22), width: 6.5)
+            // U-fork prongs + bridge + pivot pin.
+            bar(pt(-8, 8), pt(-8, 25), width: 5)
+            bar(pt(8, 8), pt(8, 25), width: 5)
+            bar(pt(-8, 24), pt(8, 24), width: 5.5)
             let pin = UIBezierPath(
                 ovalIn: CGRect(
-                    x: cx - 1.7, y: capBottom + 15.3,
-                    width: 3.4, height: 3.4))
+                    x: cx - 3.2, y: capBottom + 21.8,
+                    width: 6.4, height: 6.4))
             KeyStyle.holeRodColor.setFill()
             pin.fill()
-            // Pull link, fork lug to hammer lug.
-            bar(pt(5.5, 7), pt(2, 13), width: 3.4)
+            // Pull link, fork pin to hammer arm.
+            bar(pt(8, 10), pt(6, 20), width: 5.5)
         }
         for key in keyList {
             if key.frame.width > 110 {

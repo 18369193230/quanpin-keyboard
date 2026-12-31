@@ -58,11 +58,11 @@ final class TypewriterLeverTests: XCTestCase {
     func testLinkEndpoints_restGeometry() {
         let rest = TypewriterLeverMath
             .linkEndpoints(k: 0)
-        XCTAssertEqual(rest.a.x, 5.5, accuracy: 0.0001)
-        XCTAssertEqual(rest.a.y, 7, accuracy: 0.0001)
-        // Hammer attach rests at (2, 13).
-        XCTAssertEqual(rest.b.x, 2, accuracy: 0.0001)
-        XCTAssertEqual(rest.b.y, 13, accuracy: 0.0001)
+        XCTAssertEqual(rest.a.x, 8, accuracy: 0.0001)
+        XCTAssertEqual(rest.a.y, 10, accuracy: 0.0001)
+        // Hammer attach rests at (6, 20).
+        XCTAssertEqual(rest.b.x, 6, accuracy: 0.0001)
+        XCTAssertEqual(rest.b.y, 20, accuracy: 0.0001)
     }
 
     func testLinkEndpoints_pressSinksAndLifts() {
