@@ -448,11 +448,10 @@ final class TypewriterCapLayer: CAShapeLayer {
 /// caps, each from its hole above the first
 /// row straight down through every row gap,
 /// unbroken, rod head seated in the hole.
-/// Pressing a letter bends/pivots the rod
-/// segment AT that cap (hinges above/below
-/// the cap) while the rod head lifts out
-/// of its hole at the top -- one live lever,
-/// visibly deforming, not a static decal.
+/// Pressing a letter lifts the rod head
+/// out of its hole at the top while the
+/// segment at the cap presses down
+/// slightly -- vertical motion only.
 /// Space bar keeps two
 /// spring hinges. Drawn behind the caps;
 /// static except the pressed rod overlay.
@@ -572,17 +571,10 @@ final class TypewriterMechanismView: UIView {
     }
 
     /// Pressed linkage (user 2026-12-31):
-    /// the rod is a LIVE lever, not a decal.
-    /// Pressing bends/pivots the rod segment
-    /// AT the cap -- hinge points just above
-    /// and below the cap swing toward centre
-    /// and down under the press -- while the
-    /// head lifts out of its hole. The whole
-    /// path deforms (animated `path`, same
-    /// command count rest<->bent), in front
-    /// of the caps at high zPosition, so the
-    /// motion is unmissable. Release springs
-    /// back with a small overshoot.
+    /// vertical only. Head lifts out of its
+    /// hole, cap segment presses down a
+    /// little, rod stays behind the caps
+    /// and thin. Release springs back.
     private func setActive(key: UIView, pressed: Bool) {
         guard KeyStyle.typewriter else { return }
         // letterFrame is filled by draw(); if a
@@ -608,14 +600,18 @@ final class TypewriterMechanismView: UIView {
         // THIS underlay, behind the caps, where
         // it hides the static rod copy in the
         // row gaps without painting over caps.
-        if let host = superview?.layer {
-            for l in [activeRod, activeRodEdge,
-                      activeRodHi, activeHead]
-            where l.superlayer !== host {
-                l.frame = bounds
-                l.zPosition = 900
-                host.addSublayer(l)
-            }
+        // Active rod stays BEHIND the caps in
+        // this underlay (visible in row gaps and
+        // above the top row). Hoisting it in
+        // front painted a thick bent slash
+        // across the key faces (user recording
+        // 2026-12-31) -- never again.
+        for l in [activeRod, activeRodEdge,
+                  activeRodHi, activeHead]
+        where l.superlayer !== layer {
+            l.frame = bounds
+            l.zPosition = 0
+            layer.addSublayer(l)
         }
         if activeCover.superlayer !== layer {
             activeCover.frame = bounds
@@ -626,21 +622,25 @@ final class TypewriterMechanismView: UIView {
         // so edge keys never throw the rod
         // off-screen. k=0 rest, k=1 pressed,
         // k<0 release overshoot.
-        let sign: CGFloat = rodX < bounds.midX ? 1 : -1
+        // Vertical only: x never moves. Head
+        // end lifts, cap segment presses down
+        // slightly, bottom stays -- a small
+        // vertical lever motion, no diagonal.
         func rodPath(_ k: CGFloat, dx: CGFloat = 0)
             -> CGPath {
             let pts: [CGPoint] = [
                 CGPoint(x: rodX + dx,
-                        y: holeY - 10 * k),
-                CGPoint(x: rodX + dx + sign * 2 * k,
+                        y: holeY - 6 * k),
+                CGPoint(x: rodX + dx,
                         y: max(holeY + 14,
-                               frame.minY - 26)),
-                CGPoint(x: rodX + dx + sign * 6 * k,
-                        y: frame.minY - 5 + 3 * k),
-                CGPoint(x: rodX + dx + sign * 8 * k,
-                        y: frame.midY + 6 * k),
-                CGPoint(x: rodX + dx + sign * 4 * k,
-                        y: frame.maxY + 5 + 3 * k),
+                               frame.minY - 26)
+                            - 3 * k),
+                CGPoint(x: rodX + dx,
+                        y: frame.minY - 5 + 1 * k),
+                CGPoint(x: rodX + dx,
+                        y: frame.midY + 2 * k),
+                CGPoint(x: rodX + dx,
+                        y: frame.maxY + 5 + 1 * k),
                 CGPoint(x: rodX + dx, y: bottomRowY),
             ]
             let path = UIBezierPath()
@@ -699,7 +699,7 @@ final class TypewriterMechanismView: UIView {
                 ? [rodPath(0, dx: dx),
                    rodPath(1, dx: dx)]
                 : [rodPath(1, dx: dx),
-                   rodPath(-0.18, dx: dx),
+                   rodPath(-0.12, dx: dx),
                    rodPath(0, dx: dx)]
             bend.keyTimes = pressed
                 ? [0, 1] : [0, 0.55, 1]
@@ -714,10 +714,10 @@ final class TypewriterMechanismView: UIView {
         }
         // Head lifts out of the hole (Z scale
         // + rise), synced with the bend.
-        let scale: CGFloat = pressed ? 1.9 : 1
+        let scale: CGFloat = pressed ? 1.45 : 1
         var headTo = CATransform3DMakeScale(
             scale, scale, 1)
-        headTo.m42 = pressed ? -10 : 0
+        headTo.m42 = pressed ? -6 : 0
         let headMove = CABasicAnimation(
             keyPath: "transform")
         headMove.fromValue = NSValue(caTransform3D:
@@ -745,24 +745,22 @@ final class TypewriterMechanismView: UIView {
             activeRod.presentation()?.lineWidth
             ?? activeRod.lineWidth
         widthMove.toValue = pressed
-            ? rodWidth * 2.6 : rodWidth
+            ? rodWidth * 1.15 : rodWidth
         widthMove.duration = dur
         activeRod.add(widthMove, forKey: "activeWidth")
         activeRod.lineWidth = pressed
-            ? rodWidth * 2.6 : rodWidth
+            ? rodWidth * 1.15 : rodWidth
         activeRodHi.lineWidth = rodWidth
-            * (pressed ? 0.95 : 0.36)
+            * (pressed ? 0.42 : 0.36)
         activeRodEdge.lineWidth = rodWidth
-            * (pressed ? 0.85 : 0.32)
+            * (pressed ? 0.38 : 0.32)
         activeRod.strokeColor = (pressed
             ? KeyStyle.metalColor
             : KeyStyle.metalDarkColor).cgColor
         activeRod.shadowColor = UIColor.black.cgColor
-        activeRod.shadowOffset = CGSize(
-            width: pressed ? 2 : 0,
-            height: pressed ? 6 : 0)
-        activeRod.shadowRadius = pressed ? 4 : 0
-        activeRod.shadowOpacity = pressed ? 0.5 : 0
+        activeRod.shadowOffset = .zero
+        activeRod.shadowRadius = 0
+        activeRod.shadowOpacity = 0
         for layer in [activeRod, activeRodHi,
                       activeRodEdge, activeHead] {
             let fade = CAKeyframeAnimation(
@@ -828,15 +826,16 @@ final class TypewriterMechanismView: UIView {
             .sorted { $0.midX < $1.midX }
         if topRow.count >= 2 {
             let pitch = topRow[1].midX - topRow[0].midX
-            let firstX = topRow.first!.midX
-            let lastX = topRow.last!.midX
+            // Reference density (user 2026-12-31):
+            // ~17 rods, spacing ~0.38 pitch, W-O
+            // band (start 1.46 pitch right of Q).
+            // Every key maps to its nearest rod.
+            let startX = topRow.first!.midX + pitch
+                * KeyStyle.param("hairpinStart", 1.46)
             let step = pitch * min(max(KeyStyle.param(
-                "hairpinSpacing", 0.34), 0.25), 0.5)
-            let count = max(2, Int(((lastX - firstX)
-                / step).rounded()) + 1)
-            holeX = (0..<count).map {
-                firstX + (lastX - firstX)
-                    * CGFloat($0) / CGFloat(count - 1)
+                "hairpinSpacing", 0.38), 0.3), 0.45)
+            holeX = (0..<17).map {
+                startX + step * CGFloat($0)
             }
         }
     }
@@ -944,19 +943,16 @@ final class TypewriterMechanismView: UIView {
             .sorted { $0.midX < $1.midX }
         if topRow.count >= 2 {
             let pitch = topRow[1].midX - topRow[0].midX
-            // Full width (user 2026-12-31): rods
-            // and holes span first to last top key
-            // so Q/P/A/L/shift/delete columns all
-            // connect, not just the W-O band.
-            let firstX = topRow.first!.midX
-            let lastX = topRow.last!.midX
+            // Reference density (user 2026-12-31):
+            // ~17 rods, spacing ~0.38 pitch, W-O
+            // band. Not full-width dense rows;
+            // every key maps to its nearest rod.
+            let startX = topRow.first!.midX + pitch
+                * KeyStyle.param("hairpinStart", 1.46)
             let step = pitch * min(max(KeyStyle.param(
-                "hairpinSpacing", 0.34), 0.25), 0.5)
-            let count = max(2, Int(((lastX - firstX)
-                / step).rounded()) + 1)
-            holeX = (0..<count).map {
-                firstX + (lastX - firstX)
-                    * CGFloat($0) / CGFloat(count - 1)
+                "hairpinSpacing", 0.38), 0.3), 0.45)
+            holeX = (0..<17).map {
+                startX + step * CGFloat($0)
             }
             // Rods first (behind caps), then the
             // hole row over their tops.
