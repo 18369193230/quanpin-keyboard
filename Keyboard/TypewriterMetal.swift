@@ -319,30 +319,24 @@ final class TypewriterMetalEngine {
             else { return }
         }
         // Space bar drives its two hinge
-        // groups and, through them, the two
-        // top rods nearest the hinge groups
-        // (user 2026-12-31: space press had
-        // no top rod moving).
+        // groups and only the middle top
+        // rod (user 2027-01-01: two rods
+        // moving for space is wrong).
         if frame.width > 110 {
             animate(tag: "space", from: spaceK,
                     pressed: pressed) { [weak self] k in
                 self?.spaceK = k
                 self?.applySpace(k: k)
             }
-            var driven = Set<Int>()
-            for fx in [frame.midX
-                        - frame.width * 0.196,
-                       frame.midX
-                        + frame.width * 0.196] {
-                if let index = stripCenters.indices
-                    .min(by: {
-                        abs(stripCenters[$0] - fx)
-                            < abs(stripCenters[$1]
-                                  - fx)
-                    }), driven.insert(index).inserted {
-                    driveStrip(index,
-                               pressed: pressed)
-                }
+            if let index = stripCenters.indices
+                .min(by: {
+                    abs(stripCenters[$0]
+                        - frame.midX)
+                        < abs(stripCenters[$1]
+                              - frame.midX)
+                }) {
+                driveStrip(index,
+                           pressed: pressed)
             }
             return
         }
