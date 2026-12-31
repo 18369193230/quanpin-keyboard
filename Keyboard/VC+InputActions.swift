@@ -4,7 +4,6 @@ import UIKit
 extension KeyboardViewController {
     // MARK: - Input actions
 
-
     func feedback(scale: Double = 1) {
         guard hasFullAccess, hapticIntensity > 0.01 else { return }
         hapticGenerator.impactOccurred(

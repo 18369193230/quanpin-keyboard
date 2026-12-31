@@ -60,7 +60,6 @@ struct EngineCandidate {
     var score: Int {
         Int((logScore * Self.pointsPerNat).rounded())
     }
-    var wordCount: Int { text.count }
     var showsCloudMarker: Bool {
         source == .cloudDict || cloudConfirmed
     }

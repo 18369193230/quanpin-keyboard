@@ -91,10 +91,10 @@ enum KeyStyle {
     }
     static var metalColor: UIColor {
         themed("metal", darkMode
-            ? UIColor(red: 0.58, green: 0.60,
-                      blue: 0.63, alpha: 1)
-            : UIColor(red: 0.42, green: 0.435,
-                      blue: 0.455, alpha: 1))
+            ? UIColor(red: 0.52, green: 0.535,
+                      blue: 0.565, alpha: 1)
+            : UIColor(red: 0.47, green: 0.485,
+                      blue: 0.51, alpha: 1))
     }
     static var metalLightColor: UIColor {
         darkMode
@@ -119,10 +119,10 @@ enum KeyStyle {
     /// white arches on device.
     static var metalDarkColor: UIColor {
         darkMode
-            ? UIColor(red: 0.37, green: 0.395,
-                      blue: 0.43, alpha: 1)
-            : UIColor(red: 0.31, green: 0.325,
-                      blue: 0.35, alpha: 1)
+            ? UIColor(red: 0.50, green: 0.52,
+                      blue: 0.55, alpha: 1)
+            : UIColor(red: 0.45, green: 0.465,
+                      blue: 0.49, alpha: 1)
     }
     /// Rod cylinder shading (user 2026-12-31:
     /// linkage must read as metal): a bright
@@ -132,13 +132,17 @@ enum KeyStyle {
     /// turns into white arches again.
     static var rodHighlightColor: UIColor {
         darkMode
-            ? UIColor(red: 0.93, green: 0.95,
-                      blue: 0.98, alpha: 0.95)
-            : UIColor(red: 0.97, green: 0.98,
-                      blue: 0.99, alpha: 0.90)
+            ? UIColor(red: 0.68, green: 0.70,
+                      blue: 0.74, alpha: 0.50)
+            : UIColor(red: 0.62, green: 0.64,
+                      blue: 0.67, alpha: 0.55)
     }
     static var rodEdgeColor: UIColor {
-        UIColor(white: 0, alpha: darkMode ? 0.72 : 0.58)
+        darkMode
+            ? UIColor(red: 0.30, green: 0.31,
+                      blue: 0.34, alpha: 0.50)
+            : UIColor(red: 0.28, green: 0.29,
+                      blue: 0.32, alpha: 0.45)
     }
     /// Press observers for the 3D theme scenes:
     /// the typewriter mechanism underlay and the
@@ -304,6 +308,13 @@ enum KeyStyle {
     }
     static var hasDecor: Bool {
         !(palette?.decor?.isEmpty ?? true)
+    }
+    /// Christmas decor up: snow/bulb declared
+    /// and the typewriter mechanism not up.
+    static var christmasDecor: Bool {
+        hasDecor && !typewriter
+            && (decor("snow") != nil
+                || decor("bulb") != nil)
     }
     static var glassAlpha: CGFloat {
         backgroundActive ? 0.15 : 1.0
@@ -531,14 +542,8 @@ final class TypewriterMechanismView: UIView {
         [(id: ObjectIdentifier, frame: CGRect)] = []
     private var spaceFrame: CGRect?
     private var engine: TypewriterMetalEngine?
-    private var engineSignature = 0
-    private var buildingEngine = false
-    private var ensureScheduled = false
-    /// After a memory-pressure teardown the scene
-    /// stays down for a while; rebuilding on the
-    /// next keypress would undo the trim. The 2D
-    /// static rods carry the theme meanwhile.
-    private var suppressUntil = Date.distantPast
+    private let host = ThemeSceneHost(
+        probePrefix: "typewriter3d", onTop: false)
     weak var stackTopConstraint: NSLayoutConstraint?
     weak var stackBottomConstraint: NSLayoutConstraint?
     weak var keyStack: UIStackView?
@@ -580,7 +585,8 @@ final class TypewriterMechanismView: UIView {
         // 0/0/10.
         let themed = KeyStyle.typewriter
         let inset: CGFloat = themed
-            ? KeyStyle.param("topInset", 34) : 0
+            ? max(KeyStyle.param("topInset", 46), 46)
+            : 0
         let bottom: CGFloat = themed
             ? -KeyStyle.param("bottomInset", 24) : 0
         let spacing: CGFloat = themed
@@ -617,48 +623,27 @@ final class TypewriterMechanismView: UIView {
         setNeedsDisplay()
     }
 
-    /// Build the 3D scene lazily, only while the
-    /// typewriter theme is up, geometry is known,
-    /// headroom allows, and no pressure cooldown
-    /// is running. Otherwise the 2D static drawing
-    /// is the mechanism. Probes bracket the build
-    /// so the device log prices the scene: build
-    /// start here, first frame in the engine,
-    /// teardown in teardownEngine.
+    /// Build the 3D scene lazily via the shared
+    /// host (avail/cooldown gates, probes,
+    /// signature rebuild); otherwise the 2D
+    /// static drawing is the mechanism.
     private func ensureEngine() {
-        guard KeyStyle.typewriter, !buildingEngine,
+        guard KeyStyle.typewriter,
               bounds.width > 100, bounds.height > 100,
               bandEnd > bandStart,
               letterFrame.count > 10
         else { return }
-        let signature = layoutSignature()
-        if let engine {
-            if signature != engineSignature {
-                engineSignature = signature
-                engine.update(layout: sceneLayout())
-            }
-            return
-        }
-        guard Date() >= suppressUntil,
-              PerfLog.availMB() > 56 else { return }
-        buildingEngine = true
-        PerfLog.recordLifecycle("typewriter3dBuildStart")
-        let built = TypewriterMetalEngine(
-            layout: sceneLayout(), host: self)
-        guard built.isViable else {
-            // Metal/shader setup failed: stay on
-            // the 2D static drawing, retry later.
-            built.teardown()
-            suppressUntil =
-                Date().addingTimeInterval(60)
-            buildingEngine = false
-            setNeedsDisplay()
-            return
-        }
-        engine = built
-        engineSignature = signature
-        buildingEngine = false
-        setNeedsDisplay()
+        host.ensure(
+            host: self, signature: layoutSignature(),
+            build: { [weak self] renderer in
+                guard let self else { return }
+                engine = TypewriterMetalEngine(
+                    renderer: renderer,
+                    layout: sceneLayout())
+            },
+            onChanged: { [weak self] in
+                self?.setNeedsDisplay()
+            })
     }
 
     /// draw() runs after layout, when key frames
@@ -667,38 +652,24 @@ final class TypewriterMechanismView: UIView {
     /// or reposition the scene on the next runloop
     /// instead of inside draw.
     private func scheduleEnsureEngine() {
-        guard !ensureScheduled else { return }
-        ensureScheduled = true
-        DispatchQueue.main.async { [weak self] in
-            self?.ensureScheduled = false
+        host.scheduleEnsure { [weak self] in
             self?.ensureEngine()
         }
     }
 
     private func teardownEngine(probe: Bool,
                                 cooldown: TimeInterval) {
-        guard let engine else { return }
-        engine.teardown()
-        self.engine = nil
-        engineSignature = 0
-        if cooldown > 0 {
-            suppressUntil =
-                Date().addingTimeInterval(cooldown)
-        }
-        if probe {
-            PerfLog.recordLifecycle(
-                "typewriter3dTeardown")
-        }
-        setNeedsDisplay()
+        host.teardown(
+            probe: probe, cooldown: cooldown,
+            clear: { [weak self] in
+                self?.engine?.clearState()
+                self?.engine = nil
+            },
+            onChanged: { [weak self] in
+                self?.setNeedsDisplay()
+            })
     }
 
-    /// Memory warning / pressure (trimMemory full
-    /// branch): shed the scene, keep the theme on
-    /// 2D static rods, suppress rebuild for 60s
-    /// (same cooldown shape as the model release).
-    /// Hide does not call this: viewWillDisappear
-    /// tears the whole tree down, scene included,
-    /// and the next appear rebuilds it.
     func teardownForMemoryPressure() {
         teardownEngine(probe: true, cooldown: 60)
     }
@@ -712,27 +683,18 @@ final class TypewriterMechanismView: UIView {
             keys: keyList, spaceFrame: spaceFrame)
     }
 
-    /// Rounded geometry fingerprint; the scene
-    /// rebuilds node positions only when this
-    /// changes, never per layout pass.
+    /// Rounded geometry fingerprint; rebuild
+    /// only when this changes.
     private func layoutSignature() -> Int {
-        var hash = Int(bounds.width) &* 131
-            &+ Int(bounds.height)
-        hash = hash &* 131 &+ Int(bandStart.rounded())
-        hash = hash &* 131 &+ Int(bandEnd.rounded())
-        hash = hash &* 131 &+ Int(stripTopY.rounded())
-        hash = hash &* 131 &+ Int(slotTopY.rounded())
-        hash = hash &* 131 &+ Int(pivotY.rounded())
-        hash = hash &* 131 &+ Int(rowPitch.rounded())
-        for key in keyList {
-            hash = hash &* 131
-                &+ Int(key.frame.midX.rounded())
-            hash = hash &* 131
-                &+ Int(key.frame.midY.rounded())
-            hash = hash &* 131
-                &+ Int(key.frame.width.rounded())
-        }
-        return hash
+        ThemeSceneHost.signature(
+            [Int(bounds.width), Int(bounds.height),
+             Int(bandStart.rounded()),
+             Int(bandEnd.rounded()),
+             Int(stripTopY.rounded()),
+             Int(slotTopY.rounded()),
+             Int(pivotY.rounded()),
+             Int(rowPitch.rounded())],
+            frames: keyList.map { $0.frame })
     }
 
     /// Pressed linkage: hand the key to the 3D
@@ -763,28 +725,13 @@ final class TypewriterMechanismView: UIView {
     /// miss). draw() refreshes the same data.
     private func collectFrames() {
         guard let container = superview else { return }
-        var frames: [CGRect] = []
-        var letters: [(ObjectIdentifier, CGRect)] = []
-        func walk(_ view: UIView) {
-            if view === self { return }
-            if let key = view as? KeyButton {
-                let f = key.convert(key.bounds, to: self)
-                if f.width > 0 {
-                    frames.append(f)
-                    letters.append(
-                        (ObjectIdentifier(key), f))
-                }
-            } else if let key = view as? DeleteKey {
-                let f = key.convert(key.bounds, to: self)
-                if f.width > 0 {
-                    frames.append(f)
-                    letters.append(
-                        (ObjectIdentifier(key), f))
-                }
-            }
-            view.subviews.forEach(walk)
+        let found = ThemeSceneHost.keyFrames(
+            in: container, excluding: self,
+            convertTo: self)
+        let frames = found.map { $0.frame }
+        let letters = found.map {
+            (ObjectIdentifier($0.view), $0.frame)
         }
-        walk(container)
         guard frames.count > 10 else { return }
         letterFrame = Dictionary(
             uniqueKeysWithValues: letters)
@@ -814,10 +761,16 @@ final class TypewriterMechanismView: UIView {
             // shortened into the body plane.
             bandStart = topRow[1].midX
             bandEnd = topRow[topRow.count - 2].midX
+            // Slot assembly raised clear of the
+            // Q caps (user 2026-12-31: holes too
+            // small, too close to the keys):
+            // slot ~28 tall, its bottom ~16
+            // above the cap tops, head top just
+            // below the slot top.
             stripTopY = max(
-                (topRow.map(\.minY).min() ?? 34) - 6,
-                8)
-            slotTopY = max(stripTopY - 4, 2)
+                (topRow.map(\.minY).min() ?? 46) - 20,
+                14)
+            slotTopY = max(stripTopY - 6, 4)
         }
         // Row pitch scales the key stem length
         // (about one row, never past the shaft).
@@ -874,8 +827,8 @@ final class TypewriterMechanismView: UIView {
             }
         }
         collectFrames()
-        if engine == nil
-            || layoutSignature() != engineSignature {
+        if host.renderer == nil
+            || layoutSignature() != host.signature {
             scheduleEnsureEngine()
         }
         // 3D scene active: it draws strips,
@@ -914,14 +867,14 @@ final class TypewriterMechanismView: UIView {
             hi.addLine(to: CGPoint(
                 x: b.x - width * 0.22, y: b.y))
             stroke(hi, KeyStyle.rodHighlightColor,
-                   width * 0.3)
+                   width * 0.2)
             let edge = UIBezierPath()
             edge.move(to: CGPoint(
                 x: a.x + width * 0.34, y: a.y))
             edge.addLine(to: CGPoint(
                 x: b.x + width * 0.34, y: b.y))
             stroke(edge, KeyStyle.rodEdgeColor,
-                   width * 0.22)
+                   width * 0.16)
         }
         let centers = TypewriterLeverMath
             .combCenters(
@@ -931,24 +884,28 @@ final class TypewriterMechanismView: UIView {
         // Slot holes behind the strip heads:
         // dark vertical ellipses, taller than
         // the heads resting in front.
-        let slotH = stripTopY - slotTopY + 14
+        let slotH = stripTopY - slotTopY + 22
         for center in centers {
             let cx = CGFloat(center)
             let slot = UIBezierPath(
                 roundedRect: CGRect(
-                    x: cx - 4.6, y: slotTopY,
-                    width: 9.2, height: slotH),
-                cornerRadius: 4.6)
-            UIColor(red: 0.02, green: 0.02,
-                    blue: 0.025, alpha: 1).setFill()
+                    x: cx - 5.75, y: slotTopY,
+                    width: 11.5, height: slotH),
+                cornerRadius: 5.75)
+            (KeyStyle.darkMode
+                ? UIColor(red: 0.08, green: 0.085,
+                          blue: 0.095, alpha: 1)
+                : UIColor(red: 0.16, green: 0.165,
+                          blue: 0.18, alpha: 1)).setFill()
             slot.fill()
             // Steel rim so the slot still reads
             // as a hole in the charcoal night
             // body (and a machined edge by day).
             slot.lineWidth = 1
-            KeyStyle.metalColor
+            UIColor(red: 0.25, green: 0.26,
+                    blue: 0.28, alpha: 1)
                 .withAlphaComponent(
-                    KeyStyle.darkMode ? 0.55 : 0.35)
+                    KeyStyle.darkMode ? 0.30 : 0.25)
                 .setStroke()
             slot.stroke()
         }
@@ -971,8 +928,8 @@ final class TypewriterMechanismView: UIView {
                     width: 5)
             }
             let head = UIBezierPath(ovalIn: CGRect(
-                x: cx - 2.4, y: stripTopY - 1.6,
-                width: 4.8, height: 5.2))
+                x: cx - 2.6, y: stripTopY - 1,
+                width: 5.2, height: 10))
             rod.setFill()
             head.fill()
         }
@@ -1389,8 +1346,15 @@ final class KeyButton: UIControl {
     }
 
     func waveLight(delay: Double,
-                   strength: Float) {
-        decor.wave(delay: delay, strength: strength)
+                   strength: Float, own: Bool,
+                   colors: [CGColor]?) {
+        decor.wave(
+            delay: delay, strength: strength,
+            own: own, colors: colors)
+    }
+
+    var bulbGlowColors: [CGColor]? {
+        decor.glowColors
     }
 
     private func showOptions() {
@@ -1939,8 +1903,15 @@ final class DeleteKey: UIControl {
     }
 
     func waveLight(delay: Double,
-                   strength: Float) {
-        decor.wave(delay: delay, strength: strength)
+                   strength: Float, own: Bool,
+                   colors: [CGColor]?) {
+        decor.wave(
+            delay: delay, strength: strength,
+            own: own, colors: colors)
+    }
+
+    var bulbGlowColors: [CGColor]? {
+        decor.glowColors
     }
 
     @discardableResult
@@ -2059,14 +2030,13 @@ final class DeleteKey: UIControl {
     }
 }
 
-
-/// Keyboard-wide bulb wave (user 2026-12-30):
-/// pressing a key lights its bulb brightest,
-/// then the light ripples ring by ring across
-/// the whole keyboard -- each key delays by
-/// distance and peaks dimmer -- and fades in
-/// the same order. Walks the live key tree;
-/// no registry to keep in sync.
+/// 2D fallback bulb light (user 2026-12-31):
+/// pressing a key lights only its own bulb;
+/// light spills through the glass onto
+/// neighbours with distance falloff in the
+/// source colour, neighbour bulbs stay at
+/// rest. Walks the live key tree; no
+/// registry to keep in sync.
 enum BulbWave {
     static func fire(from source: UIView) {
         guard KeyStyle.darkMode,
@@ -2096,21 +2066,37 @@ enum BulbWave {
                 to: root)
             let dist = hypot(centre.x - origin.x,
                              centre.y - origin.y)
-            // Visible ripple, not a colour
-            // wash (user 2026-12-30: previous
-            // soft version vanished, the one
-            // before filled whole keys).
-            // Peak 0.65, ~55ms per key pitch,
-            // rings clearly readable.
-            let delay = Double(dist) / 700
-            let strength = Float(max(
-                0.08, 0.65 - dist / 520))
+            // Only the pressed key lights its
+            // bulb; neighbours receive spilled
+            // light in the source colour with
+            // natural falloff, their bulbs stay
+            // at rest (user 2026-12-31). Same
+            // spill math as the 3D scene.
+            let own = key === source
+            let delay = own
+                ? 0
+                : ChristmasMath.spillDelay(
+                    distance: Double(dist))
+            let strength = Float(own
+                ? 0.82
+                : ChristmasMath.glassGlowAlpha(
+                    level: ChristmasMath
+                        .spillStrength(
+                            distance: Double(dist))))
+            let colors = (source as? KeyButton)?
+                .bulbGlowColors
+                ?? (source as? DeleteKey)?
+                    .bulbGlowColors
             if let button = key as? KeyButton {
                 button.waveLight(
-                    delay: delay, strength: strength)
+                    delay: delay,
+                    strength: strength,
+                    own: own, colors: colors)
             } else if let delete = key as? DeleteKey {
                 delete.waveLight(
-                    delay: delay, strength: strength)
+                    delay: delay,
+                    strength: strength,
+                    own: own, colors: colors)
             }
         }
     }
@@ -2251,19 +2237,18 @@ struct KeyDecorLayers {
             suppressSnowBulb: suppressSnowBulb)
     }
 
-    /// Press effect (user 2026-12-30): night
-    /// bulb glow ripples out from the bulb over
-    /// ~0.35s, holds, fades ~0.5s after release
-    /// (not a flash); day snow shatters -- uneven
+    /// Press effect: night, only the pressed
+    /// bulb lights and light spills onto
+    /// neighbours (BulbWave); day snow
+    /// shatters -- uneven
     /// shards burst outward and tumble ~0.45s
     /// while the pile briefly sinks. Both are
     /// interruptible for fast typing.
     func setLit(_ lit: Bool, animated: Bool) {
         if !bulbGlow.isHidden {
-            // Night bulb: the press fires a
-            // keyboard-wide wave (BulbWave);
-            // release does nothing, the wave
-            // fades ring by ring on its own.
+            // Night bulb: the press fires
+            // BulbWave; release does nothing,
+            // the light fades on its own.
             if lit { onBulbPress?() }
             return
         }
@@ -2338,14 +2323,17 @@ struct KeyDecorLayers {
             layer.add(sink, forKey: "sink")
         }
     }
-    /// One ring of the keyboard-wide wave
-    /// (user 2026-12-30): light after `delay`,
-    /// peak at `strength`, then fade. The
-    /// pressed key fires with delay 0 /
-    /// strength 1; neighbours follow by
-    /// distance, dimmer each ring.
-    func wave(delay: Double, strength: Float) {
+    /// Spilled/own light wash: fade in to
+    /// `strength`, hold, fade out. Bulb
+    /// layers flare only when `own`.
+    var glowColors: [CGColor]? {
+        bulbGlow.colors as? [CGColor]
+    }
+
+    func wave(delay: Double, strength: Float,
+              own: Bool, colors: [CGColor]?) {
         guard !bulbGlow.isHidden else { return }
+        if let colors { bulbGlow.colors = colors }
         let now = CACurrentMediaTime()
         bulbGlow.removeAnimation(forKey: "ripple")
         bulbGlow.removeAnimation(forKey: "bulbFade")
@@ -2370,14 +2358,15 @@ struct KeyDecorLayers {
             CAMediaTimingFunction(name: .easeOut)
         bulbGlow.add(scale, forKey: "ripple")
         bulbGlow.transform = CATransform3DIdentity
-        for layer in [bulbLayer, bulbDetailLayer] {
+        // Neighbour bulbs do not light: only
+        // the pressed key's bulb layers flare.
+        for layer in own
+            ? [bulbLayer, bulbDetailLayer] : [] {
             layer.removeAnimation(forKey: "waveLit")
             let lit = CAKeyframeAnimation(
                 keyPath: "opacity")
             let rest: Float =
                 layer === bulbLayer ? 0.55 : 0.7
-            // Pressed bulb lights fully;
-            // neighbours only brighten slightly.
             let peak = min(1, rest + strength * 1.4)
             lit.values = [rest, peak, peak, rest]
             lit.keyTimes = [0, 0.2, 0.38, 1]

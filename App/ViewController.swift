@@ -1152,9 +1152,7 @@ private struct HomeView: View {
     /// (kind theme-pack): listing + download here,
     /// keyboard reads the installed JSON.
     private func fetchRemoteThemes() {
-        let url = URL(string:
-            "https://jtcdm.xyz/shuangpin/manifest.json")!
-        var request = URLRequest(url: url)
+        var request = URLRequest(url: Engine.catalogURL)
         request.cachePolicy =
             .reloadIgnoringLocalCacheData
         themeCheckFailed = false

@@ -1,7 +1,6 @@
 import Darwin
 import UIKit
 
-
 /// Right block of the nine-grid panel. Draws the
 /// L-shaped return keycap as one shape behind its
 /// two touch segments (vertical segment at row 3
@@ -875,7 +874,6 @@ extension KeyboardViewController {
             break
         }
     }
-
 
     /// Expanded-grid pan, copied from the strip: measure in the
     /// non-scrolling overlay so mapping is 1:1, drive
@@ -2072,7 +2070,6 @@ extension KeyboardViewController {
         panelView.onDelete = { [weak self] in _ = self?.deleteStep() }
         return panelView
     }
-
 
     /// Requests the host app queued in shared settings:
     /// dictionary files and the model live in this

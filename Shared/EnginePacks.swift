@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// Engine data packs (libime swap, 2026-12-28):
@@ -46,12 +45,6 @@ struct EnginePackEntry: Codable, Equatable {
     var isEngine: Bool {
         isEngineData || isEnginePack || isFontPack
     }
-    /// Install order: main data first (packs load
-    /// after it), font last.
-    var installRank: Int {
-        isEngineData ? 0 : (isEnginePack ? 1 : 2)
-    }
-
 }
 
 enum EnginePackError: LocalizedError {
@@ -326,7 +319,8 @@ final class EnginePackManager {
         _ entry: EnginePackEntry, payload: URL
     ) -> Result<Void, Error> {
         do {
-            guard try Self.sha256(of: payload)
+            guard try PackageInstall.sha256Hex(
+                    ofFileAt: payload)
                     == entry.sha256.lowercased() else {
                 throw EnginePackError.shaMismatch
             }
@@ -463,18 +457,4 @@ final class EnginePackManager {
             ("enginePackInstalled", 1)])
     }
 
-    static func sha256(of fileURL: URL) throws -> String {
-        let input = try FileHandle(forReadingFrom: fileURL)
-        defer { try? input.close() }
-        var hasher = SHA256()
-        while true {
-            let chunk = try autoreleasepool {
-                try input.read(upToCount: 262_144)
-            }
-            guard let chunk, !chunk.isEmpty else { break }
-            hasher.update(data: chunk)
-        }
-        return hasher.finalize()
-            .map { String(format: "%02x", $0) }.joined()
-    }
 }

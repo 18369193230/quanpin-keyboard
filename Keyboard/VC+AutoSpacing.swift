@@ -4,7 +4,6 @@ import UIKit
 extension KeyboardViewController {
     // MARK: - Auto spacing between Chinese and English / digits
 
-
     static func isHan(_ character: Character) -> Bool {
         guard let value = character.unicodeScalars.first?.value
         else { return false }
@@ -50,7 +49,6 @@ extension KeyboardViewController {
     static func keepContext(_ text: String) -> String {
         String(text.suffix(64))
     }
-
 
     /// Text before the cursor (the last 64 characters). No marked text
     /// is ever in the host, so this is simply what the host reports.

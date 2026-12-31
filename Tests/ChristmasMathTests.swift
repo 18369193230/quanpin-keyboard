@@ -146,25 +146,45 @@ final class ChristmasMathTests: XCTestCase {
         }
     }
 
-    func testWave_delayStrengthEnvelope() {
+    func testSpill_delayStrengthEnvelope() {
+        // Spill delay near-zero: no ring-by-
+        // ring bulb switching feel.
         XCTAssertEqual(
-            ChristmasMath.waveDelay(distance: 0),
+            ChristmasMath.spillDelay(distance: 0),
             0, accuracy: 0.001)
-        XCTAssertGreaterThan(
-            ChristmasMath.waveDelay(distance: 200),
-            ChristmasMath.waveDelay(distance: 40))
-        // Pressed key peaks at the shipped
-        // middle strength; far keys keep a
-        // faint floor, never negative.
-        XCTAssertEqual(
-            ChristmasMath.waveStrength(distance: 0),
-            0.62, accuracy: 0.001)
         XCTAssertLessThan(
-            ChristmasMath.waveStrength(distance: 120),
-            ChristmasMath.waveStrength(distance: 0))
+            ChristmasMath.spillDelay(distance: 320),
+            0.1)
+        // Spill strength: one pitch clearly
+        // weaker than the pressed key, two
+        // pitches weaker still, far ~zero,
+        // no floor.
+        let ring = ChristmasMath
+            .spillStrength(distance: 40)
+        XCTAssertTrue((0.28...0.42).contains(ring))
+        XCTAssertLessThan(
+            ChristmasMath.spillStrength(
+                distance: 80),
+            ring)
+        XCTAssertLessThan(
+            ChristmasMath.spillStrength(
+                distance: 900),
+            0.01)
+        // Wash alpha: pressed peak in the
+        // 0.75-0.85 glass band, rest dark,
+        // spill wash below pressed.
+        XCTAssertTrue(
+            (0.75...0.85).contains(
+                ChristmasMath.glassGlowAlpha(
+                    level: 1)))
         XCTAssertEqual(
-            ChristmasMath.waveStrength(distance: 900),
-            0.07, accuracy: 0.001)
+            ChristmasMath.glassGlowAlpha(level: 0),
+            0, accuracy: 0.001)
+        XCTAssertLessThan(
+            ChristmasMath.glassGlowAlpha(
+                level: ring),
+            ChristmasMath.glassGlowAlpha(
+                level: 1))
         // Envelope: dark, rise, hold, fade.
         XCTAssertEqual(
             ChristmasMath.glowEnvelope(0),
@@ -175,9 +195,6 @@ final class ChristmasMathTests: XCTestCase {
         XCTAssertEqual(
             ChristmasMath.glowEnvelope(1),
             0, accuracy: 0.001)
-        XCTAssertTrue(
-            ChristmasMath.glowEnvelope(0.7) > 0
-                && ChristmasMath.glowEnvelope(0.7) < 1)
     }
 
     func testSnowfall_lanesAndPopulation() {

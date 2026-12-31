@@ -9,7 +9,7 @@ import simd
 /// typewriter engine (2026-12-31) so both
 /// themes share one pipeline instead of
 /// parallel renderers: instanced unit geometry,
-/// one Blinn pipeline, contentsScale 1.5, two
+/// one Blinn pipeline, contentsScale 2, two
 /// drawables, no depth texture (painter sort
 /// by instance z), no MSAA, no shadow map.
 /// Memory (device 2026-12-31: build->first
@@ -18,8 +18,11 @@ import simd
 /// ~1.46MB; pool + CA compositing surface +
 /// depth texture priced surfaces at ~6-8MB
 /// before Metal's fixed device/shader cost.
-/// Scale 1.5 cuts every surface 44%, depth
-/// texture gone, one instance buffer.
+/// Scale 1.5 was tried in 1.0.141 and the
+/// user judged every theme element blurred,
+/// so scale is back to 2 (clarity over the
+/// ~3MB surface saving); depth texture
+/// gone, one instance buffer stay.
 /// SceneKit priced +27-32MB on device and was
 /// abandoned; this renderer's target increment
 /// is <8MB and each scene's probes measure it.
@@ -121,6 +124,8 @@ final class MetalSceneRenderer: NSObject {
     /// uses a few hundred; Christmas snow +
     /// particle pool + bulbs stays under this.
     static let maxInstances = 768
+    /// Below this avail, theme scenes stay 2D.
+    static let minAvailMB = 56.0
     private let frameSemaphore =
         DispatchSemaphore(value: 1)
     private var displayLink: CADisplayLink?
@@ -139,10 +144,10 @@ final class MetalSceneRenderer: NSObject {
     init(host: UIView, onTop: Bool) {
         super.init()
         metalLayer.frame = host.bounds
-        // 1.5 not 2: surfaces are the memory
-        // (header). Rods behind caps, snow/glow
-        // soft; 1.5 on 3x stays clean.
-        metalLayer.contentsScale = 1.5
+        // Scale 2 (1.0.140 clarity). 1.5 saved
+        // surfaces but blurred every element
+        // on device (2026-12-31 user verdict).
+        metalLayer.contentsScale = 2.0
         Self.sizeDrawable(metalLayer,
                           to: host.bounds)
         metalLayer.pixelFormat = .bgra8Unorm
@@ -248,15 +253,15 @@ final class MetalSceneRenderer: NSObject {
         Self.sizeDrawable(metalLayer, to: bounds)
     }
 
-    /// Pin drawable to bounds x 1.5 explicitly:
+    /// Pin drawable to bounds x 2 explicitly:
     /// implicit sizing can follow screen scale
     /// and quietly triple the surface stack.
     private static func sizeDrawable(
         _ layer: CAMetalLayer, to bounds: CGRect
     ) {
         layer.drawableSize = CGSize(
-            width: max(bounds.width * 1.5, 1),
-            height: max(bounds.height * 1.5, 1))
+            width: max(bounds.width * 2.0, 1),
+            height: max(bounds.height * 2.0, 1))
     }
 
     /// Register/replace a material. params:
@@ -777,4 +782,182 @@ final class MetalSceneRenderer: NSObject {
         return float4(rgb * alpha, alpha);
     }
     """
+}
+
+/// Shared lifecycle host for the 3D theme
+/// scenes: lazy build behind avail/cooldown
+/// gates, signature rebuild, probe trio
+/// (`probePrefix` + BuildStart/FirstFrame/
+/// Teardown), teardown + 60s suppression,
+/// ensure retry, pause.
+/// Scenes keep geometry/tick/press only, so
+/// a future theme inherits the memory rules.
+final class ThemeSceneHost {
+    private let probePrefix: String
+    private let onTop: Bool
+    private(set) var renderer: MetalSceneRenderer?
+    private(set) var signature = 0
+    private var building = false
+    private var ensureScheduled = false
+    /// Pressure/failed teardown suppresses
+    /// rebuild; 2D decor carries meanwhile.
+    private var suppressUntil = Date.distantPast
+
+    init(probePrefix: String, onTop: Bool) {
+        self.probePrefix = probePrefix
+        self.onTop = onTop
+    }
+
+    /// Build lazily / rebuild on signature
+    /// move (same sequence: size, `build`
+    /// wires tick + geometry, fps, frame,
+    /// `onChanged`). `onFailure`: non-viable
+    /// Metal, 2D carries, retry after 60s.
+    func ensure(
+        host: UIView, signature sig: Int,
+        fps: Int = 60,
+        build: (MetalSceneRenderer) -> Void,
+        onChanged: () -> Void = {},
+        onFailure: (() -> Void)? = nil
+    ) {
+        guard !building else { return }
+        if let renderer {
+            guard sig != signature else { return }
+            signature = sig
+            finish(renderer, host: host, fps: fps,
+                   build: build, onChanged: onChanged)
+            return
+        }
+        guard Date() >= suppressUntil,
+              PerfLog.availMB()
+                  > MetalSceneRenderer.minAvailMB
+        else { return }
+        building = true
+        PerfLog.recordLifecycle(
+            probePrefix + "BuildStart")
+        let built = MetalSceneRenderer(
+            host: host, onTop: onTop)
+        guard built.isViable else {
+            built.teardown()
+            suppressUntil =
+                Date().addingTimeInterval(60)
+            building = false
+            (onFailure ?? onChanged)()
+            return
+        }
+        renderer = built
+        signature = sig
+        built.onFirstFrame = { [probePrefix] in
+            PerfLog.recordLifecycle(
+                probePrefix + "FirstFrame")
+        }
+        finish(built, host: host, fps: fps,
+               build: build, onChanged: onChanged)
+        building = false
+    }
+
+    private func finish(
+        _ renderer: MetalSceneRenderer,
+        host: UIView, fps: Int,
+        build: (MetalSceneRenderer) -> Void,
+        onChanged: () -> Void
+    ) {
+        renderer.worldSize = host.bounds.size
+        renderer.resize(to: host.bounds)
+        build(renderer)
+        renderer.setPreferredFPS(fps)
+        renderer.requestFrame()
+        onChanged()
+    }
+
+    /// Retry next runloop (frames may not
+    /// be laid out on the first pass).
+    func scheduleEnsure(
+        _ work: @escaping () -> Void
+    ) {
+        guard !ensureScheduled else { return }
+        ensureScheduled = true
+        DispatchQueue.main.async { [weak self] in
+            self?.ensureScheduled = false
+            work()
+        }
+    }
+
+    /// Shed scene + probe + restore 2D via
+    /// `onChanged`. No scene up: only
+    /// `onAbsent`, no probe (no ring flood).
+    func teardown(
+        probe: Bool, cooldown: TimeInterval,
+        clear: () -> Void,
+        onChanged: () -> Void = {},
+        onAbsent: () -> Void = {}
+    ) {
+        guard let renderer else {
+            onAbsent()
+            return
+        }
+        renderer.teardown()
+        self.renderer = nil
+        signature = 0
+        clear()
+        if cooldown > 0 {
+            suppressUntil =
+                Date().addingTimeInterval(cooldown)
+        }
+        if probe {
+            PerfLog.recordLifecycle(
+                probePrefix + "Teardown")
+        }
+        onChanged()
+    }
+
+    /// Covered pause; resume re-arms only
+    /// for continuous scenes.
+    func setPaused(_ paused: Bool,
+                   resumeFrame: Bool) {
+        renderer?.setPaused(paused)
+        if !paused, resumeFrame {
+            renderer?.requestFrame()
+        }
+    }
+
+    /// Layout fingerprint: scalar values plus
+    /// key-frame centres/widths, order as given.
+    static func signature(
+        _ values: [Int], frames: [CGRect]
+    ) -> Int {
+        var hash = 0
+        let all = values + frames.flatMap {
+            [Int($0.midX.rounded()),
+             Int($0.midY.rounded()),
+             Int($0.width.rounded())]
+        }
+        for value in all {
+            hash = hash &* 131 &+ value
+        }
+        return hash
+    }
+
+    /// Every key under `container`, frames in
+    /// `target` coords, walk order preserved.
+    static func keyFrames(
+        in container: UIView, excluding: UIView,
+        convertTo target: UIView
+    ) -> [(view: UIView, frame: CGRect)] {
+        var found: [(UIView, CGRect)] = []
+        func walk(_ view: UIView) {
+            if view === excluding { return }
+            if view is KeyButton
+                || view is DeleteKey {
+                let f = view.convert(
+                    view.bounds, to: target)
+                if f.width > 0 {
+                    found.append((view, f))
+                }
+            }
+            view.subviews.forEach(walk)
+        }
+        walk(container)
+        return found
+    }
 }

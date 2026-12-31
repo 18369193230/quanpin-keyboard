@@ -186,7 +186,6 @@ final class EmojiPanelView: UIView, UICollectionViewDataSource, UICollectionView
     }
 }
 
-
 /// One reusable chip in the word picker. Highlight is a
 /// background swap only; reuse resets it so a recycled cell
 /// never shows a stale selection.
@@ -230,7 +229,6 @@ private final class WordPickerCell: UICollectionViewCell {
             : .clear
     }
 }
-
 
 /// One reusable clipboard card. The subtree (peek stack,
 /// action buttons, card, label, more button, pan) is
@@ -1086,7 +1084,6 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
     }
 }
 
-
 // MARK: - Settings panel
 //
 // Only keyboard height and haptics remain here; every other
@@ -1541,7 +1538,6 @@ final class SymbolPanelView: UIView {
         selectedCategory = sender.tag
         reloadGrid()
     }
-
 
     // Grid pools, retained for the panel's lifetime
     // (the panel itself is released on close, pools with

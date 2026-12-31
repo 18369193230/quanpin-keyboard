@@ -54,12 +54,8 @@ extension KeyboardViewController {
             || !(panel == .letters || panel == .numbers)
     }
 
-    /// Christmas decor theme up (same gate
-    /// the 3D scene uses).
     var christmasThemed: Bool {
-        KeyStyle.hasDecor && !KeyStyle.typewriter
-            && (KeyStyle.decor("snow") != nil
-                || KeyStyle.decor("bulb") != nil)
+        KeyStyle.christmasDecor
     }
 
     /// True while a visible Christmas scene

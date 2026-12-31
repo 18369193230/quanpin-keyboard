@@ -85,14 +85,49 @@ enum PoetryLines {
     /// for, so appear/lookup cannot stack builds.
     private static var indexBuildingStamp: String?
 
-    private static func stamp(of url: URL) -> String? {
-        PackageInstall.fileStamp(of: url)
+    // Line helpers over a mapped pack/index buffer,
+    // shared by lookup and indexBlockStart. Anchor
+    // compare reads the field before the tab; UTF-8
+    // byte order matches the file's sort.
+    private static func lineEnd(
+        _ raw: UnsafeRawBufferPointer, _ start: Int
+    ) -> Int {
+        var end = start
+        while end < raw.count, raw[end] != 10 { end += 1 }
+        return end
+    }
+
+    private static func lineStart(
+        _ raw: UnsafeRawBufferPointer, _ pos: Int
+    ) -> Int {
+        var start = pos
+        while start > 0, raw[start - 1] != 10 {
+            start -= 1
+        }
+        return start
+    }
+
+    private static func anchorCompare(
+        _ raw: UnsafeRawBufferPointer, _ key: [UInt8],
+        _ start: Int, _ end: Int
+    ) -> Int {
+        var tab = start
+        while tab < end, raw[tab] != 9 { tab += 1 }
+        let anchorLength = tab - start
+        let shared = min(anchorLength, key.count)
+        for i in 0..<shared where raw[start + i] != key[i] {
+            return raw[start + i] < key[i] ? -1 : 1
+        }
+        if anchorLength == key.count { return 0 }
+        return anchorLength < key.count ? -1 : 1
     }
 
     private static func combinedStamp(pack: URL) -> String? {
-        guard let packStamp = stamp(of: pack) else { return nil }
+        guard let packStamp = PackageInstall.fileStamp(
+            of: pack) else { return nil }
         return packStamp + "||"
-            + (stamp(of: indexURL(for: pack)) ?? "noidx")
+            + (PackageInstall.fileStamp(
+                of: indexURL(for: pack)) ?? "noidx")
     }
 
     /// The one pack file read: test fixture when injected,
@@ -197,7 +232,8 @@ enum PoetryLines {
     }
 
     private static func scheduleIndexBuild(pack url: URL) {
-        guard let stamp = stamp(of: url) else { return }
+        guard let stamp = PackageInstall.fileStamp(
+            of: url) else { return }
         lock.lock()
         if indexBuildingStamp == stamp {
             lock.unlock()
@@ -440,25 +476,6 @@ enum PoetryLines {
             : anchor.count == 3 ? 2 : 4
         return data.withUnsafeBytes {
             (raw: UnsafeRawBufferPointer) -> [String] in
-            func lineEnd(_ start: Int) -> Int {
-                var end = start
-                while end < raw.count, raw[end] != 10 { end += 1 }
-                return end
-            }
-            // Compare a line's anchor field (before the tab)
-            // with the key. UTF-8 byte order matches the
-            // file's sort.
-            func compare(_ start: Int, _ end: Int) -> Int {
-                var tab = start
-                while tab < end, raw[tab] != 9 { tab += 1 }
-                let anchorLength = tab - start
-                let shared = min(anchorLength, key.count)
-                for i in 0..<shared where raw[start + i] != key[i] {
-                    return raw[start + i] < key[i] ? -1 : 1
-                }
-                if anchorLength == key.count { return 0 }
-                return anchorLength < key.count ? -1 : 1
-            }
             // Scan forward from a line start at or before the
             // key's block, collecting exact-anchor rows.
             // Bounded: one index block plus duplicate rows.
@@ -468,8 +485,8 @@ enum PoetryLines {
                 var scanned = 0
                 while start < raw.count,
                       scanned <= indexStride + 64 {
-                    let end = lineEnd(start)
-                    let order = compare(start, end)
+                    let end = lineEnd(raw, start)
+                    let order = anchorCompare(raw, key, start, end)
                     if order > 0 { break }
                     if order == 0 {
                         var tab = start
@@ -497,20 +514,13 @@ enum PoetryLines {
             // whose anchor is >= key. Correct, but probes
             // ~27 scattered pages per anchor length, which
             // is exactly what the index exists to avoid.
-            func lineStart(_ pos: Int) -> Int {
-                var start = pos
-                while start > 0, raw[start - 1] != 10 {
-                    start -= 1
-                }
-                return start
-            }
             var low = 0
             var high = raw.count
             while low < high {
                 let mid = low + (high - low) / 2
-                let start = lineStart(mid)
-                let end = lineEnd(start)
-                if compare(start, end) < 0 {
+                let start = lineStart(raw, mid)
+                let end = lineEnd(raw, start)
+                if anchorCompare(raw, key, start, end) < 0 {
                     low = end + 1
                 } else {
                     high = start
@@ -531,42 +541,19 @@ enum PoetryLines {
     ) -> Int? {
         index.withUnsafeBytes {
             (raw: UnsafeRawBufferPointer) -> Int? in
-            func lineEnd(_ start: Int) -> Int {
-                var end = start
-                while end < raw.count, raw[end] != 10 { end += 1 }
-                return end
-            }
-            func lineStart(_ pos: Int) -> Int {
-                var start = pos
-                while start > 0, raw[start - 1] != 10 {
-                    start -= 1
-                }
-                return start
-            }
             // Skip the "#<packBytes>" header line.
-            var bodyStart = lineEnd(0) + 1
+            var bodyStart = lineEnd(raw, 0) + 1
             if bodyStart > raw.count { bodyStart = raw.count }
             guard bodyStart < raw.count else { return nil }
-            func compare(_ start: Int, _ end: Int) -> Int {
-                var tab = start
-                while tab < end, raw[tab] != 9 { tab += 1 }
-                let anchorLength = tab - start
-                let shared = min(anchorLength, key.count)
-                for i in 0..<shared where raw[start + i] != key[i] {
-                    return raw[start + i] < key[i] ? -1 : 1
-                }
-                if anchorLength == key.count { return 0 }
-                return anchorLength < key.count ? -1 : 1
-            }
             // First index line with anchor > key; the block
             // we want is the line before it.
             var low = bodyStart
             var high = raw.count
             while low < high {
                 let mid = low + (high - low) / 2
-                let start = lineStart(max(mid, bodyStart))
-                let end = lineEnd(start)
-                if compare(start, end) <= 0 {
+                let start = lineStart(raw, max(mid, bodyStart))
+                let end = lineEnd(raw, start)
+                if anchorCompare(raw, key, start, end) <= 0 {
                     low = end + 1
                 } else {
                     high = start
@@ -577,12 +564,12 @@ enum PoetryLines {
                 // Step back over the previous line.
                 var pos = min(low, raw.count) - 1
                 if pos > bodyStart, raw[pos] == 10 { pos -= 1 }
-                entryStart = lineStart(pos)
+                entryStart = lineStart(raw, pos)
                 if entryStart < bodyStart {
                     entryStart = bodyStart
                 }
             }
-            let end = lineEnd(entryStart)
+            let end = lineEnd(raw, entryStart)
             var tab = entryStart
             while tab < end, raw[tab] != 9 { tab += 1 }
             guard tab + 1 < end else { return nil }

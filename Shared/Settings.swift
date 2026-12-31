@@ -14,18 +14,7 @@ enum Settings {
     /// so probe candidates derived from our bundle id and
     /// keep the first whose container actually exists.
     static let groupID: String? = {
-        let base = "group.com.bianyuan.shuangpin"
-        var candidates = [base]
-        if let bundleID = Bundle.main.bundleIdentifier {
-            for part in bundleID.split(separator: ".")
-            where part.count == 10
-                && part.allSatisfy({ $0.isLetter || $0.isNumber }) {
-                candidates.append(base + "." + part)
-                candidates.append("group." + part
-                                  + ".com.bianyuan.shuangpin")
-            }
-        }
-        return candidates.first {
+        PerfLog.appGroupCandidates().first {
             FileManager.default.containerURL(
                 forSecurityApplicationGroupIdentifier: $0) != nil
         }

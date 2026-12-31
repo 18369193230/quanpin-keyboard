@@ -147,9 +147,6 @@ final class TouchDownGestureRecognizer: UIGestureRecognizer {
     }
 }
 
-
-
-
 final class KeyboardViewController: UIInputViewController {
     enum Panel { case letters, numbers, symbols, emoji, clipboard, settings }
     enum DeletedUnit {

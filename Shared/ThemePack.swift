@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 /// Pushable theme packs (user 2026-12-30: themes
@@ -289,14 +288,8 @@ enum ThemeStore {
     /// Size+mtime stamp so a re-pushed pack under
     /// the same id invalidates the appearance cache.
     static func stamp(id: String) -> String {
-        guard let attrs = try? FileManager.default
-            .attributesOfItem(
-                atPath: fileURL(id: id).path),
-              let size = attrs[.size] as? NSNumber,
-              let modified = attrs[.modificationDate]
-                as? Date
-        else { return "none" }
-        return "\(size.intValue)-\(modified.timeIntervalSince1970)"
+        PackageInstall.fileStamp(of: fileURL(id: id))
+            ?? "none"
     }
 
     /// Verify sha256 + decode + id, then install
@@ -306,8 +299,7 @@ enum ThemeStore {
     static func install(
         data: Data, entry: ThemeManifestEntry
     ) -> ThemePack? {
-        let digest = SHA256.hash(data: data)
-            .map { String(format: "%02x", $0) }.joined()
+        let digest = PackageInstall.sha256Hex(of: data)
         guard digest == entry.sha256.lowercased(),
               let pack = try? JSONDecoder().decode(
                 ThemePack.self, from: data),

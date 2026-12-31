@@ -20,12 +20,15 @@ import simd
 /// press shatters the pile into a pooled
 /// particle burst and the pile sinks, then
 /// re-accumulates smoothly on release.
-/// Night: one bulb per key, press fires a
-/// keyboard-wide light wave -- neighbours
-/// light ring by ring by distance and fade
-/// in the same order (middle strength, the
-/// 1.0.129-too-strong / 1.0.130-too-weak
-/// lesson). Leaves, frost, cat hat, tree icon
+/// Night: one small glass bulb per key
+/// (sphere + dark socket above + bright
+/// core inside), press lights only that
+/// key's bulb and its whole glass cap
+/// glows through; the light spills onto
+/// neighbours with distance falloff in
+/// the source colour -- neighbours do
+/// not light their own bulbs. Leaves,
+/// frost, cat hat, tree icon
 /// and the four candy glyphs stay 2D decor.
 /// Falling snow also runs here (user
 /// 2026-12-31): three depth lanes of flipping
@@ -42,11 +45,11 @@ import simd
 /// letters panel, full keyboard and nine-grid
 /// alike; numbers/symbols panels keep 2D.
 final class ChristmasSceneView: UIView {
-    private var renderer: MetalSceneRenderer?
-    private var signature = 0
-    private var building = false
-    private var ensureScheduled = false
-    private var suppressUntil = Date.distantPast
+    private let host = ThemeSceneHost(
+        probePrefix: "christmas3d", onTop: true)
+    private var renderer: MetalSceneRenderer? {
+        host.renderer
+    }
     private var keyFrames:
         [ObjectIdentifier: CGRect] = [:]
     private var coveredKeys: [UIView] = []
@@ -58,9 +61,13 @@ final class ChristmasSceneView: UIView {
         var moundBase: [(pos: SIMD3<Float>,
                          scale: SIMD3<Float>)] = []
         var bulb: MetalNode?
+        var core: MetalNode?
         var halo: MetalNode?
         var glow: MetalNode?
+        var rim: MetalNode?
         var glowRadius: Float = 20
+        var glowMatId: Int = 0
+        var wash: SIMD4<Float>?
     }
     private var entries: [ObjectIdentifier: Entry] = [:]
     private var pressedKeys: Set<ObjectIdentifier> = []
@@ -77,7 +84,9 @@ final class ChristmasSceneView: UIView {
     }
     private var particlePool: [MetalNode] = []
     private var particles: [ParticleState] = []
-    private var waves: [(origin: CGPoint,
+    private var waves: [(source: ObjectIdentifier,
+                         origin: CGPoint,
+                         wash: SIMD4<Float>,
                          start: CFTimeInterval)] = []
     private var flakeNodes: [(node: MetalNode,
                               spec: ChristmasMath
@@ -117,6 +126,7 @@ final class ChristmasSceneView: UIView {
         // the bulb itself stays vivid.
         case bulbBase = 100
         case glowBase = 300
+        case coreBase = 500
     }
 
     override init(frame: CGRect) {
@@ -138,17 +148,11 @@ final class ChristmasSceneView: UIView {
     deinit {
         KeyStyle.removePressObserver(
             owner: ObjectIdentifier(self))
-        clearSuppression()
+        setSuppression(false)
     }
 
-    /// 3D decor applies when a decor theme
-    /// declares snow or bulb (Christmas built-in
-    /// or a pushed pack with the same elements)
-    /// and the typewriter mechanism is not up.
     private var themed: Bool {
-        KeyStyle.hasDecor && !KeyStyle.typewriter
-            && (KeyStyle.decor("snow") != nil
-                || KeyStyle.decor("bulb") != nil)
+        KeyStyle.christmasDecor
     }
 
     func refresh() {
@@ -175,216 +179,131 @@ final class ChristmasSceneView: UIView {
         }
     }
 
-    // MARK: - Lifecycle (typewriter口径)
+    // MARK: - Lifecycle (shared host)
 
     private func ensureEngine() {
-        guard themed, !building,
+        guard themed,
               bounds.width > 100, bounds.height > 100,
               keyFrames.count > 8
         else { return }
-        let sig = layoutSignature()
-        if let renderer {
-            if sig != signature {
-                signature = sig
-                renderer.worldSize = bounds.size
-                renderer.resize(to: bounds)
+        host.ensure(
+            host: self, signature: layoutSignature(),
+            fps: snowfallWanted ? 30 : 60,
+            build: { [weak self] renderer in
+                guard let self else { return }
+                renderer.onTick = { [weak self] now in
+                    self?.tick(now) ?? false
+                }
                 buildNodes()
-                applySuppression()
-                renderer.setPreferredFPS(
-                    snowfallWanted ? 30 : 60)
-                renderer.requestFrame()
-                onSnowfallStateChanged?()
-            }
-            return
-        }
-        guard Date() >= suppressUntil,
-              PerfLog.availMB() > 56 else { return }
-        building = true
-        PerfLog.recordLifecycle(
-            "christmas3dBuildStart")
-        let built = MetalSceneRenderer(
-            host: self, onTop: true)
-        guard built.isViable else {
-            // Metal setup failed: full 2D decor
-            // carries the theme, retry later.
-            built.teardown()
-            suppressUntil =
-                Date().addingTimeInterval(60)
-            building = false
-            clearSuppression()
-            onSnowfallStateChanged?()
-            return
-        }
-        renderer = built
-        signature = sig
-        built.worldSize = bounds.size
-        built.onFirstFrame = {
-            PerfLog.recordLifecycle(
-                "christmas3dFirstFrame")
-        }
-        built.onTick = { [weak self] now in
-            self?.tick(now) ?? false
-        }
-        buildNodes()
-        applySuppression()
-        building = false
-        built.setPreferredFPS(
-            snowfallWanted ? 30 : 60)
-        built.requestFrame()
-        onSnowfallStateChanged?()
+                setSuppression(true)
+            },
+            onChanged: { [weak self] in
+                self?.onSnowfallStateChanged?()
+            },
+            onFailure: { [weak self] in
+                self?.setSuppression(false)
+                self?.onSnowfallStateChanged?()
+            })
     }
 
     private func scheduleEnsureEngine() {
-        guard !ensureScheduled else { return }
-        ensureScheduled = true
-        DispatchQueue.main.async { [weak self] in
+        host.scheduleEnsure { [weak self] in
             guard let self else { return }
-            self.ensureScheduled = false
-            self.collectFrames()
-            self.ensureEngine()
+            collectFrames()
+            ensureEngine()
         }
     }
 
     private func teardownEngine(probe: Bool,
                                 cooldown: TimeInterval) {
-        guard let renderer else {
-            clearSuppression()
-            return
-        }
-        renderer.teardown()
-        self.renderer = nil
-        signature = 0
-        entries = [:]
-        particles = []
-        particlePool = []
-        flakeNodes = []
-        waves = []
-        pressedKeys = []
-        pileScale = [:]
-        releaseTime = [:]
-        if cooldown > 0 {
-            suppressUntil =
-                Date().addingTimeInterval(cooldown)
-        }
-        clearSuppression()
-        if probe {
-            PerfLog.recordLifecycle(
-                "christmas3dTeardown")
-        }
-        // 2D snowfall resumes if still wanted.
-        onSnowfallStateChanged?()
+        host.teardown(
+            probe: probe, cooldown: cooldown,
+            clear: { [weak self] in
+                guard let self else { return }
+                clearNodes()
+                pressedKeys = []
+                pileScale = [:]
+                releaseTime = [:]
+                setSuppression(false)
+            },
+            onChanged: { [weak self] in
+                // 2D snowfall resumes if wanted.
+                self?.onSnowfallStateChanged?()
+            },
+            onAbsent: { [weak self] in
+                self?.setSuppression(false)
+            })
     }
 
-    /// Memory warning / pressure (trimMemory
-    /// full branch): shed the scene, 2D decor
-    /// resumes, rebuild suppressed 60s. Hide
-    /// needs no branch: the view tree dies with
-    /// the keyboard and rebuilds on appear.
     func teardownForMemoryPressure() {
         teardownEngine(probe: true, cooldown: 60)
     }
 
-    /// Covered / off-panel pause, mirroring
-    /// the 2D falling layer: snowfall must
-    /// not render unseen. Resume re-arms the
-    /// link when flakes are up.
     func setPaused(_ paused: Bool) {
-        renderer?.setPaused(paused)
-        if !paused, snowfall3DActive {
-            renderer?.requestFrame()
-        }
+        host.setPaused(paused,
+                       resumeFrame: snowfall3DActive)
     }
 
     // MARK: - 2D decor suppression
 
-    private func applySuppression() {
+    private func setSuppression(_ on: Bool) {
         for key in coveredKeys {
             if let button = key as? KeyButton {
-                button.suppressSnowBulbDecor = true
+                button.suppressSnowBulbDecor = on
             } else if let delete = key as? DeleteKey {
-                delete.suppressSnowBulbDecor = true
+                delete.suppressSnowBulbDecor = on
             }
         }
     }
-
-    private func clearSuppression() {
-        for key in coveredKeys {
-            if let button = key as? KeyButton {
-                button.suppressSnowBulbDecor = false
-            } else if let delete = key as? DeleteKey {
-                delete.suppressSnowBulbDecor = false
-            }
-        }
-    }
-
     // MARK: - Geometry collection
 
     private func collectFrames() {
         guard let container = superview else { return }
-        var frames: [ObjectIdentifier: CGRect] = [:]
-        var covered: [UIView] = []
-        func walk(_ view: UIView) {
-            if view === self { return }
-            let isKey = view is KeyButton
-                || view is DeleteKey
-            if isKey {
-                if let button = view as? KeyButton,
-                   button.chromeHidden {
-                    // Nine-grid L-return segments:
-                    // no cap of their own, no snow.
-                } else {
-                    let f = view.convert(
-                        view.bounds, to: self)
-                    if f.width > 20, f.height > 20,
-                       f.intersects(bounds) {
-                        frames[ObjectIdentifier(view)] = f
-                        covered.append(view)
-                    }
-                }
+        // Nine-grid L-return segments have no
+        // cap of their own: no snow on them.
+        let found = ThemeSceneHost.keyFrames(
+            in: container, excluding: self,
+            convertTo: self
+        ).filter { entry in
+            if let button = entry.view as? KeyButton,
+               button.chromeHidden {
+                return false
             }
-            view.subviews.forEach(walk)
+            let f = entry.frame
+            return f.width > 20 && f.height > 20
+                && f.intersects(bounds)
         }
-        walk(container)
-        guard frames.count > 8 else { return }
-        keyFrames = frames
-        coveredKeys = covered
+        guard found.count > 8 else { return }
+        keyFrames = Dictionary(
+            uniqueKeysWithValues: found.map {
+                (ObjectIdentifier($0.view), $0.frame)
+            })
+        coveredKeys = found.map { $0.view }
     }
 
     private func layoutSignature() -> Int {
-        var hash = Int(bounds.width) &* 131
-            &+ Int(bounds.height)
-        hash = hash &* 131
-            &+ (KeyStyle.darkMode ? 1 : 0)
-        // Falling-snow switch: toggling it
-        // rebuilds with / without flakes.
-        hash = hash &* 131
-            &+ (Settings.fallingLeaves ? 1 : 0)
-        // Pack-driven snow params / version: a
-        // pushed pack update must rebuild piles.
+        // Dark mode, falling-snow switch and
+        // pack snow params/version all rebuild.
         let snow = KeyStyle.decor("snow")
-        hash = hash &* 131 &+ Int(
-            (snow?.param("density", 0.62) ?? 0) * 100)
-        hash = hash &* 131 &+ Int(
-            (snow?.param("thickness", 6) ?? 0) * 10)
-        for byte in (KeyStyle.palette?.version
-            ?? "").utf8 {
-            hash = hash &* 131 &+ Int(byte)
-        }
-        for (id, frame) in keyFrames.sorted(by: {
-            if abs($0.value.midY - $1.value.midY) > 1 {
-                return $0.value.midY < $1.value.midY
+        var values = [
+            Int(bounds.width), Int(bounds.height),
+            KeyStyle.darkMode ? 1 : 0,
+            Settings.fallingLeaves ? 1 : 0,
+            Int((snow?.param("density", 0.62)
+                ?? 0) * 100),
+            Int((snow?.param("thickness", 6)
+                ?? 0) * 10),
+        ]
+        values += (KeyStyle.palette?.version
+            ?? "").utf8.map { Int($0) }
+        let frames = keyFrames.values.sorted {
+            if abs($0.midY - $1.midY) > 1 {
+                return $0.midY < $1.midY
             }
-            return $0.value.midX < $1.value.midX
-        }) {
-            _ = id
-            hash = hash &* 131
-                &+ Int(frame.midX.rounded())
-            hash = hash &* 131
-                &+ Int(frame.midY.rounded())
-            hash = hash &* 131
-                &+ Int(frame.width.rounded())
+            return $0.midX < $1.midX
         }
-        return hash
+        return ThemeSceneHost.signature(
+            values, frames: frames)
     }
 
     // MARK: - Scene construction
@@ -396,21 +315,31 @@ final class ChristmasSceneView: UIView {
         Float(bounds.height / 2 - y)
     }
 
-    private func buildNodes() {
-        guard let renderer else { return }
-        renderer.root.children = []
+    private func clearNodes() {
         entries = [:]
         particles = []
         particlePool = []
         flakeNodes = []
         waves = []
+    }
+
+    private func buildNodes() {
+        guard let renderer else { return }
+        renderer.root.children = []
+        clearNodes()
         let dark = KeyStyle.darkMode
         // Stronger key light / lower ambient
         // than the first cut: snow needs real
         // top-vs-side shading to read as volume
         // (device video 2026-12-31: flat smear).
-        renderer.ambient = dark ? 0.34 : 0.46
-        renderer.keyIntensity = dark ? 0.85 : 1.05
+        // Day snow must read white all over:
+        // high ambient + soft key keeps the
+        // diffuse near 1 on every face. The
+        // old 0.46/1.05 split left top-facing
+        // wide-key mounds at ~0.7 = grey lumps
+        // (user 2026-12-31 device screenshot).
+        renderer.ambient = dark ? 0.34 : 0.72
+        renderer.keyIntensity = dark ? 0.85 : 0.55
 
         let snowDecor = KeyStyle.decor("snow")
         let snowOn = snowDecor?.showsIn(
@@ -425,8 +354,13 @@ final class ChristmasSceneView: UIView {
         var snowColor = SIMD4<Float>(1, 1, 1, 1)
         if let hex = snowDecor?.colors?.first,
            let (r, g, b) = ThemePack.rgb(hex) {
+            // Snow is near-pure white whatever
+            // the pack tint says; a grey pack
+            // colour must not grey the piles.
             snowColor = SIMD4(
-                Float(r), Float(g), Float(b), 1)
+                max(Float(r), 0.96),
+                max(Float(g), 0.97),
+                max(Float(b), 0.98), 1)
         }
         renderer.setMaterial(
             Mat.snow.rawValue, color: snowColor,
@@ -441,7 +375,7 @@ final class ChristmasSceneView: UIView {
         // glowed like a cloud band).
         renderer.setMaterial(
             Mat.snowShadow.rawValue,
-            color: SIMD4(0.83, 0.87, 0.92, 1),
+            color: SIMD4(0.90, 0.93, 0.97, 1),
             specular: 0.1, exponent: 8)
         renderer.setMaterial(
             Mat.socket.rawValue,
@@ -512,23 +446,32 @@ final class ChristmasSceneView: UIView {
                     // not a flat cloud slice),
                     // inside the top edge, glyph
                     // centre left clear.
+                    // Mound size caps at letter-key
+                    // scale: wide keys used to get
+                    // huge flat top-facing discs
+                    // that shaded grey (see above).
                     let rx = Float(
                         mound.radiusFrac
-                            * Double(spread))
+                            * Double(min(spread, 46)))
                     let h = Float(mound.height)
                     let cx = wx(frame.midX + CGFloat(
                         mound.xFrac
                             * Double(spread)))
+                    // Explicit z per layer so the
+                    // shade base can never paint
+                    // over the snow body (painter
+                    // sort, no depth texture).
                     let layers: [(
                         mat: Int, wide: Float,
-                        tall: Float, lift: Float
+                        tall: Float, lift: Float,
+                        z: Float
                     )] = [
                         (Mat.snowShadow.rawValue,
-                         0.92, 0.38, 0),
+                         0.82, 0.38, 0, 5),
                         (Mat.snow.rawValue,
-                         0.78, 0.42, 0.45),
+                         0.78, 0.42, 0.45, 7),
                         (Mat.snow.rawValue,
-                         0.5, 0.36, 0.82),
+                         0.5, 0.36, 0.82, 8.5),
                     ]
                     for layer in layers {
                         let node = renderer.root.add(
@@ -540,7 +483,7 @@ final class ChristmasSceneView: UIView {
                             wy(frame.minY + 5
                                 - CGFloat(
                                     h * layer.lift)),
-                            7)
+                            layer.z)
                         let scale = SIMD3<Float>(
                             rx * layer.wide,
                             h * layer.tall,
@@ -574,73 +517,127 @@ final class ChristmasSceneView: UIView {
                     + index
                 renderer.setMaterial(
                     matId, color: rgba,
-                    specular: 0.9, exponent: 64)
-                // Whole-key wash runs desaturated
-                // (mixed toward pale grey) so a
-                // lit row reads as coloured light
-                // on dark caps, not a rainbow
-                // light box (user 2026-12-31).
+                    specular: 1.2, exponent: 96)
+                // Glass wash: the bulb colour
+                // mixed toward white so it reads
+                // as light through glass, not
+                // saturated paint (user
+                // 2026-12-31). The core inside
+                // the bulb runs nearer white
+                // still -- the hot filament.
                 let wash = SIMD4<Float>(
-                    rgba.x * 0.55 + 0.34,
-                    rgba.y * 0.55 + 0.34,
-                    rgba.z * 0.55 + 0.36, 1)
+                    rgba.x * 0.62 + 0.38,
+                    rgba.y * 0.62 + 0.38,
+                    rgba.z * 0.62 + 0.40, 1)
                 let glowMatId = Mat.glowBase
                     .rawValue + index
                 renderer.setMaterial(
                     glowMatId, color: wash,
                     specular: 0.2, exponent: 8)
+                let coreMatId = Mat.coreBase
+                    .rawValue + index
+                renderer.setMaterial(
+                    coreMatId,
+                    color: SIMD4(
+                        rgba.x * 0.35 + 0.65,
+                        rgba.y * 0.35 + 0.65,
+                        rgba.z * 0.35 + 0.67, 1),
+                    specular: 0.2, exponent: 8)
                 let cx = frame.maxX - 10
+                // A bulb, not a flat dot (user
+                // 2026-12-31): dark socket short
+                // column above, small glass
+                // sphere ~5pt below it, bright
+                // core inside the sphere. Sharp
+                // edges: lit sphere with a tight
+                // specular point, unlit solid
+                // core, tight steep halo.
                 let socket = renderer.root.add(
                     MetalNode(
                         geo: .cylinder,
                         mat: Mat.socket.rawValue))
                 socket.pos = SIMD3(
-                    wx(cx), wy(frame.minY + 3), 7)
-                socket.scale = SIMD3(2.6, 4.2, 2.6)
+                    wx(cx), wy(frame.minY + 6), 8)
+                socket.scale = SIMD3(1.5, 4.2, 1.5)
                 let bulb = renderer.root.add(
                     MetalNode(geo: .sphere, mat: matId))
                 bulb.pos = SIMD3(
-                    wx(cx), wy(frame.minY + 12), 9)
-                // ~6.8pt diameter bulb (user
-                // 2026-12-31: 9.2pt too big, first
-                // cut 6pt too speck-like; halo
-                // carries the rest), near-opaque.
-                bulb.scale = SIMD3(3.4, 4.0, 3.4)
-                bulb.alpha = 0.88
+                    wx(cx), wy(frame.minY + 11), 9)
+                bulb.scale = SIMD3(2.5, 2.7, 2.5)
+                bulb.alpha = 0.92
                 entry.bulb = bulb
-                // Standing halo so the bulb reads
-                // as a light source at rest.
+                let core = renderer.root.add(
+                    MetalNode(
+                        geo: .sphere, mat: coreMatId))
+                core.pos = SIMD3(
+                    wx(cx), wy(frame.minY + 11), 10)
+                core.scale = SIMD3(1.15, 1.3, 1.15)
+                core.alpha = 0.55
+                core.shade = .unlit
+                entry.core = core
+                // Tight standing halo, steep
+                // falloff (glow shader), so the
+                // bulb reads as a light source
+                // without a fuzzy blob.
                 let halo = renderer.root.add(
                     MetalNode(geo: .disc, mat: matId))
                 halo.pos = SIMD3(
-                    wx(cx), wy(frame.minY + 12),
+                    wx(cx), wy(frame.minY + 11),
                     5 + Float(index) * 0.02)
-                halo.scale = SIMD3(11, 11, 1)
-                halo.alpha = 0.28
+                halo.scale = SIMD3(7.5, 7.5, 1)
+                halo.alpha = 0.22
                 halo.shade = .glow
                 entry.halo = halo
                 let glow = renderer.root.add(
                     MetalNode(
                         geo: .disc, mat: glowMatId))
-                // Whole-key wash: disc centred on
-                // the key, radius covering the
-                // full cap (was centred on the
-                // bulb corner and fell off before
-                // reaching the glyph).
+                // Glass through-light: radial
+                // wash sourced at the bulb,
+                // centre pulled from the bulb
+                // corner toward the key centre
+                // so the whole cap lights with
+                // the bright side at the bulb;
+                // radius covers the full cap
+                // and a little past its edge.
                 let radius = Float(min(
                     max(frame.width, frame.height)
-                        * 0.95, 64))
+                        * 1.05, 70))
+                let gx = cx * 0.35
+                    + frame.midX * 0.65
+                let gy = (frame.minY + 11) * 0.3
+                    + frame.midY * 0.7
                 // Stagger depth per key so
                 // overlapping glows blend instead
                 // of depth-rejecting each other.
                 glow.pos = SIMD3(
-                    wx(frame.midX), wy(frame.midY),
+                    wx(gx), wy(gy),
                     4 + Float(index) * 0.02)
-                glow.scale = SIMD3(radius, radius, 1)
+                glow.scale = SIMD3(
+                    radius, radius * 0.88, 1)
                 glow.alpha = 0
                 glow.shade = .glow
                 entry.glow = glow
                 entry.glowRadius = radius
+                entry.glowMatId = glowMatId
+                entry.wash = wash
+                // Rim light around the cap edge:
+                // light escaping the glass edge.
+                // Torus ring lies in XZ; rotate
+                // to face the viewer, scale x/z
+                // to the cap's width/height.
+                let rim = renderer.root.add(
+                    MetalNode(
+                        geo: .torus, mat: glowMatId))
+                rim.pos = SIMD3(
+                    wx(frame.midX), wy(frame.midY),
+                    4.5 + Float(index) * 0.02)
+                rim.eulerX = Float.pi / 2
+                rim.scale = SIMD3(
+                    Float(frame.width) * 0.44, 2.2,
+                    Float(frame.height) * 0.40)
+                rim.alpha = 0
+                rim.shade = .unlit
+                entry.rim = rim
             }
             entries[id] = entry
         }
@@ -760,13 +757,17 @@ final class ChristmasSceneView: UIView {
                            frame: CGRect) {
         guard let entry = entries[id] else { return }
         let now = CACurrentMediaTime()
-        // Night: keyboard-wide light wave from
-        // this key. Cap concurrent waves so fast
-        // typing cannot stack light washes.
-        if entry.bulb != nil {
+        // Night: this key lights its own bulb;
+        // its light spills onto neighbours
+        // (their bulbs stay at rest). Cap
+        // concurrent sources so fast typing
+        // cannot stack washes.
+        if entry.bulb != nil, let wash = entry.wash {
             waves.append((
+                source: id,
                 origin: CGPoint(
                     x: frame.midX, y: frame.midY),
+                wash: wash,
                 start: now))
             if waves.count > 6 {
                 waves.removeFirst(
@@ -855,10 +856,20 @@ final class ChristmasSceneView: UIView {
             active = true
         }
         for (id, entry) in entries {
-            // Bulb/glow level from all live waves.
+            // Own bulb vs spilled light: only
+            // the pressed key's bulb/core/halo
+            // flare; neighbours keep resting
+            // bulbs and only receive wash
+            // spill in the source key's colour,
+            // falling off with distance and
+            // rising/falling with the source
+            // envelope (user 2026-12-31).
             if let bulb = entry.bulb,
                let glow = entry.glow {
-                var level = 0.0
+                var own = 0.0
+                var spill = 0.0
+                var spillWash: SIMD4<Float>?
+                var spillBest = 0.0
                 for wave in waves {
                     let dx = Double(
                         entry.frame.midX - wave.origin.x)
@@ -866,43 +877,83 @@ final class ChristmasSceneView: UIView {
                         entry.frame.midY - wave.origin.y)
                     let dist = (dx * dx + dy * dy)
                         .squareRoot()
-                    let age = now - wave.start
-                        - ChristmasMath.waveDelay(
-                            distance: dist)
-                    if age < 0 { continue }
-                    let u = age / 1.15
-                    if u > 1 { continue }
-                    let strength = ChristmasMath
-                        .waveStrength(distance: dist)
-                    level = max(
-                        level,
-                        strength
+                    if wave.source == id {
+                        let u = (now - wave.start)
+                            / 1.15
+                        if u <= 1 {
+                            own = max(
+                                own,
+                                ChristmasMath
+                                    .glowEnvelope(u))
+                        }
+                    } else {
+                        let age = now - wave.start
+                            - ChristmasMath.spillDelay(
+                                distance: dist)
+                        if age < 0 { continue }
+                        let u = age / 1.15
+                        if u > 1 { continue }
+                        let s = ChristmasMath
+                            .spillStrength(
+                                distance: dist)
                             * ChristmasMath
-                                .glowEnvelope(u))
+                                .glowEnvelope(u)
+                        spill += s
+                        if s > spillBest {
+                            spillBest = s
+                            spillWash = wave.wash
+                        }
+                    }
                 }
-                let f = Float(level)
-                let norm = min(f / 0.62, 1)
-                bulb.alpha = 0.88 + 0.12 * norm
-                let pulse = 1 + 0.3 * norm
+                // Multi-source spill stacks but
+                // clamps below own-key level.
+                spill = min(spill, 0.6)
+                let level = min(1, own + spill)
+                let f = Float(own)
+                let norm = min(f, 1)
+                // Bulb/core/halo: own press only.
+                bulb.alpha = 0.92 + 0.08 * norm
+                let pulse = 1 + 0.08 * norm
                 bulb.scale = SIMD3(
-                    3.4 * pulse, 4.0 * pulse,
-                    3.4 * pulse)
+                    2.5 * pulse, 2.7 * pulse,
+                    2.5 * pulse)
+                if let core = entry.core {
+                    core.alpha = 0.55 + 0.45 * norm
+                    let cp = 1 + 0.18 * norm
+                    core.scale = SIMD3(
+                        1.15 * cp, 1.3 * cp,
+                        1.15 * cp)
+                }
                 if let halo = entry.halo {
-                    halo.alpha = 0.28 + 0.32 * norm
-                    let hr = 11 + 6 * norm
+                    halo.alpha = 0.22 + 0.16 * norm
+                    let hr = 7.5 + 1.5 * norm
                     halo.scale = SIMD3(hr, hr, 1)
                 }
-                // Middle gear (user 2026-12-31:
-                // invisible, then rainbow light
-                // box; settle between): pressed
-                // key wash peaks ~0.5 alpha in a
-                // desaturated colour, neighbours
-                // ring by ring, caps dark at
-                // rest.
-                glow.alpha = 0.8 * f
+                // Wash colour follows the dominant
+                // light: own bulb, else the
+                // strongest spilling source.
+                if own >= spill, let wash = entry.wash {
+                    renderer?.setMaterial(
+                        entry.glowMatId, color: wash,
+                        specular: 0.2, exponent: 8)
+                } else if let wash = spillWash {
+                    renderer?.setMaterial(
+                        entry.glowMatId, color: wash,
+                        specular: 0.2, exponent: 8)
+                }
+                glow.alpha = Float(
+                    ChristmasMath.glassGlowAlpha(
+                        level: level))
                 let grow = entry.glowRadius
-                    * (0.6 + 0.4 * norm)
-                glow.scale = SIMD3(grow, grow, 1)
+                    * (0.85 + 0.15 * norm)
+                glow.scale = SIMD3(
+                    grow, grow * 0.88, 1)
+                if let rim = entry.rim {
+                    rim.alpha = min(
+                        0.55,
+                        0.55 * f
+                            + 0.18 * Float(spill))
+                }
             }
 
             // Pile sink on press, smooth

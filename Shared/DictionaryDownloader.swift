@@ -1,5 +1,4 @@
 import Compression
-import CryptoKit
 import Foundation
 
 /// Resumable dictionary-pack downloader, chunked.
@@ -150,8 +149,8 @@ final class DictionaryDownloader: NSObject,
     }
 
     static func key(for url: URL) -> String {
-        SHA256.hash(data: Data(url.absoluteString.utf8))
-            .map { String(format: "%02x", $0) }.joined()
+        PackageInstall.sha256Hex(
+            of: Data(url.absoluteString.utf8))
     }
 
     private func metaURL(_ key: String) -> URL {

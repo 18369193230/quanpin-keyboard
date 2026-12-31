@@ -67,18 +67,15 @@ final class EnglishWordList {
         let lineStarts: [Int32]
     }
 
-    private static func stamp(of url: URL) -> String? {
-        PackageInstall.fileStamp(of: url)
-    }
-
     /// Drop the mapped copy when the downloaded pack changed
     /// under us. Called on keyboard appear next to the poetry
     /// reload check and after an enwords import; never on the
     /// per-key path.
     static func reloadIfChanged() {
         lock.lock()
-        let stamp = overrideURLStorage.map { Self.stamp(of: $0) }
-            ?? Self.stamp(of: sharedURL)
+        let stamp = overrideURLStorage.map {
+                PackageInstall.fileStamp(of: $0) }
+            ?? PackageInstall.fileStamp(of: sharedURL)
         if stamp != loadedStamp {
             loadedCache = nil
             loadedStamp = stamp

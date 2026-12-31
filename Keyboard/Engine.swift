@@ -30,7 +30,6 @@ struct CloudDictionary: Codable {
     var isAddon: Bool { kind == "addon" }
     var isPoetry: Bool { kind == "poetry" }
     var isEnWords: Bool { kind == "enwords" }
-    var isBase: Bool { kind == nil || kind == "base" }
     var isFontPack: Bool { kind == "font-pack" }
     var isEngine: Bool {
         kind == "engine-data" || kind == "engine-pack"
@@ -236,7 +235,6 @@ final class Engine {
 
     private let snapshotLock = NSLock()
     private var snapshotHasDictionary = false
-    private var snapshotGeneration = 0
     /// Engine dictionary presence, published for
     /// lock-free readers (strip path): the main
     /// data set in dicts/engine/.
@@ -258,7 +256,6 @@ final class Engine {
         snapshotLock.lock()
         snapshotHasDictionary =
             Self.engineDictionaryPresent()
-        snapshotGeneration = dictionaryGenerationValue
         snapshotLock.unlock()
     }
 
@@ -266,13 +263,6 @@ final class Engine {
         snapshotLock.lock()
         defer { snapshotLock.unlock() }
         return snapshotHasDictionary
-    }
-
-    private var dictionaryGenerationValue = 0
-    var dictionaryGeneration: Int {
-        snapshotLock.lock()
-        defer { snapshotLock.unlock() }
-        return snapshotGeneration
     }
 
     /// The host app installs packs into the shared
@@ -291,7 +281,6 @@ final class Engine {
             return false
         }
         loadedDictionaryState = current
-        dictionaryGenerationValue &+= 1
         publishDictionarySnapshot()
         return true
     }
@@ -775,7 +764,8 @@ final class Engine {
                 self.dictsURL.appendingPathComponent(
                     $0.stagingName)
             }
-            let valid = Self.sha256(of: tempURL)
+            let valid = (try? PackageInstall.sha256Hex(
+                    ofFileAt: tempURL))
                     == dictionary.sha256.lowercased()
                 && (sidecar.map {
                         $0.build(tempURL, sidecarStaging!)
@@ -888,15 +878,6 @@ final class Engine {
         PoetryLines.validatePack(at: url)
     }
 
-    private static func sha256(of data: Data) -> String {
-        PackageInstall.sha256Hex(of: data)
-    }
-
-    private static func sha256(of fileURL: URL) -> String? {
-        try? PackageInstall.sha256Hex(ofFileAt: fileURL)
-    }
-
-
     enum EngineError: LocalizedError {
         case badCatalog
         case badDictionary
@@ -912,7 +893,6 @@ final class Engine {
             }
         }
     }
-
 
     // MARK: - Cache registry
 
@@ -1243,8 +1223,6 @@ final class Engine {
         for next in learned.weak.prefix(8) { add(next) }
         return Array(result.prefix(14))
     }
-
-
 
     /// Clock for learned-phrase decay, refreshed by
     /// learnedPhrases before rankedPhrases reads it.

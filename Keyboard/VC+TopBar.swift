@@ -438,8 +438,6 @@ extension KeyboardViewController {
         expandScroll.addSubview(expandStack)
     }
 
-
-
     /// Expand/collapse from the root recognizer. The chevron was
     /// visible when the finger landed, so that tap is intent:
     /// flush deferred candidates for the grid, but do NOT re-check
@@ -466,7 +464,6 @@ extension KeyboardViewController {
         expandFilterSyllableIndex = -1
         refreshTopBar()
     }
-
 
     /// Christmas icons replace the glyphs of the
     /// four top-right toolbar buttons; plain

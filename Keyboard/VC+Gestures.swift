@@ -67,7 +67,6 @@ extension KeyboardViewController: UIGestureRecognizerDelegate {
     }
 }
 
-
 extension KeyboardViewController {
     /// Long press (1s) only reveals a "重置词频" button above the
     /// candidate; the reset itself happens when that button is tapped.

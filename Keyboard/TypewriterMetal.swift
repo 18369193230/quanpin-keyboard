@@ -68,14 +68,8 @@ struct TypewriterSceneLayout {
 /// link, flat hook feet each side). Motion
 /// math lives in Shared/TypewriterLeverMath.
 /// Renders only while animating.
-final class TypewriterMetalEngine: NSObject {
-    /// False when Metal/shader/pipeline setup
-    /// failed; the mechanism view then falls back
-    /// to the 2D static drawing.
-    private(set) var isViable = false
-
-    private var layout: TypewriterSceneLayout
-    private weak var host: UIView?
+final class TypewriterMetalEngine {
+    private let layout: TypewriterSceneLayout
     private let renderer: MetalSceneRenderer
     private var root: MetalNode { renderer.root }
 
@@ -142,19 +136,14 @@ final class TypewriterMetalEngine: NSObject {
     }
     private var anims: [Anim] = []
 
-    init(layout: TypewriterSceneLayout, host: UIView) {
+    /// Renderer lifecycle (build/probes/
+    /// teardown) is the shared ThemeSceneHost's;
+    /// this engine only wires tick + geometry
+    /// onto the viable renderer it is handed.
+    init(renderer: MetalSceneRenderer,
+         layout: TypewriterSceneLayout) {
+        self.renderer = renderer
         self.layout = layout
-        self.host = host
-        renderer = MetalSceneRenderer(
-            host: host, onTop: false)
-        super.init()
-        isViable = renderer.isViable
-        guard isViable else { return }
-        renderer.worldSize = layout.bounds.size
-        renderer.onFirstFrame = {
-            PerfLog.recordLifecycle(
-                "typewriter3dFirstFrame")
-        }
         renderer.onTick = { [weak self] now in
             self?.tick(now) ?? false
         }
@@ -163,13 +152,17 @@ final class TypewriterMetalEngine: NSObject {
         renderer.requestFrame()
     }
 
-    /// Full teardown via the shared renderer;
-    /// the mechanism view logs the probe after.
-    func teardown() {
-        anims = []
-        renderer.teardown()
-        strips = []
+    /// Drop scene state on host teardown (the
+    /// host sheds the renderer itself).
+    func clearState() {
+        resetNodes()
         stripCenters = []
+        pressedKeys = []
+    }
+
+    private func resetNodes() {
+        anims = []
+        strips = []
         stripK = [:]
         stripCounter.reset()
         keyStrip = [:]
@@ -178,25 +171,6 @@ final class TypewriterMetalEngine: NSObject {
         spaceGroups = []
         spaceHooks = []
         spaceLinks = []
-        pressedKeys = []
-        isViable = false
-    }
-
-    func update(layout: TypewriterSceneLayout) {
-        self.layout = layout
-        stripK = [:]
-        stripCounter.reset()
-        keyStrip = [:]
-        keyK = [:]
-        spaceK = 0
-        anims = []
-        pressedKeys = []
-        renderer.worldSize = layout.bounds.size
-        if let host {
-            renderer.resize(to: host.bounds)
-        }
-        buildNodes()
-        renderer.requestFrame()
     }
 
     func updateColors() {
@@ -223,13 +197,13 @@ final class TypewriterMetalEngine: NSObject {
         renderer.setMaterial(
             Mat.strip.rawValue,
             color: rgba(KeyStyle.metalDarkColor),
-            specular: night ? 0.9 : 0.75,
-            exponent: night ? 72 : 52)
+            specular: night ? 0.7 : 0.6,
+            exponent: night ? 56 : 44)
         renderer.setMaterial(
             Mat.link.rawValue,
             color: rgba(KeyStyle.metalColor),
-            specular: night ? 0.9 : 0.8,
-            exponent: night ? 72 : 56)
+            specular: night ? 0.7 : 0.65,
+            exponent: night ? 56 : 48)
         renderer.setMaterial(
             Mat.plate.rawValue,
             color: rgba(KeyStyle.metalDarkColor),
@@ -245,26 +219,30 @@ final class TypewriterMetalEngine: NSObject {
             specular: 0.4, exponent: 24)
         renderer.setMaterial(
             Mat.edge.rawValue,
-            color: SIMD4(0.02, 0.02, 0.025, 1),
+            color: SIMD4(0.30, 0.31, 0.34, 1),
             specular: 0.15, exponent: 12)
         // Slot near-black both modes; the steel
         // rim disc behind it keeps the hole
         // readable in the charcoal night body.
         renderer.setMaterial(
             Mat.slot.rawValue,
-            color: SIMD4(0.02, 0.02, 0.025, 1),
+            color: night
+                ? SIMD4(0.08, 0.085, 0.095, 1)
+                : SIMD4(0.16, 0.165, 0.18, 1),
             specular: 0, exponent: 1)
         renderer.setMaterial(
             Mat.slotRim.rawValue,
-            color: rgba(KeyStyle.metalColor),
-            specular: night ? 0.7 : 0.5,
+            color: night
+                ? SIMD4(0.22, 0.23, 0.25, 0.45)
+                : SIMD4(0.30, 0.31, 0.33, 0.50),
+            specular: night ? 0.25 : 0.3,
             exponent: 40)
         renderer.setMaterial(
             Mat.shadow.rawValue,
             color: SIMD4(0, 0, 0, 1),
             specular: 0, exponent: 1)
-        renderer.ambient = night ? 0.20 : 0.30
-        renderer.keyIntensity = night ? 1.30 : 0.95
+        renderer.ambient = night ? 0.27 : 0.34
+        renderer.keyIntensity = night ? 1.18 : 1.05
         renderer.requestFrame()
     }
 
@@ -479,26 +457,18 @@ final class TypewriterMetalEngine: NSObject {
         let hi = bar.add(MetalNode(
             geo: .box, mat: Mat.highlight.rawValue))
         hi.pos = SIMD3(-0.32, 0, 0.54)
-        hi.scale = SIMD3(0.24, 0.98, 0.14)
-        hi.alpha = 0.85
+        hi.scale = SIMD3(0.18, 0.98, 0.14)
+        hi.alpha = 0.50
         let edge = bar.add(MetalNode(
             geo: .box, mat: Mat.edge.rawValue))
         edge.pos = SIMD3(0.37, 0, 0.54)
-        edge.scale = SIMD3(0.18, 0.98, 0.14)
-        edge.alpha = KeyStyle.darkMode ? 0.8 : 0.65
+        edge.scale = SIMD3(0.14, 0.98, 0.14)
+        edge.alpha = KeyStyle.darkMode ? 0.5 : 0.45
     }
 
     private func buildNodes() {
         root.children = []
-        strips = []
-        stripK = [:]
-        stripCounter.reset()
-        keyStrip = [:]
-        keyLinks = [:]
-        keyK = [:]
-        spaceGroups = []
-        spaceHooks = []
-        spaceLinks = []
+        resetNodes()
 
         stripCenters = TypewriterLeverMath
             .combCenters(
@@ -514,7 +484,7 @@ final class TypewriterMetalEngine: NSObject {
         // vertical ellipses a little taller than
         // the strip heads resting in front.
         let slotH = layout.stripTopY
-            - layout.slotTopY + 14
+            - layout.slotTopY + 22
         for cx in stripCenters {
             // Machined steel rim just behind the
             // slot disc: separates hole from body
@@ -527,9 +497,9 @@ final class TypewriterMetalEngine: NSObject {
                 wy(layout.slotTopY + slotH / 2),
                 -6.5)
             rim.scale = SIMD3(
-                5.5, Float(slotH / 2) + 0.9, 1)
+                6.6, Float(slotH / 2) + 0.9, 1)
             rim.alpha = KeyStyle.darkMode
-                ? 0.85 : 0.6
+                ? 0.45 : 0.5
             let slot = root.add(
                 MetalNode(geo: .disc,
                           mat: Mat.slot.rawValue))
@@ -538,7 +508,7 @@ final class TypewriterMetalEngine: NSObject {
                 wy(layout.slotTopY + slotH / 2),
                 -6)
             slot.scale = SIMD3(
-                4.6, Float(slotH / 2), 1)
+                5.75, Float(slotH / 2), 1)
             slot.shade = .unlit
             // Soft shadow strip on the back plane.
             let shadow = root.add(
@@ -612,9 +582,9 @@ final class TypewriterMetalEngine: NSObject {
                 head.pos = SIMD3(
                     Float(top.x),
                     Float(Double(layout.pivotY)
-                          - top.y) - 1,
+                          - top.y) - 3.5,
                     0)
-                head.scale = SIMD3(2.4, 2.6, 1.1)
+                head.scale = SIMD3(2.6, 4.5, 1.1)
             }
             let collar = node.add(
                 MetalNode(geo: .cylinder,

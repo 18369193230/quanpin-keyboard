@@ -58,8 +58,6 @@ enum ClipboardHistory {
             "clipboard", isDirectory: true)
     }
 
-    static var isShared: Bool { sharedDirectory != nil }
-
     /// History file the caller should use. In the host app
     /// this is always the shared file (its own Documents are
     /// a different sandbox; the legacy file there is not the

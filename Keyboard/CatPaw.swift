@@ -947,8 +947,6 @@ final class CatPawView: UIView {
         headLayer.removeAnimation(forKey: "patTilt")
         headLayer.add(headAngleAnimation, forKey: "patTilt")
 
-
-
         let work = DispatchWorkItem { [weak self] in
             guard let self, self.patGeneration == generation
             else { return }

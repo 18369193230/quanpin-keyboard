@@ -525,7 +525,6 @@ final class VimeMLReranker {
         }
     }
 
-
     /// Drop the loaded model and tokenizer (settings off, memory
     /// warning). The compiled model stays on disk; next use
     /// reloads it.
@@ -1165,7 +1164,6 @@ final class VimeMLReranker {
         }
         return scores
     }
-
 
     /// Fill a [1, width] int32 input from tokens
     /// (zero past tokens.count) via stride-aware pointer

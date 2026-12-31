@@ -180,24 +180,43 @@ enum ChristmasMath {
         return (hue, saturation, brightness)
     }
 
-    /// Keyboard-wide light wave (user
-    /// 2026-12-30; strengthened 2026-12-31
-    /// when invisible, then toned back the
-    /// same day when the whole row turned
-    /// into a rainbow light box): middle
-    /// gear -- pressed key clearly lit in
-    /// its colour, neighbours ring by ring,
-    /// far keys a faint floor, caps dark
-    /// again at rest.
-    static func waveDelay(distance: Double)
+    /// Night light semantics (user
+    /// 2026-12-31): only the pressed key
+    /// lights its own bulb; light spills
+    /// through the glass onto neighbours
+    /// with natural distance falloff --
+    /// neighbours do NOT light their own
+    /// bulbs. Spill delay is near-zero
+    /// (max ~0.08s across the board) so
+    /// it reads as one light source
+    /// brightening, not ring-by-ring
+    /// bulbs switching on. Spill strength
+    /// at one pitch (~40pt) is ~0.35 of
+    /// the pressed key, ~0.18 at two
+    /// pitches, near zero far away, no
+    /// floor.
+    static func spillDelay(distance: Double)
         -> Double {
-        max(distance, 0) / 560
+        max(distance, 0) / 4000
     }
 
-    static func waveStrength(distance: Double)
-        -> Double {
-        let fall = max(distance, 0) / 380
-        return max(0.07, 0.62 - fall)
+    static func spillStrength(
+        distance: Double
+    ) -> Double {
+        let d = max(distance, 0)
+        return 0.5 * exp(-d / 115)
+    }
+
+    /// Whole-key glass wash alpha for a
+    /// wave level: pressed key peaks in
+    /// the 0.75-0.85 band (light through
+    /// glass, user 2026-12-31: the toned
+    /// 0.5 wash read too dim), neighbours
+    /// scale down with their strength.
+    static func glassGlowAlpha(
+        level: Double
+    ) -> Double {
+        0.82 * min(max(level, 0), 1)
     }
 
     /// Glow envelope over the wave's life:
