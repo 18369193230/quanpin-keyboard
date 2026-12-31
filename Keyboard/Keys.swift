@@ -114,6 +114,22 @@ enum KeyStyle {
             : UIColor(red: 0.22, green: 0.235,
                       blue: 0.255, alpha: 1)
     }
+    /// Rod cylinder shading (user 2026-12-31:
+    /// linkage must read as metal): a bright
+    /// specular line down one side of the dark
+    /// steel rod and a near-black edge down the
+    /// other. Thin lines only, so night never
+    /// turns into white arches again.
+    static var rodHighlightColor: UIColor {
+        darkMode
+            ? UIColor(red: 0.82, green: 0.85,
+                      blue: 0.88, alpha: 0.80)
+            : UIColor(red: 0.96, green: 0.97,
+                      blue: 0.98, alpha: 0.85)
+    }
+    static var rodEdgeColor: UIColor {
+        UIColor(white: 0, alpha: darkMode ? 0.55 : 0.45)
+    }
     /// Typewriter rod hook: the mechanism underlay
     /// registers here to lift the pressed letter's
     /// vertical rod. Set/cleared by the underlay.
@@ -442,6 +458,8 @@ final class TypewriterCapLayer: CAShapeLayer {
 /// No touch.
 final class TypewriterMechanismView: UIView {
     private let activeRod = CAShapeLayer()
+    private let activeRodHi = CAShapeLayer()
+    private let activeRodEdge = CAShapeLayer()
     private let activeCover = CAShapeLayer()
     private var holeX: [CGFloat] = []
     private let holeY: CGFloat = 15
@@ -462,6 +480,15 @@ final class TypewriterMechanismView: UIView {
         activeRod.fillColor = UIColor.clear.cgColor
         activeRod.lineCap = .round
         activeRod.opacity = 0
+        for extra in [activeRodHi, activeRodEdge] {
+            extra.fillColor = UIColor.clear.cgColor
+            extra.lineCap = .round
+            extra.opacity = 0
+        }
+        activeRodHi.strokeColor =
+            KeyStyle.rodHighlightColor.cgColor
+        activeRodEdge.strokeColor =
+            KeyStyle.rodEdgeColor.cgColor
         activeCover.fillColor = UIColor.clear.cgColor
         activeCover.lineCap = .round
         activeCover.opacity = 0
@@ -474,6 +501,8 @@ final class TypewriterMechanismView: UIView {
         activeHead.shadowColor = UIColor.black.cgColor
         layer.addSublayer(activeCover)
         layer.addSublayer(activeRod)
+        layer.addSublayer(activeRodEdge)
+        layer.addSublayer(activeRodHi)
         layer.addSublayer(activeHead)
         KeyStyle.leverPressed = { [weak self] key, pressed in
             self?.setActive(key: key, pressed: pressed)
@@ -520,12 +549,22 @@ final class TypewriterMechanismView: UIView {
         if dirty { superview?.setNeedsLayout() }
         activeRod.strokeColor =
             KeyStyle.metalDarkColor.cgColor
+        activeRodHi.strokeColor =
+            KeyStyle.rodHighlightColor.cgColor
+        activeRodEdge.strokeColor =
+            KeyStyle.rodEdgeColor.cgColor
+        activeHead.fillColor =
+            KeyStyle.metalLightColor.cgColor
+        activeHead.strokeColor =
+            KeyStyle.metalDarkColor.cgColor
         setNeedsDisplay()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         activeRod.frame = bounds
+        activeRodHi.frame = bounds
+        activeRodEdge.frame = bounds
         activeCover.frame = bounds
         activeHead.frame = bounds
         setNeedsDisplay()
@@ -555,6 +594,20 @@ final class TypewriterMechanismView: UIView {
                 x: rodX, y: bottomRowY))
             activeRod.path = path.cgPath
             activeRod.lineWidth = rodWidth
+            // Cylinder shading rides the lift:
+            // specular line left, dark edge right.
+            for (extra, dx) in
+                [(activeRodHi, -rodWidth * 0.22),
+                 (activeRodEdge, rodWidth * 0.30)] {
+                let p = UIBezierPath()
+                p.move(to: CGPoint(
+                    x: rodX + dx, y: holeY))
+                p.addLine(to: CGPoint(
+                    x: rodX + dx, y: bottomRowY))
+                extra.path = p.cgPath
+            }
+            activeRodHi.lineWidth = rodWidth * 0.36
+            activeRodEdge.lineWidth = rodWidth * 0.32
             activeCover.path = path.cgPath
             activeCover.strokeColor =
                 KeyStyle.paperColor.cgColor
@@ -609,9 +662,11 @@ final class TypewriterMechanismView: UIView {
         activeRod.lineWidth = pressed
             ? rodWidth * 1.9 : rodWidth
         activeRod.strokeColor = (pressed
-            ? KeyStyle.metalLightColor
+            ? KeyStyle.metalColor
             : KeyStyle.metalDarkColor).cgColor
-        for layer in [activeRod, activeCover, activeHead] {
+        for layer in [activeRod, activeRodHi,
+                      activeRodEdge, activeCover,
+                      activeHead] {
             let fade = CAKeyframeAnimation(
                 keyPath: "opacity")
             fade.values = pressed
@@ -688,12 +743,27 @@ final class TypewriterMechanismView: UIView {
             path.stroke()
         }
         let rodW = rodWidth
+        // Metal cylinder (user 2026-12-31):
+        // dark steel body, specular line down
+        // the left, near-black edge down the
+        // right -- reads as a round steel rod
+        // day and night, not a flat stripe.
         func vRod(x: CGFloat, y0: CGFloat, y1: CGFloat,
                   width: CGFloat? = nil) {
-            let path = UIBezierPath()
-            path.move(to: CGPoint(x: x, y: y0))
-            path.addLine(to: CGPoint(x: x, y: y1))
-            stroke(path, rod, width ?? rodW)
+            let w = width ?? rodW
+            func line(_ dx: CGFloat, _ color: UIColor,
+                      _ lw: CGFloat) {
+                let path = UIBezierPath()
+                path.move(to: CGPoint(x: x + dx, y: y0))
+                path.addLine(to: CGPoint(
+                    x: x + dx, y: y1))
+                stroke(path, color, lw)
+            }
+            line(0, rod, w)
+            line(w * 0.30, KeyStyle.rodEdgeColor,
+                 w * 0.32)
+            line(-w * 0.22, KeyStyle.rodHighlightColor,
+                 w * 0.36)
         }
         // 17 rods, W-O band: each runs from its
         // hole above the first row straight down
@@ -729,16 +799,57 @@ final class TypewriterMechanismView: UIView {
             }
             for x in holeX {
                 // Hole: dark bore, metal rim, rod
-                // head seated inside it.
+                // head seated inside it. Rim is a
+                // diagonal metal gradient (bright
+                // top-left, dark bottom-right) and
+                // the head a radial bright-steel
+                // ball, so both read as machined
+                // metal day and night.
                 let boreR: CGFloat = 5.6
-                let bore = UIBezierPath(ovalIn: CGRect(
+                let boreRect = CGRect(
                     x: x - boreR, y: holeY - boreR,
-                    width: boreR * 2, height: boreR * 2))
+                    width: boreR * 2, height: boreR * 2)
+                let bore = UIBezierPath(ovalIn: boreRect)
                 UIColor(white: KeyStyle.darkMode
                             ? 0.02 : 0.10,
                         alpha: 1).setFill()
                 bore.fill()
-                stroke(bore, KeyStyle.metalColor, 1.6)
+                if let ctx = UIGraphicsGetCurrentContext() {
+                    // Rim ring: clip to annulus, fill
+                    // with the metal gradient.
+                    ctx.saveGState()
+                    let ring = UIBezierPath(
+                        ovalIn: boreRect.insetBy(
+                            dx: -0.8, dy: -0.8))
+                    ring.append(UIBezierPath(
+                        ovalIn: boreRect.insetBy(
+                            dx: 0.8, dy: 0.8)))
+                    ring.usesEvenOddFillRule = true
+                    ring.addClip()
+                    if let grad = CGGradient(
+                        colorsSpace:
+                            CGColorSpaceCreateDeviceRGB(),
+                        colors: [
+                            KeyStyle.metalLightColor
+                                .cgColor,
+                            KeyStyle.metalColor.cgColor,
+                            KeyStyle.metalDarkColor
+                                .cgColor] as CFArray,
+                        locations: [0, 0.55, 1]) {
+                        ctx.drawLinearGradient(
+                            grad,
+                            start: CGPoint(
+                                x: x - boreR,
+                                y: holeY - boreR),
+                            end: CGPoint(
+                                x: x + boreR,
+                                y: holeY + boreR),
+                            options: [])
+                    }
+                    ctx.restoreGState()
+                } else {
+                    stroke(bore, KeyStyle.metalColor, 1.6)
+                }
                 // Inner top shadow of the bore.
                 let shade = UIBezierPath()
                 shade.addArc(
@@ -750,13 +861,52 @@ final class TypewriterMechanismView: UIView {
                 stroke(shade,
                        UIColor(white: 0, alpha: 0.55),
                        1.4)
-                // Rod head in the hole.
+                // Rod head in the hole: bright
+                // steel ball, light from top-left.
                 let headR: CGFloat = 3.4
-                let head = UIBezierPath(ovalIn: CGRect(
+                let headRect = CGRect(
                     x: x - headR, y: holeY - headR,
-                    width: headR * 2, height: headR * 2))
-                KeyStyle.metalLightColor.setFill()
-                head.fill()
+                    width: headR * 2, height: headR * 2)
+                let head = UIBezierPath(ovalIn: headRect)
+                if let ctx = UIGraphicsGetCurrentContext() {
+                    ctx.saveGState()
+                    head.addClip()
+                    if let grad = CGGradient(
+                        colorsSpace:
+                            CGColorSpaceCreateDeviceRGB(),
+                        colors: [
+                            UIColor(white: 0.99,
+                                    alpha: 1).cgColor,
+                            KeyStyle.metalLightColor
+                                .cgColor,
+                            KeyStyle.metalColor.cgColor,
+                            KeyStyle.metalDarkColor
+                                .cgColor] as CFArray,
+                        locations: [0, 0.35, 0.75, 1]) {
+                        ctx.drawRadialGradient(
+                            grad,
+                            startCenter: CGPoint(
+                                x: x - headR * 0.35,
+                                y: holeY - headR * 0.4),
+                            startRadius: 0,
+                            endCenter: CGPoint(
+                                x: x, y: holeY),
+                            endRadius: headR * 1.35,
+                            options: [])
+                    }
+                    ctx.restoreGState()
+                    // Specular pin-point.
+                    let spec = UIBezierPath(ovalIn: CGRect(
+                        x: x - headR * 0.52,
+                        y: holeY - headR * 0.62,
+                        width: 1.3, height: 1.3))
+                    UIColor(white: 1, alpha: 0.95)
+                        .setFill()
+                    spec.fill()
+                } else {
+                    KeyStyle.metalLightColor.setFill()
+                    head.fill()
+                }
                 stroke(head, KeyStyle.metalDarkColor, 1)
             }
         }
@@ -784,6 +934,14 @@ final class TypewriterMechanismView: UIView {
                     cornerRadius: 3)
                 rod.withAlphaComponent(0.92).setFill()
                 plate.fill()
+                // Machined top edge of the plate.
+                let plateHi = UIBezierPath()
+                plateHi.move(to: CGPoint(
+                    x: fx - 12, y: top + 1))
+                plateHi.addLine(to: CGPoint(
+                    x: fx + 12, y: top + 1))
+                stroke(plateHi,
+                       KeyStyle.rodHighlightColor, 0.9)
                 // Spring coil: vertical loops across
                 // the barrel.
                 for i in 0..<5 {
@@ -793,6 +951,13 @@ final class TypewriterMechanismView: UIView {
                             x: cx - 2.5, y: top + 1.5,
                             width: 5, height: 10))
                     stroke(loop, KeyStyle.holeRodColor, 1.4)
+                    let loopHi = UIBezierPath(
+                        ovalIn: CGRect(
+                            x: cx - 3.1, y: top + 1.5,
+                            width: 5, height: 10))
+                    stroke(loopHi,
+                           KeyStyle.rodHighlightColor,
+                           0.6)
                 }
                 // Rivets at both ends of the barrel.
                 for rx in [fx - 11.5, fx + 11.5] {
