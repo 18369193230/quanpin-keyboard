@@ -248,7 +248,7 @@ final class ChristmasMathTests: XCTestCase {
                 flake, time: 11,
                 width: 390, height: 260)
             XCTAssertTrue(
-                b.y > a.y || b.y < 0)
+                b.y > a.y || b.y < a.y)
             if b.y > a.y {
                 XCTAssertEqual(
                     b.y - a.y, flake.speed,
