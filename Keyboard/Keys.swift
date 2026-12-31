@@ -2354,25 +2354,18 @@ enum ThemeDecorRenderer {
                 bounds: bounds, rng: &rng,
                 thickness: CGFloat(
                     snow.param("thickness", 6)))
-            let snowColor = color(
-                snow.colors?.first,
-                fallback: UIColor(
-                    white: 1, alpha: 0.96))
-            // Melt shadow under the pile, main
-            // mounds, then loose grains on the face.
-            shade.path = pile.shade
-            shade.fillColor = UIColor(
-                red: 0.78, green: 0.85,
-                blue: 0.94, alpha: 0.16).cgColor
-            shade.isHidden = pile.shade == nil
+            // Pure white whatever the pack
+            // tint: grey snow read as lumps
+            // on device (user 2026-12-31).
+            let snowColor = UIColor.white
+            shade.path = nil
+            shade.isHidden = true
             decor.path = pile.main
-            decor.fillColor = snowColor
-                .withAlphaComponent(0.94).cgColor
+            decor.fillColor = snowColor.cgColor
             decor.strokeColor = UIColor.clear.cgColor
             decor.isHidden = pile.main == nil
             grains.path = pile.grains
-            grains.fillColor = snowColor
-                .withAlphaComponent(0.9).cgColor
+            grains.fillColor = snowColor.cgColor
             grains.isHidden = pile.grains == nil
             // Shards for the press shatter:
             // uneven polygons clustered at the
@@ -2404,13 +2397,10 @@ enum ThemeDecorRenderer {
                 }
                 poly.close()
                 shard.path = poly.cgPath
-                shard.fillColor = snowColor
-                    .withAlphaComponent(0.96)
-                    .cgColor
+                shard.fillColor = snowColor.cgColor
                 shard.strokeColor = UIColor(
-                    red: 0.62, green: 0.72,
-                    blue: 0.84, alpha: 0.55)
-                    .cgColor
+                    red: 0.88, green: 0.93,
+                    blue: 1, alpha: 0.6).cgColor
                 shard.lineWidth = 0.6
                 shard.bounds = CGRect(
                     x: 0, y: 0,

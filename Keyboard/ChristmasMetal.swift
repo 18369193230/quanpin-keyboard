@@ -361,16 +361,15 @@ final class ChristmasSceneView: UIView {
             // Snow is near-pure white whatever
             // the pack tint says; a grey pack
             // colour must not grey the piles.
-            snowColor = SIMD4(
-                max(Float(r), 0.96),
-                max(Float(g), 0.97),
-                max(Float(b), 0.98), 1)
+            _ = (r, g, b)
+            snowColor = SIMD4(1, 1, 1, 1)
         }
-        // Semi-melted snow (user 2026-12-31):
-        // wet surface, strong smooth specular
-        // so the pile glistens like slush; the
-        // melt material is the translucent
-        // pale-blue edge/drip layer.
+        // Snow body/particles render unlit
+        // pure white (user 2026-12-31: lit
+        // top faces still shaded grey on
+        // wide keys, grey lumps); the melt
+        // material is only the translucent
+        // drip, also unlit.
         renderer.setMaterial(
             Mat.snow.rawValue, color: snowColor,
             specular: 0.9, exponent: 56)
@@ -379,7 +378,7 @@ final class ChristmasSceneView: UIView {
             specular: 0.7, exponent: 48)
         renderer.setMaterial(
             Mat.melt.rawValue,
-            color: SIMD4(0.88, 0.94, 1, 0.5),
+            color: SIMD4(0.94, 0.98, 1, 0.85),
             specular: 1.1, exponent: 80)
         // No grey shade layer: it read as
         // a grey ring around every pile
@@ -432,18 +431,15 @@ final class ChristmasSceneView: UIView {
                     thickness: thickness)
                 for (mi, mound)
                     in mounds.enumerated() {
-                    // Semi-melted pile on the cap
-                    // top (user 2026-12-31):
-                    // slumped shape -- wide flat
-                    // base spreading out, round
-                    // top, thin translucent melt
-                    // skirt at the edge -- inside
+                    // Slumped pile on the cap top:
+                    // wide base, round top, inside
                     // the top edge, glyph centre
-                    // left clear. Mound size caps
-                    // at letter-key scale: wide
-                    // keys used to get huge flat
-                    // top-facing discs that
-                    // shaded grey (see above).
+                    // clear. No melt skirt: the
+                    // translucent pale-blue layer
+                    // read as grey around every
+                    // pile (user 2026-12-31).
+                    // Unlit white, so no face can
+                    // shade grey at any size.
                     let rx = Float(
                         mound.radiusFrac
                             * Double(min(spread, 46)))
@@ -451,22 +447,15 @@ final class ChristmasSceneView: UIView {
                     let cx = wx(frame.midX + CGFloat(
                         mound.xFrac
                             * Double(spread)))
-                    // Explicit z per layer (painter
-                    // sort, no depth texture): melt
-                    // skirt under the white body.
                     let layers: [(
                         mat: Int, wide: Float,
                         tall: Float, lift: Float,
                         z: Float, alpha: Float
                     )] = [
-                        (Mat.melt.rawValue,
-                         1.10, 0.18, -0.10, 4, 0.55),
                         (Mat.snow.rawValue,
-                         1.0, 0.34, 0, 5, 1),
+                         1.0, 0.36, 0, 5, 1),
                         (Mat.snow.rawValue,
-                         0.82, 0.38, 0.40, 7, 1),
-                        (Mat.snow.rawValue,
-                         0.52, 0.34, 0.74, 8.5, 1),
+                         0.68, 0.40, 0.52, 7, 1),
                     ]
                     for layer in layers {
                         let node = renderer.root.add(
@@ -486,6 +475,7 @@ final class ChristmasSceneView: UIView {
                         node.pos = pos
                         node.scale = scale
                         node.alpha = layer.alpha
+                        node.shade = .unlit
                         entry.mounds.append(node)
                         entry.moundBase.append(
                             (pos, scale))
@@ -518,7 +508,8 @@ final class ChristmasSceneView: UIView {
                             Float(drip.width) / 2)
                         node.pos = pos
                         node.scale = scale
-                        node.alpha = 0.8
+                        node.alpha = 0.85
+                        node.shade = .unlit
                         entry.mounds.append(node)
                         entry.moundBase.append(
                             (pos, scale))
@@ -717,6 +708,7 @@ final class ChristmasSceneView: UIView {
                 let node = renderer.root.add(
                     MetalNode())
                 node.mat = Mat.particle.rawValue
+                node.shade = .unlit
                 node.alpha = 0
                 particlePool.append(node)
             }
