@@ -646,7 +646,7 @@ final class ChristmasSceneView: UIView {
                 renderer.setMaterial(
                     glowMatId, color: wash,
                     specular: 0.2, exponent: 8)
-                // Triple keys divide the
+                // Multi-bulb keys divide the
                 // width; single keys keep
                 // the top-right corner.
                 let cx = CGFloat(ChristmasMath

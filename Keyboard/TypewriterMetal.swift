@@ -238,15 +238,24 @@ final class TypewriterMetalEngine {
             (.highlight,
              KeyStyle.rodHighlightColor.simd4,
              0.4, 0.4, 24, 24),
-            (.edge, SIMD4(0.30, 0.31, 0.34, 1),
+            (.edge, night
+                ? SIMD4(0.30, 0.31, 0.34, 1)
+                : SIMD4(0.36, 0.37, 0.40, 1),
              0.15, 0.15, 12, 12),
+            // Day slot/rim lifted (user
+            // 2026-12-31: holes too black):
+            // slot diffuse-rendered ~0.34,
+            // still far below the ~0.91 body
+            // and the ~0.68 rod, so it reads
+            // as a hole with the head sinking
+            // in front of it. Night untouched.
             (.slot, night
                 ? SIMD4(0.08, 0.085, 0.095, 1)
-                : SIMD4(0.16, 0.165, 0.18, 1),
+                : SIMD4(0.26, 0.265, 0.285, 1),
              0, 0, 1, 1),
             (.slotRim, night
                 ? SIMD4(0.22, 0.23, 0.25, 0.45)
-                : SIMD4(0.30, 0.31, 0.33, 0.50),
+                : SIMD4(0.38, 0.39, 0.41, 0.50),
              0.3, 0.25, 40, 40),
             (.shadow, SIMD4(0, 0, 0,
                             night ? 0.22 : 0.18),
@@ -267,9 +276,15 @@ final class TypewriterMetalEngine {
         // night ~0.81 on charcoal 0.12 was
         // obvious (user 2026-12-31: Q/P top
         // rods move at night, not by day).
-        // 0.30/0.80 puts the day rod ~0.58:
-        // mid steel, clear of the body, not
-        // the black of 1.0.141.
+        // 0.30/0.80 with the day rod base
+        // lifted to 0.52 (user 2026-12-31:
+        // day linkage too black) puts the
+        // diffuse-rendered rod ~0.68: mid
+        // light steel, still clear of the
+        // ~0.91 body (the ~0.71 washout
+        // that hid Q/P motion is not
+        // repeated), not the black of
+        // 1.0.141.
         renderer.ambient = night ? 0.27 : 0.30
         renderer.keyIntensity = night ? 1.18 : 0.80
         renderer.requestFrame()
@@ -279,6 +294,23 @@ final class TypewriterMetalEngine {
 
     func setPressed(id: ObjectIdentifier,
                     frame: CGRect, pressed: Bool) {
+        // Self-heal a lost release (user
+        // 2026-12-31: P occasionally did not
+        // move, letter still typed): if this
+        // key is already recorded pressed,
+        // its release never arrived (panel
+        // switch / hide / rebuild swallowed
+        // it) and the old guard swallowed
+        // every later press while the strip
+        // sat sunk. Release the stale press
+        // first, then press fresh -- the
+        // counter stays balanced and the
+        // press always animates.
+        if pressed, pressedKeys.contains(id) {
+            PerfLog.recordCounter("twRepressHeal")
+            setPressed(id: id, frame: frame,
+                       pressed: false)
+        }
         if pressed {
             guard pressedKeys.insert(id).inserted
             else { return }
@@ -333,13 +365,16 @@ final class TypewriterMetalEngine {
         // releases.
         // Only keys with a built link (or a
         // Z/M strip binding) drive a strip,
-        // via that link's own strip:
-        // shift/delete/bottom-row keys have
-        // neither (blob removed, user
-        // 2026-12-31) and must not touch the
-        // strip counter -- a lost release
-        // from one of them stuck strip 0 and
-        // Q stopped moving.
+        // via that link's own strip. Every
+        // letter-panel key now has one
+        // (full-key audit, user 2026-12-31:
+        // comma/function keys included);
+        // the counter is balanced by the
+        // press/release pairing plus the
+        // lost-release self-heal above, so
+        // a swallowed release can no longer
+        // stick a strip (the old strip-0
+        // wedge that stopped Q).
         let index: Int?
         if pressed {
             index = keyLinks[id]?.stripIndex
@@ -437,6 +472,29 @@ final class TypewriterMetalEngine {
         strip.upper.eulerX = Float(
             TypewriterLeverMath
                 .upperHingeAngle(k: k))
+        // Cancel the perspective shrink of
+        // the pressing head (side strips
+        // drifted ~3.1pt toward centre,
+        // reading as running sideways, user
+        // 2026-12-31): tilt about the foot
+        // so the head sinks purely vertical
+        // on screen. Same camera dist as
+        // backFactor / MetalScene.
+        let height = Double(layout.pivotY
+                            - layout.stripTopY)
+        let headZ = TypewriterLeverMath
+            .headArc(height: height, k: k).z
+            + Double(layout.hingeY
+                     - layout.stripTopY)
+            * sin(TypewriterLeverMath
+                .upperHingeAngle(k: k))
+        let dist = Double(layout.bounds.height) / 2
+            / tan(17 * Double.pi / 180)
+        strip.node.eulerZ = Float(
+            TypewriterLeverMath.stripTilt(
+                baseX: Double(strip.base.x),
+                headZ: headZ, dist: dist,
+                height: height))
         // Shadow by physical projection
         // (user 2026-12-31: not darkening):
         // fixed key light casts the strip
@@ -473,7 +531,7 @@ final class TypewriterMetalEngine {
                 Float(TypewriterLeverMath
                     .shadowPlaneZ))
             sh.node.scale = SIMD3(
-                4 * sh.factor,
+                3.2 * sh.factor,
                 len * sh.factor, 0.5)
             // Box local +Y toward the top
             // endpoint: rotation maps
@@ -490,10 +548,16 @@ final class TypewriterMetalEngine {
         _ id: ObjectIdentifier, k: Double
     ) {
         guard let entry = keyLinks[id] else { return }
+        // x compensated for the z press-back
+        // perspective shrink (edge stems
+        // drifted ~1.8pt toward centre);
+        // screen x stays put, sink is pure
+        // vertical (user 2026-12-31).
+        let z = entry.stemBase.z - Float(4 * k)
         entry.stem.pos = SIMD3(
-            entry.stemBase.x,
-            entry.stemBase.y - Float(3 * k),
-            entry.stemBase.z - Float(4 * k))
+            entry.stemBase.x * backFactor(z: z)
+                / backFactor(z: entry.stemBase.z),
+            entry.stemBase.y - Float(3 * k), z)
     }
 
     /// Re-aim one middle link between its stem
@@ -525,11 +589,17 @@ final class TypewriterMetalEngine {
             let dy = qy - py
             let len = max((dx * dx + dy * dy)
                 .squareRoot(), 1)
+            // Centre x compensated for the
+            // link plane's press-in shrink,
+            // same as the stem: no sideways
+            // drift on screen.
+            let z = -1 + Float(ends.b.z) / 2
             node.pos = SIMD3(
-                (px + qx) / 2, (py + qy) / 2,
-                -1 + Float(ends.b.z) / 2)
+                (px + qx) / 2 * backFactor(z: z)
+                    / backFactor(z: -1),
+                (py + qy) / 2, z)
             node.eulerZ = -atan2(dx, dy)
-            node.scale = SIMD3(3.6, len + 3, 1.6)
+            node.scale = SIMD3(2.9, len + 3, 1.6)
         }
         // Straight down, hinge, straight
         // across -- no diagonal at any press
@@ -548,18 +618,23 @@ final class TypewriterMetalEngine {
         aim(entry.link, ends.a, elbow)
         aim(entry.link2, elbow,
             (x: ends.b.x, y: ends.b.y))
+        let hingeZ = -1 + Float(ends.b.z) / 2
+            - Float(3 * k)
         entry.hinge.pos = SIMD3(
-            wx(CGFloat(elbow.x)),
-            wy(CGFloat(elbow.y)),
-            -1 + Float(ends.b.z) / 2
-                - Float(3 * k))
+            wx(CGFloat(elbow.x))
+                * backFactor(z: hingeZ)
+                / backFactor(z: -1),
+            wy(CGFloat(elbow.y)), hingeZ)
         if let mid = entry.midHinge {
             // Mid vertical run, sinks with key.
+            let midZ = -1 - Float(2 * k)
             mid.pos = SIMD3(
-                wx(CGFloat(ends.a.x)),
+                wx(CGFloat(ends.a.x))
+                    * backFactor(z: midZ)
+                    / backFactor(z: -1),
                 wy(CGFloat(
                     (ends.a.y + elbow.y) / 2)),
-                -1 - Float(2 * k))
+                midZ)
         }
     }
 
@@ -649,7 +724,7 @@ final class TypewriterMetalEngine {
                 MetalNode(geo: .box,
                           mat: Mat.plate.rawValue))
             ear.pos = SIMD3(0, y, ez)
-            ear.scale = SIMD3(7, 7, 1.4)
+            ear.scale = SIMD3(5.8, 5.8, 1.4)
         }
         let pin = parent.add(
             MetalNode(geo: .cylinder,
@@ -685,11 +760,13 @@ final class TypewriterMetalEngine {
         // Slots first (behind everything): dark
         // vertical ellipses taller than the
         // strip heads resting in front. Bottom
-        // pinned 12.7 below the (unraised)
+        // pinned 9.7 below the (unraised)
         // head top, so the hole keeps its
-        // raised position and 28 height.
+        // raised position, 25 height
+        // (slimmer rods/holes, user
+        // 2026-12-31).
         let slotH = layout.stripTopY
-            - layout.slotTopY + 12.7
+            - layout.slotTopY + 9.7
         for cx in stripCenters {
             // Machined steel rim just behind the
             // slot disc: separates hole from body
@@ -710,7 +787,7 @@ final class TypewriterMetalEngine {
                 wy(layout.slotTopY + slotH / 2),
                 -12.5)
             rim.scale = SIMD3(
-                6.6, Float(slotH / 2) + 0.9, 1)
+                5.6, Float(slotH / 2) + 0.8, 1)
                 * backFactor(z: -12.5)
             rim.shade = .discAA
             let slot = root.add(
@@ -721,7 +798,7 @@ final class TypewriterMetalEngine {
                 wy(layout.slotTopY + slotH / 2),
                 -12)
             slot.scale = SIMD3(
-                5.75, Float(slotH / 2), 1)
+                4.75, Float(slotH / 2), 1)
                 * backFactor(z: -12)
             slot.shade = .discAA
             // Soft shadow strip on the back
@@ -786,7 +863,7 @@ final class TypewriterMetalEngine {
                               mat: Mat.strip.rawValue))
                 seg.pos = SIMD3(0, (ay + by) / 2, 0)
                 seg.scale = SIMD3(
-                    5, abs(by - ay) + 2, 2)
+                    4, abs(by - ay) + 2, 2)
                 addBands(to: seg)
             }
             // Lower segment: hinge to foot.
@@ -806,14 +883,14 @@ final class TypewriterMetalEngine {
                     Float(Double(layout.pivotY)
                           - top.y) - hingeLocalY - 3.5,
                     0)
-                head.scale = SIMD3(2.6, 4.5, 1.1)
+                head.scale = SIMD3(2.2, 4.0, 1.1)
             }
             addHinge(to: node, y: hingeLocalY)
             let collar = node.add(
                 MetalNode(geo: .cylinder,
                           mat: Mat.plate.rawValue))
             collar.eulerZ = Float.pi / 2
-            collar.scale = SIMD3(3.4, 5.6, 3.4)
+            collar.scale = SIMD3(3.4, 4.6, 3.4)
             strips.append(Strip(node: node,
                                 base: base,
                                 upper: upper))
@@ -824,9 +901,11 @@ final class TypewriterMetalEngine {
             applyStrip(i, k: 0)
         }
 
-        // Key roles (edge Q/P A/L, skip
-        // shift/delete, bare Z/M): shared
-        // geometry math, same as 2D fallback.
+        // Key roles (edge Q/P A/L +
+        // shift/delete + bottom row, bare
+        // Z/M): shared geometry math, same
+        // as 2D fallback. Every key drives
+        // a strip (full-key audit).
         let roles = TypewriterLeverMath.keyRoles(
             frames: layout.keys.map {
                 (x: Double($0.frame.midX),
@@ -874,12 +953,19 @@ final class TypewriterMetalEngine {
                 wy(capBottom + stemLen / 2), -2)
             stem.pos = stemBase
             stem.scale = SIMD3(
-                4.2, Float(stemLen + 2), 1.8)
+                3.4, Float(stemLen + 2), 1.8)
             addBands(to: stem)
+            // Edge attach in the row gap;
+            // bottom-row keys clamp to
+            // pivot-24 (the row3/4 gap) --
+            // their own gap is below the
+            // shaft, where no strip exists
+            // to attach to.
             let attachY = isEdge
-                ? CGFloat(TypewriterLeverMath
+                ? min(CGFloat(TypewriterLeverMath
                     .edgeAttachY(
-                        capBottom: Double(capBottom)))
+                        capBottom: Double(capBottom))),
+                    layout.pivotY - 24)
                 : CGFloat(TypewriterLeverMath
                     .attachY(
                         stemEndY: Double(stemEndY),

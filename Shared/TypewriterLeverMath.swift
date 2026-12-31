@@ -234,13 +234,20 @@ enum TypewriterLeverMath {
     /// to the strip attach -- two rigid
     /// segments, never one crooked diagonal
     /// (user 2026-12-31).
-    /// Edge-key (Q/P, A/L) link heights:
-    /// stem end and horizontal run sit in
-    /// the 8pt gap below the cap, NOT across
-    /// the next row's caps -- at stemEnd+16
-    /// the horizontal segment hid behind
-    /// the row below and Q/P showed no rod
+    /// Edge-key link heights: stem end and
+    /// horizontal run sit in the 8pt gap
+    /// below the cap, NOT across the next
+    /// row's caps -- at stemEnd+16 the
+    /// horizontal segment hid behind the
+    /// row below and Q/P showed no rod
     /// motion by day (user 2026-12-31).
+    /// +5, not +7: at +7 the pressed run
+    /// (sink 3.5 + arc) slid behind the
+    /// next row's caps and the linkage
+    /// read as vanishing instead of
+    /// sinking (Q still showed no linkage,
+    /// user 2026-12-31); at +5 the whole
+    /// sink stays inside the visible gap.
     /// Non-edge link attach height on the
     /// strip (3D + 2D shared formula).
     static func attachY(
@@ -252,21 +259,48 @@ enum TypewriterLeverMath {
     }
     static func edgeAttachY(
         capBottom: Double
-    ) -> Double { capBottom + 7 }
+    ) -> Double { capBottom + 5 }
+
+    /// Screen-plane tilt cancelling the
+    /// perspective shrink of a pressing
+    /// strip head: press-in moves the head
+    /// to z=headZ (<0), so projection pulls
+    /// its screen x toward centre by
+    /// baseX*headZ/(dist-headZ) -- ~3.1pt
+    /// on the band-end strips, zero mid
+    /// band, which read as the side rods
+    /// running sideways instead of sinking
+    /// (user 2026-12-31). Tilting the strip
+    /// about its foot by this angle shifts
+    /// the head back out by exactly that
+    /// amount; foot stays put, hinge
+    /// residual <0.4pt. Sign: strip left of
+    /// centre (baseX<0) tilts positive so
+    /// the head moves left (node matrix
+    /// maps +Y to (-sin, cos) in x/y).
+    static func stripTilt(
+        baseX: Double, headZ: Double,
+        dist: Double, height: Double
+    ) -> Double {
+        guard dist > 0, height > 0 else { return 0 }
+        return -baseX * (-headZ) / (dist * height)
+    }
 
     /// Key roles by geometry, shared by the
     /// 3D scene and 2D fallback (was copied
-    /// in both): edge = Q/P, A/L (top two
-    /// rows outermost, hinged elbow links);
-    /// skip = shift/delete (third row
-    /// outermost, no stem/link) plus the
-    /// whole bottom row (123/comma/mode/
-    /// return -- found building junk links
-    /// in the global diagonal audit, user
-    /// 2026-12-31); bare = Z/M
-    /// (next in, no visible stem/link, press
-    /// still drives its strip). Indices into
-    /// `frames` (midX, midY, width).
+    /// in both): edge = Q/P, A/L, shift/
+    /// delete and the whole bottom row
+    /// (123/comma/mode/return), hinged
+    /// elbow links -- every key drives a
+    /// visible top rod (user 2026-12-31:
+    /// comma key had no rod press; full-key
+    /// audit, bottom-row skip abolished).
+    /// skip is now always empty, kept in
+    /// the tuple so callers do not churn.
+    /// bare = Z/M (next in, no visible
+    /// stem/link, press still drives its
+    /// strip). Indices into `frames`
+    /// (midX, midY, width).
     static func keyRoles(
         frames: [(x: Double, y: Double, w: Double)]
     ) -> (edge: Set<Int>, skip: Set<Int>,
@@ -296,15 +330,15 @@ enum TypewriterLeverMath {
                 edge.insert(last.offset)
             }
         }
-        var skip: Set<Int> = []
+        let skip: Set<Int> = []
         var bare: Set<Int> = []
         if rowMids.count > 2 {
             let r = row(rowMids[2])
             if let first = r.first {
-                skip.insert(first.offset)
+                edge.insert(first.offset)
             }
             if let last = r.last {
-                skip.insert(last.offset)
+                edge.insert(last.offset)
             }
             if r.count > 3 {
                 bare.insert(r[1].offset)
@@ -313,7 +347,7 @@ enum TypewriterLeverMath {
         }
         for mid in rowMids.dropFirst(3) {
             for key in row(mid) {
-                skip.insert(key.offset)
+                edge.insert(key.offset)
             }
         }
         return (edge, skip, bare)

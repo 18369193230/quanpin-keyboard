@@ -437,14 +437,25 @@ final class ChristmasMathTests: XCTestCase {
     }
 
     func testBulbCount_tripleWideKeys() {
-        for title in ["123", "双拼", "拼音",
-                      "English", "空格",
-                      "换行", "发送"] {
+        for title in ["双拼", "拼音",
+                      "English", "空格"] {
             XCTAssertEqual(
                 ChristmasMath.bulbCount(
                     title: title), 3, title)
         }
-        for title in ["Q", "A", "双", "delete"] {
+        // Return: middle bulb removed
+        // (user 2026-12-31), all titles.
+        for title in ["换行", "发送", "前往",
+                      "搜索", "完成", "下一项",
+                      "加入", "路线", "继续"] {
+            XCTAssertEqual(
+                ChristmasMath.bulbCount(
+                    title: title), 2, title)
+        }
+        // 123 switches panels, bulb never
+        // lights: one is enough.
+        for title in ["123", "Q", "A", "双",
+                      "delete"] {
             XCTAssertEqual(
                 ChristmasMath.bulbCount(
                     title: title), 1, title)
@@ -452,6 +463,9 @@ final class ChristmasMathTests: XCTestCase {
         XCTAssertEqual(
             ChristmasMath.bulbFractions(count: 3),
             [1.0 / 6, 0.5, 5.0 / 6])
+        XCTAssertEqual(
+            ChristmasMath.bulbFractions(count: 2),
+            [1.0 / 6, 5.0 / 6])
         XCTAssertTrue(
             ChristmasMath.bulbFractions(count: 1)
                 .isEmpty)

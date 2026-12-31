@@ -90,11 +90,18 @@ enum KeyStyle {
                       blue: 0.74, alpha: 1)
     }
     static var metalColor: UIColor {
+        // Day base lifted with the rod
+        // (user 2026-12-31: day linkage too
+        // black). A pushed pack's metal
+        // (#9A9C9E, 0.60) already sits above
+        // this floor, so the lift lands
+        // whether or not a pack is up;
+        // night branch untouched.
         themed("metal", darkMode
             ? UIColor(red: 0.52, green: 0.535,
                       blue: 0.565, alpha: 1)
-            : UIColor(red: 0.47, green: 0.485,
-                      blue: 0.51, alpha: 1))
+            : UIColor(red: 0.52, green: 0.535,
+                      blue: 0.56, alpha: 1))
     }
     static var metalLightColor: UIColor {
         darkMode
@@ -111,9 +118,14 @@ enum KeyStyle {
     /// and deep right edge (rodHighlight/Edge,
     /// drawn as geometry in 3D and strokes in
     /// 2D) carry the metal read, so the base
-    /// itself must not go pale or black. Night
-    /// base is a touch lighter/bluer to read
-    /// against the charcoal body. Do not take
+    /// itself must not go pale or black. Day
+    /// base lifted 0.45->0.52 (user
+    /// 2026-12-31: day linkage too black;
+    /// diffuse-rendered ~0.68 against the
+    /// ~0.91 body, short of the ~0.71
+    /// washout). Night base is a touch
+    /// lighter/bluer to read against the
+    /// charcoal body. Do not take
     /// the pack's rodDark here -- the pushed
     /// pack's pale value turned the tops into
     /// white arches on device.
@@ -121,8 +133,8 @@ enum KeyStyle {
         darkMode
             ? UIColor(red: 0.50, green: 0.52,
                       blue: 0.55, alpha: 1)
-            : UIColor(red: 0.45, green: 0.465,
-                      blue: 0.49, alpha: 1)
+            : UIColor(red: 0.52, green: 0.535,
+                      blue: 0.56, alpha: 1)
     }
     /// Rod cylinder shading (user 2026-12-31:
     /// linkage must read as metal): a bright
@@ -134,15 +146,15 @@ enum KeyStyle {
         darkMode
             ? UIColor(red: 0.68, green: 0.70,
                       blue: 0.74, alpha: 0.50)
-            : UIColor(red: 0.62, green: 0.64,
-                      blue: 0.67, alpha: 0.55)
+            : UIColor(red: 0.66, green: 0.68,
+                      blue: 0.71, alpha: 0.55)
     }
     static var rodEdgeColor: UIColor {
         darkMode
             ? UIColor(red: 0.30, green: 0.31,
                       blue: 0.34, alpha: 0.50)
-            : UIColor(red: 0.28, green: 0.29,
-                      blue: 0.32, alpha: 0.45)
+            : UIColor(red: 0.34, green: 0.35,
+                      blue: 0.38, alpha: 0.45)
     }
     /// Press observers for the 3D theme scenes:
     /// the typewriter mechanism underlay and the
@@ -227,8 +239,8 @@ enum KeyStyle {
         darkMode
             ? UIColor(red: 0.52, green: 0.545,
                       blue: 0.58, alpha: 1)
-            : UIColor(red: 0.45, green: 0.465,
-                      blue: 0.49, alpha: 1)
+            : UIColor(red: 0.52, green: 0.535,
+                      blue: 0.56, alpha: 1)
     }
     static var glyphColor: UIColor {
         themed("glyph", darkMode
@@ -947,32 +959,37 @@ final class TypewriterMechanismView: UIView {
         // Slot holes behind the strip heads:
         // dark vertical ellipses, taller than
         // the heads resting in front. Bottom
-        // pinned 12.7 below the (unraised)
+        // pinned 9.7 below the (unraised)
         // head top, so the hole keeps its
-        // raised position and 28 height.
-        let slotH = stripTopY - slotTopY + 12.7
+        // raised position, 25 height
+        // (slimmer rods/holes, user
+        // 2026-12-31).
+        let slotH = stripTopY - slotTopY + 9.7
         for center in centers {
             let cx = CGFloat(center)
             let slot = UIBezierPath(
                 roundedRect: CGRect(
-                    x: cx - 5.75, y: slotTopY,
-                    width: 11.5, height: slotH),
-                cornerRadius: 5.75)
+                    x: cx - 4.75, y: slotTopY,
+                    width: 9.5, height: slotH),
+                cornerRadius: 4.75)
             (KeyStyle.darkMode
                 ? UIColor(red: 0.08, green: 0.085,
                           blue: 0.095, alpha: 1)
-                : UIColor(red: 0.16, green: 0.165,
-                          blue: 0.18, alpha: 1)).setFill()
+                : UIColor(red: 0.26, green: 0.265,
+                          blue: 0.285, alpha: 1)).setFill()
             slot.fill()
             // Steel rim so the slot still reads
             // as a hole in the charcoal night
             // body (and a machined edge by day).
             slot.lineWidth =
                 KeyStyle.darkMode ? 1 : 0.5
-            UIColor(red: 0.25, green: 0.26,
-                    blue: 0.28, alpha: 1)
+            (KeyStyle.darkMode
+                ? UIColor(red: 0.25, green: 0.26,
+                          blue: 0.28, alpha: 1)
+                : UIColor(red: 0.38, green: 0.39,
+                          blue: 0.41, alpha: 1))
                 .withAlphaComponent(
-                    KeyStyle.darkMode ? 0.30 : 0.12)
+                    KeyStyle.darkMode ? 0.30 : 0.50)
                 .setStroke()
             slot.stroke()
         }
@@ -998,11 +1015,11 @@ final class TypewriterMechanismView: UIView {
             // exactly here, no perspective.
             stroke(UIBezierPath(rect: CGRect(
                 x: cx + 0.7, y: stripTopY + 4.3,
-                width: 4,
+                width: 3.2,
                 height: pivotY - stripTopY)),
                 UIColor.black.withAlphaComponent(
                     KeyStyle.darkMode ? 0.22 : 0.18),
-                4)
+                3.2)
             for i in 1..<points.count {
                 let a = points[i - 1]
                 let b = points[i]
@@ -1011,17 +1028,17 @@ final class TypewriterMechanismView: UIView {
                             y: CGFloat(a.y)),
                     CGPoint(x: cx + CGFloat(b.x),
                             y: CGFloat(b.y)),
-                    width: 5)
+                    width: 4)
             }
             let head = UIBezierPath(ovalIn: CGRect(
-                x: cx - 2.6, y: stripTopY - 1,
-                width: 5.2, height: 10))
+                x: cx - 2.2, y: stripTopY - 1,
+                width: 4.4, height: 9))
             rod.setFill()
             head.fill()
             let ear = UIBezierPath(
                 roundedRect: CGRect(
-                    x: cx - 3.5, y: hingeY - 3.5,
-                    width: 7, height: 7),
+                    x: cx - 2.9, y: hingeY - 2.9,
+                    width: 5.8, height: 5.8),
                 cornerRadius: 1.5)
             rod.setFill()
             ear.fill()
@@ -1064,11 +1081,12 @@ final class TypewriterMechanismView: UIView {
                         y: capBottom),
                 CGPoint(x: key.frame.midX,
                         y: stemEndY),
-                width: 4.2)
+                width: 3.4)
             let attachY = isEdge
-                ? CGFloat(TypewriterLeverMath
+                ? min(CGFloat(TypewriterLeverMath
                     .edgeAttachY(
-                        capBottom: Double(capBottom)))
+                        capBottom: Double(capBottom))),
+                    pivotY - 24)
                 : CGFloat(TypewriterLeverMath
                     .attachY(
                         stemEndY: Double(stemEndY),
@@ -1082,16 +1100,16 @@ final class TypewriterMechanismView: UIView {
             flatBar(
                 CGPoint(x: key.frame.midX,
                         y: stemEndY),
-                elbow, width: 3.6)
+                elbow, width: 2.9)
             flatBar(elbow,
                     CGPoint(x: attachX,
                             y: attachY),
-                    width: 3.6)
+                    width: 2.9)
             let ear = UIBezierPath(
                 roundedRect: CGRect(
-                    x: elbow.x - 3.5,
-                    y: elbow.y - 3.5,
-                    width: 7, height: 7),
+                    x: elbow.x - 2.9,
+                    y: elbow.y - 2.9,
+                    width: 5.8, height: 5.8),
                 cornerRadius: 1.5)
             rod.setFill()
             ear.fill()
@@ -1109,9 +1127,9 @@ final class TypewriterMechanismView: UIView {
                 let midY = (stemEndY + attachY) / 2
                 let mEar = UIBezierPath(
                     roundedRect: CGRect(
-                        x: elbow.x - 3.5,
-                        y: midY - 3.5,
-                        width: 7, height: 7),
+                        x: elbow.x - 2.9,
+                        y: midY - 2.9,
+                        width: 5.8, height: 5.8),
                     cornerRadius: 1.5)
                 rod.setFill()
                 mEar.fill()
@@ -2216,12 +2234,12 @@ enum BulbWave {
         // Light source is the bulb itself
         // (top-right of the cap), not the
         // key centre.
-        let triple = ChristmasMath.bulbCount(
+        let multi = ChristmasMath.bulbCount(
             title: (source as? KeyButton)?
-                .titleText ?? "") == 3
+                .titleText ?? "") >= 2
         let origin = source.convert(
             CGPoint(
-                x: triple
+                x: multi
                     ? source.bounds.midX
                     : source.bounds.maxX - 9,
                 y: 12),
@@ -2305,8 +2323,8 @@ struct KeyDecorLayers {
     }
     private let frostLayer = CAShapeLayer()
     private let bulbGlow = CAGradientLayer()
-    // Three slots: wide bottom keys carry
-    // three bulbs (user 2026-12-31).
+    // Three slots max: wide bottom keys
+    // carry up to three bulbs.
     private let bulbLayers = (0..<3).map {
         _ in CAShapeLayer()
     }
@@ -2727,12 +2745,12 @@ struct KeyDecorLayers {
         // outward, but restrained, no fog.
         let bw = max(bulbGlow.bounds.width, 1)
         let bh = max(bulbGlow.bounds.height, 1)
-        let triple = bulbLayers.filter {
+        let multi = bulbLayers.filter {
             !$0.isHidden
-        }.count == 3
+        }.count >= 2
         let start = own
             ? CGPoint(
-                x: triple ? 0.5 : (bw - 9) / bw,
+                x: multi ? 0.5 : (bw - 9) / bw,
                 y: 18 / bh)
             : CGPoint(x: 0.5 + dir.x * 0.34,
                       y: 0.5 + dir.y * 0.34)

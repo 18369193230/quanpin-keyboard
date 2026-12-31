@@ -240,11 +240,15 @@ final class TypewriterLeverTests: XCTestCase {
         ]
         let roles = TypewriterLeverMath
             .keyRoles(frames: frames)
-        XCTAssertEqual(roles.edge, [0, 2, 3, 5])
-        // Shift/delete plus whole bottom row
-        // (space filtered by width).
+        // Every key drives a strip (full-key
+        // audit, user 2026-12-31): edge =
+        // Q/P, A/L, shift/delete and the
+        // whole bottom row (space filtered
+        // by width, drives via its hinges).
         XCTAssertEqual(
-            roles.skip, [6, 9, 10, 11, 13])
+            roles.edge, [0, 2, 3, 5, 6, 9,
+                         10, 11, 13])
+        XCTAssertTrue(roles.skip.isEmpty)
         XCTAssertEqual(roles.bare, [7, 8])
     }
 
@@ -252,9 +256,46 @@ final class TypewriterLeverTests: XCTestCase {
         // Horizontal edge link runs in the
         // gap below the cap, not across the
         // next row's caps.
+        // +5: the pressed run's sink stays
+        // inside the visible row gap
+        // instead of sliding behind the
+        // next row's caps.
         XCTAssertEqual(
             TypewriterLeverMath.edgeAttachY(
-                capBottom: 88), 95, accuracy: 0.0001)
+                capBottom: 88), 93, accuracy: 0.0001)
+    }
+
+    func testStripTilt_cancelsPerspectiveDrift() {
+        // Band-end strip, 13 Pro Max
+        // geometry: head press-in z=-8.88
+        // pulled the screen x ~3.1pt toward
+        // centre; tilt about the foot must
+        // shift it back out by that amount,
+        // mid-band strip stays untilted.
+        let tilt = TypewriterLeverMath
+            .stripTilt(baseX: -145.9,
+                       headZ: -8.88, dist: 405.6,
+                       height: 182)
+        XCTAssertGreaterThan(tilt, 0)
+        XCTAssertEqual(-sin(tilt) * 182,
+                       -3.19, accuracy: 0.05)
+        let right = TypewriterLeverMath
+            .stripTilt(baseX: 148.8,
+                       headZ: -8.88, dist: 405.6,
+                       height: 182)
+        XCTAssertLessThan(right, 0)
+        XCTAssertEqual(-sin(right) * 182,
+                       3.26, accuracy: 0.05)
+        XCTAssertEqual(
+            TypewriterLeverMath.stripTilt(
+                baseX: 1.4, headZ: -8.88,
+                dist: 405.6, height: 182),
+            0, accuracy: 0.001)
+        XCTAssertEqual(
+            TypewriterLeverMath.stripTilt(
+                baseX: -145.9, headZ: 0,
+                dist: 405.6, height: 182), 0,
+            accuracy: 0.0001)
     }
 
     func testRefCounter_twoKeysOneStrip() {

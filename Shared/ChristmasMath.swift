@@ -373,45 +373,53 @@ enum ChristmasMath {
     /// high saturation/brightness, stable per
     /// key (user 2026-12-31). Same seeded stream
     /// as the 2D bulb so fallback and 3D agree.
-    /// Wide bottom keys carry three bulbs
-    /// spread evenly across the width
-    /// (user 2026-12-31: space / 123 /
-    /// return three each, divided by key
-    /// width); every other key keeps the
+    /// Wide bottom keys spread bulbs
+    /// across the width (user
+    /// 2026-12-31): space/mode keys three,
+    /// return two (middle one removed,
+    /// sides stay put); 123 keeps one --
+    /// it switches panels on press and
+    /// its bulb never lights, so one is
+    /// enough. Every other key keeps the
     /// single top-right bulb. Title-based
     /// so 3D and 2D agree; return titles
     /// follow the host's returnKeyType.
     static func bulbCount(title: String) -> Int {
         let triple: Set<String> = [
-            "123", "双拼", "拼音", "English",
-            "空格", "换行", "发送", "前往",
-            "搜索", "完成", "下一项", "加入",
-            "路线", "继续",
+            "双拼", "拼音", "English", "空格",
         ]
-        return triple.contains(title) ? 3 : 1
+        let pair: Set<String> = [
+            "换行", "发送", "前往", "搜索",
+            "完成", "下一项", "加入", "路线",
+            "继续",
+        ]
+        return triple.contains(title) ? 3
+            : pair.contains(title) ? 2 : 1
     }
 
     /// Bulb centre fractions across the
-    /// key width: triple keys divide the
-    /// width in thirds (centres at 1/6,
-    /// 1/2, 5/6); single keys anchor at
-    /// the top-right corner instead.
+    /// key width: three divide it in
+    /// thirds (1/6, 1/2, 5/6); return's
+    /// two keep the old side spots (1/6,
+    /// 5/6), not re-spread; single keys
+    /// anchor at the top-right corner.
     static func bulbFractions(
         count: Int
     ) -> [Double] {
         count == 3
-            ? [1.0 / 6, 0.5, 5.0 / 6] : []
+            ? [1.0 / 6, 0.5, 5.0 / 6]
+            : count == 2 ? [1.0 / 6, 5.0 / 6] : []
     }
 
-    /// Bulb centre x: triple keys divide
-    /// the width, single keys top-right.
-    /// One formula for 3D scene + 2D
-    /// fallback (was copied in both).
+    /// Bulb centre x: multi-bulb keys
+    /// divide the width, single keys
+    /// top-right. One formula for 3D
+    /// scene + 2D fallback.
     static func bulbCenterX(
         minX: Double, width: Double,
         count: Int, slot: Int
     ) -> Double {
-        count == 3
+        count >= 2
             ? minX + width
                 * bulbFractions(count: count)[slot]
             : minX + width - 9
@@ -432,8 +440,8 @@ enum ChristmasMath {
           brightness: Double) {
         var rng = RNG(
             state: seed ^ 0x9E3779B97F4A7C15)
-        // Triple keys: hue stepped by slot
-        // so the three colours differ.
+        // Multi-bulb keys: hue stepped by
+        // slot so the colours differ.
         let hue = (rng.next()
             + Double(slot) / 3)
             .truncatingRemainder(dividingBy: 1)
