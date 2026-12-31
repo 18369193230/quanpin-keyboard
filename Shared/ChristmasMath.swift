@@ -55,7 +55,7 @@ enum ChristmasMath {
     /// share of keys carrying snow at all (the
     /// rest stay bare, sparse not uniform --
     /// user 2026-12-30). Carrying keys get 2-4
-    /// uneven mounds along the top edge; amount
+    /// uneven mounds on the cap face; amount
     /// rolls per key so some are a dusting and
     /// some a thick pile. Empty = bare key.
     static func snowMounds(
@@ -85,16 +85,17 @@ enum ChristmasMath {
                 * (0.8 + amount * 0.3)
             let radius = min(
                 wanted, 0.46 - abs(x))
-            // Round snow bun, not a flat cloud
-            // slice: height stays comparable
-            // to the mound diameter, roughly
-            // 5-9pt at shipped thickness 6.
-            let base = thickness * 1.15
+            // Thick pile with real volume
+            // (user 2026-12-31: flat cloud
+            // sticker): 8-12pt tall at
+            // shipped thickness 6, amount
+            // still varies per key.
+            let base = thickness * 1.75
             let height = base * amount
-                * rng.range(0.85, 1.15)
+                * rng.range(0.88, 1.08)
             mounds.append(Mound(
                 xFrac: x, radiusFrac: radius,
-                height: min(max(height, 4), 9.5)))
+                height: min(max(height, 8), 12)))
         }
         return mounds
     }

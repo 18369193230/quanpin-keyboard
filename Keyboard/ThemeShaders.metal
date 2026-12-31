@@ -63,15 +63,6 @@ fragment float4 twFragment(
     constant Uniforms &u [[buffer(2)]])
 {
     float alpha = in.color.a;
-    if (in.params.z > 3.5) {
-        // Glass edge line: alpha only in
-        // a thin band at the disc rim.
-        float d = length(in.localPos.xy);
-        float band = smoothstep(0.88, 0.97, d)
-            * (1.0 - smoothstep(0.97, 1.0, d));
-        float a = clamp(alpha * band, 0.0, 1.0);
-        return float4(in.color.rgb * a, a);
-    }
     if (in.params.z > 2.5) {
         // Point source (bulb in glass):
         // steep power falloff, bright at

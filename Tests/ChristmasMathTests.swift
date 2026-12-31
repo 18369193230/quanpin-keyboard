@@ -40,9 +40,9 @@ final class ChristmasMathTests: XCTestCase {
             for mound in mounds {
                 XCTAssertGreaterThan(mound.height, 0)
                 XCTAssertGreaterThanOrEqual(
-                    mound.height, 4.0)
+                    mound.height, 8.0)
                 XCTAssertLessThanOrEqual(
-                    mound.height, 9.5)
+                    mound.height, 12.0)
                 XCTAssertTrue(
                     abs(mound.xFrac) <= 0.23)
                 XCTAssertGreaterThan(

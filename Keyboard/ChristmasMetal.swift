@@ -20,14 +20,14 @@ import simd
 /// press shatters the pile into a pooled
 /// particle burst and the pile sinks, then
 /// re-accumulates smoothly on release.
-/// Night: one small glass bulb per key
-/// (sphere + dark socket above + bright
-/// core inside), press lights only that
-/// key's bulb: a point source inside the
-/// glass, brightest at the bulb, steep
-/// falloff contained in the key, thin
-/// lit edge line on the cap rim (user
-/// 2026-12-31: not a washed-out disc).
+/// Night: one ~8pt glass bulb per key
+/// (sphere + dark socket above + core
+/// inside), dark and unlit at rest but
+/// recognisably a bulb; press lights only
+/// that key's bulb: a point source inside
+/// the glass, brightest at the bulb, steep
+/// falloff contained in the key, no rim
+/// ring in any state (user 2026-12-31).
 /// Light spills onto the side of each
 /// neighbour facing the source, back
 /// side dark; neighbours do not light
@@ -68,9 +68,10 @@ final class ChristmasSceneView: UIView {
         var core: MetalNode?
         var halo: MetalNode?
         var glow: MetalNode?
-        var edge: MetalNode?
         var bulbPoint: CGPoint = .zero
         var glowMatId: Int = 0
+        var bulbMatId: Int = 0
+        var bulbColor: SIMD4<Float>?
         var wash: SIMD4<Float>?
     }
     private var entries: [ObjectIdentifier: Entry] = [:]
@@ -124,6 +125,7 @@ final class ChristmasSceneView: UIView {
         case snow = 1, particle = 2, socket = 3
         case melt = 4
         case flake = 5, flakeShade = 6
+        case snowShade = 7
         // Per-key bulb materials start here;
         // whole-key glow gets its own range
         // so it can run desaturated while
@@ -388,6 +390,14 @@ final class ChristmasSceneView: UIView {
             Mat.socket.rawValue,
             color: SIMD4(0.22, 0.22, 0.24, 1),
             specular: 0.4, exponent: 24)
+        // Snow side/contact shade: very pale
+        // blue, never grey -- volume cue only
+        // under the pure-white top (user
+        // 2026-12-31: flat cloud sticker).
+        renderer.setMaterial(
+            Mat.snowShade.rawValue,
+            color: SIMD4(0.86, 0.92, 1, 1),
+            specular: 0.5, exponent: 40)
         // Falling flakes: day white with a
         // blue-grey shaded face, night warm
         // white as if catching the bulb light,
@@ -431,15 +441,18 @@ final class ChristmasSceneView: UIView {
                     thickness: thickness)
                 for (mi, mound)
                     in mounds.enumerated() {
-                    // Slumped pile on the cap top:
-                    // wide base, round top, inside
-                    // the top edge, glyph centre
-                    // clear. No melt skirt: the
-                    // translucent pale-blue layer
-                    // read as grey around every
-                    // pile (user 2026-12-31).
-                    // Unlit white, so no face can
-                    // shade grey at any size.
+                    // Thick slumped pile sitting
+                    // ON the cap face (user
+                    // 2026-12-31: flat cloud
+                    // sticker on the top edge):
+                    // 8-12pt of volume -- pale
+                    // blue side body offset
+                    // down/right, pure-white
+                    // crown up/left, very pale
+                    // contact shadow fading out
+                    // under the base. No grey:
+                    // side is blue-white, top is
+                    // unlit white.
                     let rx = Float(
                         mound.radiusFrac
                             * Double(min(spread, 46)))
@@ -447,15 +460,42 @@ final class ChristmasSceneView: UIView {
                     let cx = wx(frame.midX + CGFloat(
                         mound.xFrac
                             * Double(spread)))
+                    let baseY = frame.minY + 12
+                    // Contact shadow: soft disc,
+                    // steep falloff, no ring.
+                    // Static (not in mounds) so
+                    // press collapse leaves the
+                    // contact patch behind.
+                    let shadow = renderer.root.add(
+                        MetalNode(
+                            geo: .disc,
+                            mat: Mat.snowShade
+                                .rawValue))
+                    shadow.pos = SIMD3(
+                        cx, wy(baseY + 0.5), 4)
+                    shadow.scale = SIMD3(
+                        rx * 1.08, 2.4, 1)
+                    shadow.alpha = 0.16
+                    shadow.shade = .pointGlow
                     let layers: [(
                         mat: Int, wide: Float,
                         tall: Float, lift: Float,
-                        z: Float, alpha: Float
+                        dx: Float, z: Float,
+                        alpha: Float
                     )] = [
+                        // Side body: pale blue,
+                        // slumped wide base.
+                        (Mat.snowShade.rawValue,
+                         0.95, 0.44, 0.40,
+                         0.10, 5, 1),
+                        // Main crown: pure white.
                         (Mat.snow.rawValue,
-                         1.0, 0.36, 0, 5, 1),
+                         0.84, 0.48, 0.58,
+                         -0.08, 7, 1),
+                        // Top knob: round peak.
                         (Mat.snow.rawValue,
-                         0.68, 0.40, 0.52, 7, 1),
+                         0.54, 0.36, 0.82,
+                         -0.04, 8, 1),
                     ]
                     for layer in layers {
                         let node = renderer.root.add(
@@ -463,15 +503,14 @@ final class ChristmasSceneView: UIView {
                                 geo: .sphere,
                                 mat: layer.mat))
                         let pos = SIMD3<Float>(
-                            cx,
-                            wy(frame.minY + 5
-                                - CGFloat(
-                                    h * layer.lift)),
+                            cx + rx * layer.dx,
+                            wy(baseY - CGFloat(
+                                h * layer.lift)),
                             layer.z)
                         let scale = SIMD3<Float>(
                             rx * layer.wide,
                             h * layer.tall,
-                            rx * layer.wide * 0.72)
+                            rx * layer.wide * 0.78)
                         node.pos = pos
                         node.scale = scale
                         node.alpha = layer.alpha
@@ -499,7 +538,7 @@ final class ChristmasSceneView: UIView {
                         let pos = SIMD3<Float>(
                             cx + Float(drip.dxFrac)
                                 * rx,
-                            wy(frame.minY + 5
+                            wy(frame.minY + 12
                                 + CGFloat(len * 0.35)),
                             6)
                         let scale = SIMD3<Float>(
@@ -535,8 +574,19 @@ final class ChristmasSceneView: UIView {
                     Float(r), Float(g), Float(b), 1)
                 let matId = Mat.bulbBase.rawValue
                     + index
+                // Dark glass at rest (user
+                // 2026-12-31: unpressed bulbs do
+                // not light): tinted near-black
+                // sphere, specular point keeps
+                // the round glass shape readable;
+                // tick lerps to the vivid colour
+                // only while this key is pressed.
                 renderer.setMaterial(
-                    matId, color: rgba,
+                    matId,
+                    color: SIMD4(
+                        rgba.x * 0.30 + 0.07,
+                        rgba.y * 0.30 + 0.07,
+                        rgba.z * 0.30 + 0.09, 1),
                     specular: 1.2, exponent: 96)
                 // Glass wash: the bulb colour
                 // mixed toward white so it reads
@@ -563,49 +613,46 @@ final class ChristmasSceneView: UIView {
                         rgba.y * 0.35 + 0.65,
                         rgba.z * 0.35 + 0.67, 1),
                     specular: 0.2, exponent: 8)
-                let cx = frame.maxX - 10
-                // A bulb, not a flat dot (user
-                // 2026-12-31): dark socket short
-                // column above, small glass
-                // sphere ~5pt below it, bright
-                // core inside the sphere. Sharp
-                // edges: lit sphere with a tight
-                // specular point, unlit solid
-                // core, tight steep halo.
+                let cx = frame.maxX - 9
+                // A bulb, not a dark dot (user
+                // 2026-12-31): ~8pt glass sphere
+                // with a socket short column
+                // above it, sharp silhouette and
+                // specular point, dark unlit at
+                // rest; core/halo alpha 0 until
+                // this key is pressed.
                 let socket = renderer.root.add(
                     MetalNode(
                         geo: .cylinder,
                         mat: Mat.socket.rawValue))
                 socket.pos = SIMD3(
-                    wx(cx), wy(frame.minY + 6), 8)
-                socket.scale = SIMD3(1.5, 4.2, 1.5)
+                    wx(cx), wy(frame.minY + 5.5), 8)
+                socket.scale = SIMD3(2.2, 5, 2.2)
                 let bulb = renderer.root.add(
                     MetalNode(geo: .sphere, mat: matId))
                 bulb.pos = SIMD3(
-                    wx(cx), wy(frame.minY + 11), 9)
-                bulb.scale = SIMD3(2.5, 2.7, 2.5)
-                bulb.alpha = 0.92
+                    wx(cx), wy(frame.minY + 12), 9)
+                bulb.scale = SIMD3(3.9, 4.1, 3.9)
+                bulb.alpha = 0.96
                 entry.bulb = bulb
                 let core = renderer.root.add(
                     MetalNode(
                         geo: .sphere, mat: coreMatId))
                 core.pos = SIMD3(
-                    wx(cx), wy(frame.minY + 11), 10)
-                core.scale = SIMD3(1.15, 1.3, 1.15)
-                core.alpha = 0.55
+                    wx(cx), wy(frame.minY + 12), 10)
+                core.scale = SIMD3(1.8, 2.0, 1.8)
+                core.alpha = 0
                 core.shade = .unlit
                 entry.core = core
-                // Tight standing halo, steep
-                // falloff (glow shader), so the
-                // bulb reads as a light source
-                // without a fuzzy blob.
+                // Halo exists only while pressed:
+                // no standing glow at rest.
                 let halo = renderer.root.add(
                     MetalNode(geo: .disc, mat: matId))
                 halo.pos = SIMD3(
-                    wx(cx), wy(frame.minY + 11),
+                    wx(cx), wy(frame.minY + 12),
                     5 + Float(index) * 0.02)
-                halo.scale = SIMD3(6.5, 6.5, 1)
-                halo.alpha = 0.08
+                halo.scale = SIMD3(7, 7, 1)
+                halo.alpha = 0
                 halo.shade = .pointGlow
                 entry.halo = halo
                 let glow = renderer.root.add(
@@ -620,7 +667,7 @@ final class ChristmasSceneView: UIView {
                 // edge, nothing washed past
                 // the cap (user 2026-12-31).
                 let bulbPoint = CGPoint(
-                    x: cx, y: frame.minY + 11)
+                    x: cx, y: frame.minY + 12)
                 entry.bulbPoint = bulbPoint
                 let radius = Float(
                     ChristmasMath
@@ -638,24 +685,9 @@ final class ChristmasSceneView: UIView {
                 glow.alpha = 0
                 glow.shade = .pointGlow
                 entry.glow = glow
-                // Glass edge line: thin rim
-                // band on an ellipse inscribed
-                // in the cap, lit only while
-                // this key's bulb burns.
-                let edge = renderer.root.add(
-                    MetalNode(
-                        geo: .disc, mat: glowMatId))
-                edge.pos = SIMD3(
-                    wx(frame.midX), wy(frame.midY),
-                    4.5 + Float(index) * 0.02)
-                edge.scale = SIMD3(
-                    Float(frame.width) / 2 - 1.5,
-                    Float(frame.height) / 2 - 1.5,
-                    1)
-                edge.alpha = 0
-                edge.shade = .edgeGlow
-                entry.edge = edge
                 entry.glowMatId = glowMatId
+                entry.bulbMatId = matId
+                entry.bulbColor = rgba
                 entry.wash = wash
             }
             entries[id] = entry
@@ -882,7 +914,7 @@ final class ChristmasSceneView: UIView {
         for (id, entry) in entries {
             // Own bulb vs spilled light: only
             // the pressed key's bulb/core/halo
-            // flare; neighbours keep resting
+            // light; neighbours keep dark
             // bulbs and only receive wash
             // spill in the source key's colour,
             // falling off with distance and
@@ -938,26 +970,37 @@ final class ChristmasSceneView: UIView {
                 let f = Float(own)
                 let norm = min(f, 1)
                 // Bulb/core/halo: own press only.
-                bulb.alpha = 0.92 + 0.08 * norm
-                let pulse = 1 + 0.08 * norm
+                // Rest = dark glass, core/halo
+                // alpha 0; press = whole sphere
+                // lit in its colour, core full.
+                bulb.alpha = 0.96 + 0.04 * norm
+                let pulse = 1 + 0.04 * norm
                 bulb.scale = SIMD3(
-                    2.5 * pulse, 2.7 * pulse,
-                    2.5 * pulse)
+                    3.9 * pulse, 4.1 * pulse,
+                    3.9 * pulse)
+                if let rgba = entry.bulbColor {
+                    let dark = SIMD4<Float>(
+                        rgba.x * 0.30 + 0.07,
+                        rgba.y * 0.30 + 0.07,
+                        rgba.z * 0.30 + 0.09, 1)
+                    renderer?.setMaterial(
+                        entry.bulbMatId,
+                        color: dark
+                            + (rgba - dark) * norm,
+                        specular: 1.2, exponent: 96)
+                }
                 if let core = entry.core {
-                    core.alpha = 0.55 + 0.45 * norm
-                    let cp = 1 + 0.18 * norm
+                    core.alpha = norm
+                    let cp = 1 + 0.15 * norm
                     core.scale = SIMD3(
-                        1.15 * cp, 1.3 * cp,
-                        1.15 * cp)
+                        1.8 * cp, 2.0 * cp,
+                        1.8 * cp)
                 }
                 if let halo = entry.halo {
-                    // Contained outer emission:
-                    // halo swells a little past
-                    // the bulb on press, steep
-                    // falloff keeps it a tight
-                    // corona, not fog.
-                    halo.alpha = 0.08 + 0.10 * norm
-                    let hr = 6.5 + 3.5 * norm
+                    // Contained outer emission on
+                    // press only, steep falloff.
+                    halo.alpha = 0.18 * norm
+                    let hr = 7 + 3 * norm
                     halo.scale = SIMD3(hr, hr, 1)
                 }
                 // Wash colour follows the dominant
@@ -1017,10 +1060,6 @@ final class ChristmasSceneView: UIView {
                     let r = baseR * 0.72
                     glow.scale = SIMD3(r, r, 1)
                 }
-                // Edge line burns with the own
-                // bulb only; spill does not
-                // outline neighbours.
-                entry.edge?.alpha = 0.5 * norm
             }
 
             // Pile sink on press, smooth
