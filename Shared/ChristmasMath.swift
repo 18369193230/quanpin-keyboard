@@ -347,7 +347,12 @@ enum ChristmasMath {
         // stirred up): start just under the
         // top edge, drift down swaying to
         // the bottom, fade out there.
-        let top = max(height - 5, 6)
+        // Callers place the centre at
+        // maxY - 3 - y, so y = height - 6
+        // puts it 3pt below the top edge --
+        // the same margin x keeps, enough
+        // for the largest flake radius.
+        let top = max(height - 6, 3)
         let fall = u * u * (3 - 2 * u)
         let y = top + (3 - top) * fall
         let sway = sin(f.phase + t * 3.2)
