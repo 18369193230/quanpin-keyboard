@@ -1,0 +1,106 @@
+// Theme scene shaders (typewriter/Christmas
+// shared renderer). Precompiled into the
+// keyboard extension's default.metallib at
+// build time so the runtime never loads the
+// Metal shader compiler frontend (device
+// probe 2026-12-31: build->first frame
+// +23MB, surfaces only ~4-5MB of it).
+// MetalScene.swift keeps the same source as
+// a fallback if the metallib fails to load;
+// keep the two in sync.
+#include <metal_stdlib>
+using namespace metal;
+
+struct VertexIn {
+    float3 pos [[attribute(0)]];
+    float3 normal [[attribute(1)]];
+};
+struct Instance {
+    float4x4 model;
+    float4 color;
+    float4 params;
+};
+struct Uniforms {
+    float4x4 viewProj;
+    float4 lightDir;
+    float4 fillDir;
+    float4 camPos;
+};
+struct VertexOut {
+    float4 clip [[position]];
+    float3 worldPos;
+    float3 normal;
+    float3 localPos;
+    float4 color;
+    float4 params;
+};
+
+vertex VertexOut twVertex(
+    VertexIn in [[stage_in]],
+    const device Instance *instances
+        [[buffer(1)]],
+    constant Uniforms &u [[buffer(2)]],
+    uint iid [[instance_id]])
+{
+    Instance inst = instances[iid];
+    float4 world = inst.model
+        * float4(in.pos, 1.0);
+    VertexOut out;
+    out.clip = u.viewProj * world;
+    out.worldPos = world.xyz;
+    out.localPos = in.pos;
+    float3x3 nm = float3x3(
+        inst.model[0].xyz, inst.model[1].xyz,
+        inst.model[2].xyz);
+    out.normal = normalize(nm * in.normal);
+    out.color = inst.color;
+    out.params = inst.params;
+    return out;
+}
+
+fragment float4 twFragment(
+    VertexOut in [[stage_in]],
+    constant Uniforms &u [[buffer(2)]])
+{
+    float alpha = in.color.a;
+    if (in.params.z > 1.5) {
+        // Soft glow disc: plateau centre
+        // (uniform through-light, not a
+        // ring), smoothstep to zero at the
+        // rim. 1/255 dither breaks the
+        // concentric 8-bit banding rings
+        // seen on device (2026-12-31).
+        float d = length(in.localPos.xy);
+        float t = clamp(1.0 - d * d, 0.0, 1.0);
+        float fall = t * t * (3.0 - 2.0 * t);
+        float hash = fract(sin(dot(
+            in.clip.xy,
+            float2(12.9898, 78.233)))
+            * 43758.5453);
+        float a = alpha * fall
+            + (hash - 0.5) / 255.0;
+        a = clamp(a, 0.0, 1.0);
+        return float4(in.color.rgb * a, a);
+    }
+    if (in.params.z > 0.5) {
+        return float4(in.color.rgb * alpha,
+                      alpha);
+    }
+    float3 n = normalize(in.normal);
+    float3 l = normalize(u.lightDir.xyz);
+    float3 fill = normalize(u.fillDir.xyz);
+    float3 v = normalize(
+        u.camPos.xyz - in.worldPos);
+    float diffuse = u.camPos.w
+        + u.lightDir.w
+            * max(dot(n, l), 0.0)
+        + u.fillDir.w
+            * max(dot(n, fill), 0.0);
+    float3 h = normalize(l + v);
+    float spec = in.params.x
+        * pow(max(dot(n, h), 0.0),
+              in.params.y);
+    float3 rgb = in.color.rgb * diffuse
+        + spec;
+    return float4(rgb * alpha, alpha);
+}

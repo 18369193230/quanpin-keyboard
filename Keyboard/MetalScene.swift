@@ -339,7 +339,7 @@ final class MetalSceneRenderer: NSObject {
         }
         let link = CADisplayLink(
             target: self,
-            selector: #selector(tick))
+            selector: #selector(tickLink))
         link.preferredFramesPerSecond = linkFPS
         link.add(to: .main, forMode: .common)
         displayLink = link
@@ -366,7 +366,7 @@ final class MetalSceneRenderer: NSObject {
         }
     }
 
-    @objc private func tick() {
+    @objc private func tickLink() {
         // Evaluate for when this frame reaches
         // the glass (targetTimestamp), not for
         // now: present lands on that vsync, so
