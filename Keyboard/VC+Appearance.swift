@@ -218,26 +218,34 @@ extension KeyboardViewController {
         ].joined(separator: "|")
         guard signature != appearanceSignature else { return }
         appearanceSignature = signature
-        primaryTextColor = KeyboardColorHex.color(
-            Settings.colorPrimaryHex) ?? .systemGreen
-        candidateTextColor = KeyboardColorHex.color(
-            Settings.colorCandidateHex) ?? .label
-        KeyStyle.keyColor = KeyboardColorHex.color(
-            Settings.colorKeyHex)
         KeyStyle.theme = Settings.keyboardTheme
         KeyStyle.palette = ThemeStore.load(
             id: Settings.keyboardTheme)
         KeyStyle.darkMode =
             traitCollection.userInterfaceStyle == .dark
+        primaryTextColor = KeyboardColorHex.color(
+            Settings.colorPrimaryHex) ?? .systemGreen
+        // Typewriter body stays light grey at
+        // night (reference videos), so the
+        // candidate strip keeps dark text there
+        // instead of system .label white.
+        candidateTextColor = KeyboardColorHex.color(
+            Settings.colorCandidateHex)
+            ?? (KeyStyle.typewriter
+                ? UIColor(red: 0.13, green: 0.13,
+                          blue: 0.14, alpha: 1)
+                : .label)
+        KeyStyle.keyColor = KeyboardColorHex.color(
+            Settings.colorKeyHex)
         updateSettingsLogo()
         applyLeavesSetting()
         updateToolbarDecor()
-        // Typewriter body: light paper by day, dark
-        // walnut at night. A background image, when
-        // on, still covers it. Appearance is never
-        // forced: candidate/toolbar .label colours
-        // follow the system and stay readable on
-        // both bodies.
+        // Typewriter body: light grey day and
+        // night (reference videos; black caps at
+        // night, candidate text stays dark -- see
+        // candidateTextColor above). Decor themes
+        // keep their dark night body. Appearance
+        // itself is never forced.
         view.backgroundColor = KeyStyle.typewriter
             || KeyStyle.hasDecor
             ? KeyStyle.paperColor

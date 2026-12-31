@@ -1,20 +1,35 @@
 import Foundation
 
-/// Pure lever math for the typewriter mechanism,
-/// kept in Shared so the hole assignment, the
-/// segmented-rod geometry, the multi-finger
-/// reference counts and the press/release curves
-/// are unit-testable (the Metal scene itself
-/// lives in the keyboard target and can only be
+/// Pure linkage math for the typewriter
+/// mechanism, kept in Shared so the comb
+/// placement, nearest-hairpin mapping, vertical
+/// rod segmentation, multi-finger reference
+/// counts and press/release curves are
+/// unit-testable (the Metal scene itself lives
+/// in the keyboard target and can only be
 /// verified by CI compile + device).
+///
+/// Layout (user reference videos, 2026-12-31):
+/// every rod is vertical and parallel -- zero
+/// diagonals, zero crossings. A comb of thin
+/// hairpin rods (inverted U: two legs + small
+/// bend) stands in the W-O band and hangs the
+/// full height behind the caps; every key owns
+/// one vertical rod from under its cap to the
+/// bottom strip. Pressing a key sinks its own
+/// rod and lifts the nearest hairpin.
 enum TypewriterLeverMath {
-    /// Hole x positions for `count` levers fanned
-    /// into the W-O band: evenly spaced from
-    /// bandStart to bandEnd inclusive, so hole
-    /// order matches key left-to-right order and
-    /// rod projections never cross. Edge keys
-    /// (Q/P) take the band-end holes.
-    static func holePositions(
+    /// Hairpin count in the comb (reference:
+    /// about 17 across the W-O band).
+    static let combCount = 17
+
+    /// Comb hairpin centre x positions: evenly
+    /// spaced from bandStart to bandEnd
+    /// inclusive (the W and O key centres), so
+    /// the comb sits in the middle band exactly
+    /// like the reference, never reaching the
+    /// edge keys.
+    static func combCenters(
         count: Int, bandStart: Double,
         bandEnd: Double
     ) -> [Double] {
@@ -29,57 +44,68 @@ enum TypewriterLeverMath {
         }
     }
 
-    /// Rest polyline of one lever, foot to head,
-    /// in view points (y down): foot joint below
-    /// the key, hinge points where the rod crosses
-    /// each row gap above the key (x interpolated
-    /// toward the hole, so edge levers fan inward
-    /// and centre levers stay near vertical), head
-    /// in its hole. Any segment longer than 58pt
-    /// is split at its midpoint, so every lever
-    /// has at least one hinge and no segment is
-    /// an over-long plank.
-    static func leverPoints(
-        footX: Double, footY: Double,
-        holeX: Double, holeY: Double,
-        gapYs: [Double]
-    ) -> [(x: Double, y: Double)] {
-        var points: [(x: Double, y: Double)] =
-            [(footX, footY)]
-        let span = footY - holeY
-        for gapY in gapYs.sorted(by: >)
-        where gapY < footY - 12 && gapY > holeY + 8 {
-            let t = span > 0
-                ? (footY - gapY) / span : 0
-            points.append(
-                (footX + (holeX - footX) * t, gapY))
-        }
-        points.append((holeX, holeY))
-        var split = true
-        while split {
-            split = false
-            for i in 1..<points.count {
-                let dx = points[i].x - points[i - 1].x
-                let dy = points[i].y - points[i - 1].y
-                if (dx * dx + dy * dy).squareRoot() > 58 {
-                    let mid = (
-                        x: (points[i].x
-                            + points[i - 1].x) / 2,
-                        y: (points[i].y
-                            + points[i - 1].y) / 2)
-                    points.insert(mid, at: i)
-                    split = true
-                    break
-                }
+    /// Index of the hairpin nearest to a key
+    /// centre x: the one that lifts when the key
+    /// is pressed. Edge keys (Q/P, shift, enter)
+    /// clamp to the band-end hairpins; ties go
+    /// to the left hairpin so the mapping is
+    /// stable. Nil when the comb is empty.
+    static func nearestCombIndex(
+        x: Double, centers: [Double]
+    ) -> Int? {
+        guard !centers.isEmpty else { return nil }
+        var best = 0
+        var bestDist = abs(x - centers[0])
+        for i in 1..<centers.count {
+            let d = abs(x - centers[i])
+            if d < bestDist {
+                bestDist = d
+                best = i
             }
         }
-        return points
+        return best
+    }
+
+    /// Vertical rod segmentation in view points
+    /// (y down): split [topY, bottomY] at every
+    /// row-gap centre strictly inside, so hinge
+    /// joints land in the visible gaps between
+    /// cap rows and no segment is an over-long
+    /// plank (any piece still longer than 64pt
+    /// is halved). Returns (y0, y1) pieces top
+    /// to bottom, contiguous: the rod reads as
+    /// one line at rest, joints only mark the
+    /// segment boundaries.
+    static func verticalSegments(
+        topY: Double, bottomY: Double,
+        gapYs: [Double]
+    ) -> [(y0: Double, y1: Double)] {
+        guard bottomY > topY else { return [] }
+        var cuts: [Double] = [topY]
+        for gapY in gapYs.sorted()
+        where gapY > topY + 6 && gapY < bottomY - 6 {
+            cuts.append(gapY)
+        }
+        cuts.append(bottomY)
+        var pieces: [(y0: Double, y1: Double)] = []
+        for i in 1..<cuts.count {
+            var start = cuts[i - 1]
+            let end = cuts[i]
+            while end - start > 64 {
+                let mid = (start + end) / 2
+                pieces.append((start, mid))
+                start = mid
+            }
+            pieces.append((start, end))
+        }
+        return pieces
     }
 
     /// Press travel k: 0 rest, 1 pressed.
     /// Ease-out-back with a slight overshoot
-    /// (peak ~1.03) so the head rises, settles
-    /// into place, and never snaps stiffly.
+    /// (peak ~1.03) so the hairpin rises,
+    /// settles into place, and never snaps
+    /// stiffly.
     static func pressK(_ u: Double) -> Double {
         let t = min(max(u, 0), 1)
         let c1 = 0.9
@@ -103,7 +129,7 @@ enum TypewriterLeverMath {
     /// the animation later, and the top segment
     /// still finishes exactly at u=1. The press
     /// travels up the rod as a wave instead of
-    /// the whole rod rotating as one plank.
+    /// the whole rod moving as one plank.
     static func segmentPhase(
         _ u: Double, segment: Int, count: Int
     ) -> Double {
@@ -135,10 +161,10 @@ enum TypewriterLeverMath {
     }
 }
 
-/// Reference counts for pressed levers: two
-/// fingers on one key must not drop the lever
-/// when only one releases. press/release report
-/// whether the caller should start the
+/// Reference counts for pressed keys/hairpins:
+/// two fingers mapping to one hairpin must not
+/// drop it when only one releases. press/release
+/// report whether the caller should start the
 /// press/release animation (count crossed
 /// 0<->1); unbalanced releases floor at 0.
 struct LeverRefCounter<Key: Hashable> {

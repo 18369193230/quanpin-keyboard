@@ -38,9 +38,9 @@ enum KeyStyle {
     /// on appear (applyAppearanceSetting). "default"
     /// is Liquid Glass; "typewriter" is the retro
     /// typewriter skin (round caps, metal ring,
-    /// serif glyphs, red delete capsule, one lever
-    /// per key fanning to its own hole in the W-O
-    /// band, real 3D linkage). Touch geometry
+    /// serif glyphs, red delete capsule, vertical
+    /// hairpin comb in the W-O band + one vertical
+    /// rod per key, real 3D linkage). Touch geometry
     /// never changes with theme.
     static var theme = "default"
     /// Downloaded theme pack for the current id,
@@ -65,11 +65,11 @@ enum KeyStyle {
     }
     /// System dark mode, set by the controller in
     /// applyAppearanceSetting (and on trait change).
-    /// The typewriter skin follows it: light grey
-    /// body by day, dark body at night, white caps
-    /// by day and black caps at night (user
-    /// 2026-12-30), chrome rings
-    /// and bright steel rods at night.
+    /// The typewriter skin follows it for the caps
+    /// only: white caps by day, black caps at
+    /// night; the body stays light grey in both
+    /// modes and rods stay dark steel (reference
+    /// videos, user 2026-12-31).
     static var darkMode = false
     static var capColor: UIColor {
         themed("cap", darkMode
@@ -175,7 +175,7 @@ enum KeyStyle {
     /// press is mild/normal only. The visible
     /// action is the linkage itself: the key's
     /// stem segment sinks back under the press
-    /// while the rod head lifts out of its hole
+    /// while the nearest comb hairpin lifts
     /// toward the viewer (TypewriterScene).
     static func lift(_ view: UIView,
                      pressed: Bool) {
@@ -230,10 +230,26 @@ enum KeyStyle {
     /// once and tiled as a pattern colour; no image
     /// asset, no per-key cost.
     static var paperColor: UIColor {
-        // Preview body is a clean flat grey (dark at
-        // night); the old speckled paper tile read as
-        // dirty rectangular patches on device.
-        themed("body", darkMode
+        // Typewriter body is light grey day AND
+        // night (reference videos: black caps on a
+        // light body at night, not a dark body).
+        // A pushed pack's bodyDark must not turn
+        // it dark again, so the typewriter reads
+        // only the pack's day body value. Decor
+        // themes (Christmas) keep their dark body.
+        if typewriter {
+            if let hex = palette?.palette["body"],
+               let (r, g, b) = ThemePack.rgb(hex) {
+                return UIColor(red: r, green: g,
+                               blue: b, alpha: 1)
+            }
+            return UIColor(
+                red: darkMode ? 0.875 : 0.905,
+                green: darkMode ? 0.88 : 0.91,
+                blue: darkMode ? 0.89 : 0.92,
+                alpha: 1)
+        }
+        return themed("body", darkMode
             ? UIColor(red: 0.085, green: 0.085,
                       blue: 0.09, alpha: 1)
             : UIColor(red: 0.905, green: 0.91,
@@ -246,9 +262,13 @@ enum KeyStyle {
             white: 0.035, alpha: 1))
     }
     static var deleteCapColor: UIColor {
-        themed("delete", UIColor(
-            red: 0.495, green: 0.078,
-            blue: 0.125, alpha: 1))
+        // Bright red capsule by day, deep red at
+        // night (reference videos).
+        themed("delete", darkMode
+            ? UIColor(red: 0.495, green: 0.078,
+                      blue: 0.125, alpha: 1)
+            : UIColor(red: 0.85, green: 0.12,
+                      blue: 0.18, alpha: 1))
     }
     static var deletePressedColor: UIColor {
         darkMode
@@ -469,28 +489,31 @@ final class TypewriterCapLayer: CAShapeLayer {
     }
 }
 
-/// Typewriter mechanism (user 2026-12-31): the
-/// top is a row of HOLES, not loops. Every
-/// letter/shift/delete key owns one lever
-/// fanning behind the caps to its own hole in
-/// the W-O band; pressing a key lifts that
-/// lever's head out of that hole toward the
-/// viewer (true Z) while its foot presses
-/// down and back. Space compresses its springs.
-/// The motion is a real Metal 3D scene
-/// (TypewriterMetal.swift) sitting behind the
-/// caps; this view keeps the body gradient, the
-/// key/hole geometry collection, the stack
-/// insets, and a static 2D drawing of the same
-/// rods/holes/springs as the low-memory /
-/// pressure fallback. No active overlay ever
-/// paints over a key face. No touch.
+/// Typewriter mechanism (user 2026-12-31,
+/// reference videos 1:1): every rod vertical
+/// and parallel. A comb of ~17 thin hairpin
+/// rods stands in the W-O band, bends in the
+/// strip above the Q row, legs hanging behind
+/// the caps to hook feet in the bottom strip;
+/// every key owns one vertical rod from under
+/// its cap to the bottom strip. Pressing a key
+/// sinks its rod and lifts the nearest hairpin
+/// toward the viewer (true Z). Space
+/// compresses its springs. The motion is a
+/// real Metal 3D scene (TypewriterMetal.swift)
+/// sitting behind the caps; this view keeps
+/// the body gradient, the key/comb geometry
+/// collection, the stack insets, and a static
+/// 2D drawing of the same comb/rods/springs as
+/// the low-memory / pressure fallback. No
+/// active overlay ever paints over a key face.
+/// No touch.
 final class TypewriterMechanismView: UIView {
     private var bandStart: CGFloat = 0
     private var bandEnd: CGFloat = 0
     private var gapYs: [CGFloat] = []
-    private let holeY: CGFloat = 15
-    private var bottomRowY: CGFloat = 216
+    private var combTopY: CGFloat = 16
+    private var footY: CGFloat = 238
     private var letterFrame: [ObjectIdentifier: CGRect] = [:]
     private var keyList:
         [(id: ObjectIdentifier, frame: CGRect)] = []
@@ -536,15 +559,16 @@ final class TypewriterMechanismView: UIView {
             owner: ObjectIdentifier(self))
     }
 
-    /// Thin rod only (~1.5pt): pushed packs still
-    /// carry the old thick-bar rodWidth, clamp it.
+    /// Thin rod only (~1.6pt, reference): pushed
+    /// packs still carry the old thick-bar
+    /// rodWidth, clamp it.
     private var rodWidth: CGFloat {
-        min(KeyStyle.param("rodWidth", 1.8), 1.9)
+        min(KeyStyle.param("rodWidth", 1.6), 1.7)
     }
 
     func refresh() {
         // Preview row pitch is ~45pt, not the
-        // default 51: reserve the hole strip
+        // default 51: reserve the comb strip
         // on top, hook-foot strip at the bottom,
         // and tighten row spacing, all by push
         // params. Default theme restores 0/0/10.
@@ -676,8 +700,8 @@ final class TypewriterMechanismView: UIView {
     private func sceneLayout() -> TypewriterSceneLayout {
         TypewriterSceneLayout(
             bounds: bounds, bandStart: bandStart,
-            bandEnd: bandEnd, holeY: holeY,
-            bottomRowY: bottomRowY, gapYs: gapYs,
+            bandEnd: bandEnd, combTopY: combTopY,
+            footY: footY, gapYs: gapYs,
             keys: keyList, spaceFrame: spaceFrame,
             rodWidth: rodWidth)
     }
@@ -693,7 +717,8 @@ final class TypewriterMechanismView: UIView {
         for y in gapYs {
             hash = hash &* 131 &+ Int(y.rounded())
         }
-        hash = hash &* 131 &+ Int(bottomRowY.rounded())
+        hash = hash &* 131 &+ Int(combTopY.rounded())
+        hash = hash &* 131 &+ Int(footY.rounded())
         hash = hash &* 131 &+ Int(rodWidth * 10)
         for key in keyList {
             hash = hash &* 131
@@ -707,8 +732,8 @@ final class TypewriterMechanismView: UIView {
     }
 
     /// Pressed linkage: hand the key to the 3D
-    /// engine (nearest rod head rises toward the
-    /// viewer, this key's stem sinks back). With
+    /// engine (its rod sinks, the nearest comb
+    /// hairpin rises toward the viewer). With
     /// no engine (fallback/cooldown) the static
     /// rods simply stay put -- never an overlay.
     private func setActive(key: UIView, pressed: Bool) {
@@ -729,7 +754,7 @@ final class TypewriterMechanismView: UIView {
             frame: frame, pressed: pressed)
     }
 
-    /// Collect key frames/hole positions without
+    /// Collect key frames/comb geometry without
     /// waiting for draw (press trigger must never
     /// miss). draw() refreshes the same data.
     private func collectFrames() {
@@ -764,22 +789,24 @@ final class TypewriterMechanismView: UIView {
             .filter { $0.width > 100 }
             .max { $0.width < $1.width }
         let topY = frames.map(\.midY).min() ?? 0
-        bottomRowY = frames.map(\.midY).max()
-            ?? bottomRowY
+        // Rod feet land in the bottom strip below
+        // the space row; hairpin bends sit in the
+        // reserved strip above the Q row.
+        footY = bounds.height - 5
         let topRow = frames
             .filter { abs($0.midY - topY) < 10 }
             .sorted { $0.midX < $1.midX }
         if topRow.count >= 9 {
-            // Type-basket fan (user 2026-12-31
-            // re-layout): one lever and one hole
-            // per letter/shift/delete key, holes
-            // fanned into the W-O band (second to
-            // second-last top-row key centres).
-            // No shared rods, no nearest mapping;
-            // old packs' hairpinStart/hairpinSpacing
-            // params are simply no longer read.
+            // Comb band (reference videos): W to O
+            // key centres (second to second-last
+            // top-row keys). Old packs'
+            // hairpinStart/hairpinSpacing params
+            // are simply no longer read.
             bandStart = topRow[1].midX
             bandEnd = topRow[topRow.count - 2].midX
+            combTopY = max(
+                (topRow.map(\.minY).min() ?? 34) - 14,
+                6)
         }
         // Row-gap centres: lever hinges sit here,
         // visible between cap rows.
@@ -832,8 +859,8 @@ final class TypewriterMechanismView: UIView {
             || layoutSignature() != engineSignature {
             scheduleEnsureEngine()
         }
-        // 3D scene active: it draws rods, holes,
-        // stems and springs; drawing them here too
+        // 3D scene active: it draws comb, rods
+        // and springs; drawing them here too
         // would double every line.
         guard engine == nil, bandEnd > bandStart
         else { return }
@@ -842,8 +869,9 @@ final class TypewriterMechanismView: UIView {
 
     /// 2D fallback (low headroom / pressure
     /// cooldown / scene not built yet): the same
-    /// fan levers, holes and space springs,
-    /// static (springs do not compress here).
+    /// hairpin comb, vertical key rods and space
+    /// springs, static (springs do not compress
+    /// here).
     /// No active-rod overlay -- that sticker
     /// motion is exactly what was rejected.
     private func drawStaticMechanism() {
@@ -876,46 +904,10 @@ final class TypewriterMechanismView: UIView {
             line(-w * 0.22, KeyStyle.rodHighlightColor,
                  w * 0.36)
         }
-        // Type-basket fan, same layout as the 3D
-        // scene: one lever per letter/shift/delete
-        // key, foot joint to its own hole in the
-        // W-O band, hinge dots at the row gaps.
-        let leverKeys = keyList
-            .filter {
-                $0.frame.width <= 100
-                    && $0.frame.midY < bottomRowY - 10
-            }
-            .sorted {
-                if abs($0.frame.midX
-                       - $1.frame.midX) > 1 {
-                    return $0.frame.midX
-                        < $1.frame.midX
-                }
-                return $0.frame.midY < $1.frame.midY
-            }
-        let holes = TypewriterLeverMath
-            .holePositions(
-                count: leverKeys.count,
-                bandStart: Double(bandStart),
-                bandEnd: Double(bandEnd))
-        func segRod(_ a: CGPoint, _ b: CGPoint) {
-            func line(_ dx: CGFloat,
-                      _ color: UIColor,
-                      _ lw: CGFloat) {
-                let path = UIBezierPath()
-                path.move(to: CGPoint(
-                    x: a.x + dx, y: a.y))
-                path.addLine(to: CGPoint(
-                    x: b.x + dx, y: b.y))
-                stroke(path, color, lw)
-            }
-            line(0, rod, rodW)
-            line(rodW * 0.30,
-                 KeyStyle.rodEdgeColor, rodW * 0.32)
-            line(-rodW * 0.22,
-                 KeyStyle.rodHighlightColor,
-                 rodW * 0.36)
-        }
+        // Same vertical layout as the 3D scene:
+        // one rod per key from under its cap to
+        // the bottom strip first (behind), then
+        // the hairpin comb in the W-O band.
         func jointDot(_ c: CGPoint, _ r: CGFloat) {
             let rect = CGRect(
                 x: c.x - r, y: c.y - r,
@@ -925,62 +917,57 @@ final class TypewriterMechanismView: UIView {
             stroke(UIBezierPath(ovalIn: rect),
                    KeyStyle.metalDarkColor, 0.8)
         }
-        for (index, key) in leverKeys.enumerated() {
-            let points = TypewriterLeverMath
-                .leverPoints(
-                    footX: Double(key.frame.midX),
-                    footY: Double(key.frame.maxY + 5),
-                    holeX: holes[index],
-                    holeY: Double(holeY),
-                    gapYs: gapYs.map { Double($0) })
-                .map {
-                    CGPoint(x: CGFloat($0.x),
-                            y: CGFloat($0.y))
-                }
-            for i in 1..<points.count {
-                segRod(points[i - 1], points[i])
-            }
-            for point in points.dropLast() {
-                jointDot(point, 2.1)
-            }
+        func hookFoot(x: CGFloat) {
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: x - 2.5,
+                                  y: footY + 1))
+            path.addLine(to: CGPoint(x: x + 2.5,
+                                     y: footY + 1))
+            stroke(path, rod, rodW * 0.9)
+            jointDot(CGPoint(x: x, y: footY), 1.7)
         }
-        // Bottom-row stems, no hole of their own.
         for key in keyList
-        where key.frame.width <= 100
-            && key.frame.midY >= bottomRowY - 10 {
-            vRod(x: key.frame.midX,
-                 y0: key.frame.minY - 7,
-                 y1: key.frame.maxY + 5,
-                 width: rodW * 0.92)
-            jointDot(CGPoint(
-                x: key.frame.midX,
-                y: key.frame.maxY + 5), 2.0)
+        where key.frame.width <= 110 {
+            let topY = key.frame.maxY - 3
+            guard footY > topY else { continue }
+            vRod(x: key.frame.midX, y0: topY,
+                 y1: footY)
+            for gapY in gapYs
+            where gapY > topY + 6
+                && gapY < footY - 6 {
+                jointDot(CGPoint(
+                    x: key.frame.midX, y: gapY), 1.7)
+            }
+            hookFoot(x: key.frame.midX)
         }
-        for hole in holes {
-            let x = CGFloat(hole)
-            // Hole: dark bore, metal rim, rod head
-            // seated inside it. Sized to the
-            // tightened ~9.3pt hole pitch.
-            let boreR: CGFloat = 3.2
-            let boreRect = CGRect(
-                x: x - boreR, y: holeY - boreR,
-                width: boreR * 2, height: boreR * 2)
-            let bore = UIBezierPath(ovalIn: boreRect)
-            UIColor(white: KeyStyle.darkMode
-                        ? 0.02 : 0.10,
-                    alpha: 1).setFill()
-            bore.fill()
-            stroke(UIBezierPath(ovalIn:
-                boreRect.insetBy(dx: -0.7, dy: -0.7)),
-                KeyStyle.metalColor, 1.4)
-            let headR: CGFloat = 2.2
-            let headRect = CGRect(
-                x: x - headR, y: holeY - headR,
-                width: headR * 2, height: headR * 2)
-            KeyStyle.metalLightColor.setFill()
-            UIBezierPath(ovalIn: headRect).fill()
-            stroke(UIBezierPath(ovalIn: headRect),
-                   KeyStyle.metalDarkColor, 0.8)
+        let centers = TypewriterLeverMath
+            .combCenters(
+                count: TypewriterLeverMath.combCount,
+                bandStart: Double(bandStart),
+                bandEnd: Double(bandEnd))
+        let legHalf: CGFloat = 1.9
+        for center in centers {
+            let cx = CGFloat(center)
+            for side in [-legHalf, legHalf] {
+                vRod(x: cx + side,
+                     y0: combTopY + legHalf,
+                     y1: footY)
+                for gapY in gapYs
+                where gapY > combTopY + 12
+                    && gapY < footY - 6 {
+                    jointDot(CGPoint(
+                        x: cx + side, y: gapY), 1.6)
+                }
+            }
+            // Bend: small semicircle over the legs.
+            let bend = UIBezierPath(
+                arcCenter: CGPoint(
+                    x: cx, y: combTopY + legHalf),
+                radius: legHalf,
+                startAngle: .pi, endAngle: 0,
+                clockwise: true)
+            stroke(bend, rod, rodW)
+            hookFoot(x: cx)
         }
 
         // Under-space spring hinges: two bracket
