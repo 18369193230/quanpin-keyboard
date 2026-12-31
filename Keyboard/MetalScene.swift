@@ -817,8 +817,8 @@ final class ThemeSceneHost {
         host: UIView, signature sig: Int,
         fps: Int = 60,
         build: (MetalSceneRenderer) -> Void,
-        onChanged: () -> Void = {},
-        onFailure: (() -> Void)? = nil
+        onChanged: @escaping () -> Void = {},
+        onFailure: (@escaping () -> Void)? = nil
     ) {
         guard !building else { return }
         if let renderer {
