@@ -221,10 +221,13 @@ enum ChristmasMath {
     /// it reads as one light source
     /// brightening, not ring-by-ring
     /// bulbs switching on. Spill strength
-    /// at one pitch (~40pt) is ~0.35 of
-    /// the pressed key, ~0.18 at two
+    /// at one pitch (~40pt) is a fraction
+    /// of the pressed key, less at two
     /// pitches, near zero far away, no
-    /// floor.
+    /// floor. Toned down 2026-12-31
+    /// (whole board washed pink-brown on
+    /// device): one pitch ~0.21, two
+    /// pitches ~0.13.
     static func spillDelay(distance: Double)
         -> Double {
         max(distance, 0) / 4000
@@ -234,19 +237,19 @@ enum ChristmasMath {
         distance: Double
     ) -> Double {
         let d = max(distance, 0)
-        return 0.5 * exp(-d / 115)
+        return 0.35 * exp(-d / 80)
     }
 
     /// Whole-key glass wash alpha for a
-    /// wave level: pressed key peaks in
-    /// the 0.75-0.85 band (light through
-    /// glass, user 2026-12-31: the toned
-    /// 0.5 wash read too dim), neighbours
-    /// scale down with their strength.
+    /// wave level: pressed key peaks at
+    /// 0.55 (light through glass; 0.82
+    /// read too bright/flashy on device
+    /// 2026-12-31), neighbours scale
+    /// down with their strength.
     static func glassGlowAlpha(
         level: Double
     ) -> Double {
-        0.82 * min(max(level, 0), 1)
+        0.55 * min(max(level, 0), 1)
     }
 
     /// Glow envelope over the wave's life

@@ -607,8 +607,8 @@ final class ChristmasSceneView: UIView {
                 halo.pos = SIMD3(
                     wx(cx), wy(frame.minY + 11),
                     5 + Float(index) * 0.02)
-                halo.scale = SIMD3(7.5, 7.5, 1)
-                halo.alpha = 0.14
+                halo.scale = SIMD3(6.5, 6.5, 1)
+                halo.alpha = 0.08
                 halo.shade = .glow
                 entry.halo = halo
                 let glow = renderer.root.add(
@@ -909,7 +909,7 @@ final class ChristmasSceneView: UIView {
                 }
                 // Multi-source spill stacks but
                 // clamps below own-key level.
-                spill = min(spill, 0.6)
+                spill = min(spill, 0.35)
                 let level = min(1, own + spill)
                 let f = Float(own)
                 let norm = min(f, 1)
@@ -927,8 +927,8 @@ final class ChristmasSceneView: UIView {
                         1.15 * cp)
                 }
                 if let halo = entry.halo {
-                    halo.alpha = 0.14 + 0.10 * norm
-                    let hr = 7.5 + 1.5 * norm
+                    halo.alpha = 0.08 + 0.06 * norm
+                    let hr = 6.5 + 1.0 * norm
                     halo.scale = SIMD3(hr, hr, 1)
                 }
                 // Wash colour follows the dominant

@@ -1940,7 +1940,8 @@ enum BulbWave {
                 : ChristmasMath.spillDelay(
                     distance: Double(dist))
             let strength = Float(own
-                ? 0.82
+                ? ChristmasMath.glassGlowAlpha(
+                    level: 1)
                 : ChristmasMath.glassGlowAlpha(
                     level: ChristmasMath
                         .spillStrength(

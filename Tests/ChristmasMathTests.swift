@@ -197,7 +197,7 @@ final class ChristmasMathTests: XCTestCase {
         // no floor.
         let ring = ChristmasMath
             .spillStrength(distance: 40)
-        XCTAssertTrue((0.28...0.42).contains(ring))
+        XCTAssertTrue((0.16...0.26).contains(ring))
         XCTAssertLessThan(
             ChristmasMath.spillStrength(
                 distance: 80),
@@ -206,11 +206,12 @@ final class ChristmasMathTests: XCTestCase {
             ChristmasMath.spillStrength(
                 distance: 900),
             0.01)
-        // Wash alpha: pressed peak in the
-        // 0.75-0.85 glass band, rest dark,
-        // spill wash below pressed.
+        // Wash alpha: pressed peak ~0.55
+        // (0.82 too bright/flashy on
+        // device), rest dark, spill wash
+        // below pressed.
         XCTAssertTrue(
-            (0.75...0.85).contains(
+            (0.50...0.60).contains(
                 ChristmasMath.glassGlowAlpha(
                     level: 1)))
         XCTAssertEqual(
