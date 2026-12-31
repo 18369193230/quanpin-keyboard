@@ -3614,7 +3614,13 @@ enum ThemeDecorRenderer {
                         + y * cos(tilt)) * s / 11)
             }
             // Weighted kind: tree is rare.
-            let roll = rng.next()
+            // Night: no snowflake motif
+            // (user 2027-01-01); its weight
+            // spreads over the rest, day
+            // mapping unchanged.
+            let rawRoll = rng.next()
+            let roll = dark
+                ? 0.2 + rawRoll * 0.8 : rawRoll
             let kind = roll < 0.2 ? 0
                 : roll < 0.38 ? 1
                 : roll < 0.54 ? 2
