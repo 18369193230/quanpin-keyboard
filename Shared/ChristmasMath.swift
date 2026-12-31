@@ -252,6 +252,23 @@ enum ChristmasMath {
         0.55 * min(max(level, 0), 1)
     }
 
+    /// Point-source glow radius for a key:
+    /// centred on the bulb, emitting
+    /// outward past the cap but contained
+    /// (user 2026-12-31: light does spill
+    /// out, but restrained -- source
+    /// bright, fast clean falloff, limited
+    /// range, never a uniform fog washing
+    /// the board). Steep shader falloff
+    /// kills it well inside this radius;
+    /// wide keys cap so the light stays a
+    /// local source at the bulb end.
+    static func pointGlowRadius(
+        width: Double, height: Double
+    ) -> Double {
+        min(width * 0.95, height * 0.72, 42)
+    }
+
     /// Glow envelope over the wave's life
     /// (1.15s in the scene): steep sqrt rise
     /// to full by 6% (~70ms; the old linear

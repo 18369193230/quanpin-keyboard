@@ -1209,10 +1209,11 @@ final class KeyButton: UIControl {
 
     func waveLight(delay: Double,
                    strength: Float, own: Bool,
-                   colors: [CGColor]?) {
+                   colors: [CGColor]?,
+                   dir: CGPoint = .zero) {
         decor.wave(
             delay: delay, strength: strength,
-            own: own, colors: colors)
+            own: own, colors: colors, dir: dir)
     }
 
     var bulbGlowColors: [CGColor]? {
@@ -1766,10 +1767,11 @@ final class DeleteKey: UIControl {
 
     func waveLight(delay: Double,
                    strength: Float, own: Bool,
-                   colors: [CGColor]?) {
+                   colors: [CGColor]?,
+                   dir: CGPoint = .zero) {
         decor.wave(
             delay: delay, strength: strength,
-            own: own, colors: colors)
+            own: own, colors: colors, dir: dir)
     }
 
     var bulbGlowColors: [CGColor]? {
@@ -1908,9 +1910,12 @@ enum BulbWave {
         while let parent = root.superview {
             root = parent
         }
+        // Light source is the bulb itself
+        // (top-right of the cap), not the
+        // key centre.
         let origin = source.convert(
-            CGPoint(x: source.bounds.midX,
-                    y: source.bounds.midY),
+            CGPoint(x: source.bounds.maxX - 8,
+                    y: 10),
             to: root)
         var keys: [UIView] = []
         func walk(_ view: UIView) {
@@ -1950,16 +1955,26 @@ enum BulbWave {
                 .bulbGlowColors
                 ?? (source as? DeleteKey)?
                     .bulbGlowColors
+            // Direction from this key to the
+            // source bulb: neighbours catch
+            // light on the facing side only.
+            let vx = origin.x - centre.x
+            let vy = origin.y - centre.y
+            let vlen = max(hypot(vx, vy), 1)
+            let dir = CGPoint(
+                x: vx / vlen, y: vy / vlen)
             if let button = key as? KeyButton {
                 button.waveLight(
                     delay: delay,
                     strength: strength,
-                    own: own, colors: colors)
+                    own: own, colors: colors,
+                    dir: dir)
             } else if let delete = key as? DeleteKey {
                 delete.waveLight(
                     delay: delay,
                     strength: strength,
-                    own: own, colors: colors)
+                    own: own, colors: colors,
+                    dir: dir)
             }
         }
     }
@@ -2194,9 +2209,34 @@ struct KeyDecorLayers {
     }
 
     func wave(delay: Double, strength: Float,
-              own: Bool, colors: [CGColor]?) {
+              own: Bool, colors: [CGColor]?,
+              dir: CGPoint = .zero) {
         guard !bulbGlow.isHidden else { return }
         if let colors { bulbGlow.colors = colors }
+        // Contained point-source structure
+        // (user 2026-12-31): own key light
+        // centres on the bulb; neighbours
+        // centre on the side facing the
+        // source, back side dark. Steep
+        // stops (set in the renderer) kill
+        // it inside the cap -- emission
+        // outward, but restrained, no fog.
+        let bw = max(bulbGlow.bounds.width, 1)
+        let bh = max(bulbGlow.bounds.height, 1)
+        let start = own
+            ? CGPoint(x: (bw - 8) / bw,
+                      y: 10 / bh)
+            : CGPoint(x: 0.5 + dir.x * 0.34,
+                      y: 0.5 + dir.y * 0.34)
+        bulbGlow.startPoint = start
+        bulbGlow.endPoint = CGPoint(
+            x: start.x + 0.62,
+            y: start.y + 0.62)
+        // Thin glass edge line, own key only.
+        bulbGlow.borderWidth = own ? 1 : 0
+        if own, let c = colors?.first {
+            bulbGlow.borderColor = c
+        }
         let now = CACurrentMediaTime()
         bulbGlow.removeAnimation(forKey: "ripple")
         bulbGlow.removeAnimation(forKey: "bulbFade")
@@ -2521,12 +2561,12 @@ enum ThemeDecorRenderer {
             glow.colors = [
                 UIColor.white
                     .withAlphaComponent(0.55).cgColor,
-                bulbColor.withAlphaComponent(0.30)
+                bulbColor.withAlphaComponent(0.20)
                     .cgColor,
                 bulbColor.withAlphaComponent(0)
                     .cgColor,
             ]
-            glow.locations = [0, 0.72, 1]
+            glow.locations = [0, 0.38, 1]
             glow.startPoint = CGPoint(
                 x: cx / bounds.width,
                 y: cy / bounds.height)

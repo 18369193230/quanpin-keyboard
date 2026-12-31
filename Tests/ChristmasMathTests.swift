@@ -222,6 +222,18 @@ final class ChristmasMathTests: XCTestCase {
                 level: ring),
             ChristmasMath.glassGlowAlpha(
                 level: 1))
+        // Point glow contained in the key:
+        // radius under key height, wide
+        // keys capped (local source).
+        let r = ChristmasMath
+            .pointGlowRadius(
+                width: 36, height: 54)
+        XCTAssertTrue((30...38).contains(r))
+        XCTAssertLessThan(r, 54)
+        XCTAssertEqual(
+            ChristmasMath.pointGlowRadius(
+                width: 220, height: 54),
+            38.88, accuracy: 0.01)
         // Envelope: dark, steep rise (full by
         // 6% of the 1.15s life, ~70ms, so the
         // glow tracks the finger), hold, fade.

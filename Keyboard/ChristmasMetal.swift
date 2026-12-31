@@ -23,11 +23,15 @@ import simd
 /// Night: one small glass bulb per key
 /// (sphere + dark socket above + bright
 /// core inside), press lights only that
-/// key's bulb and its whole glass cap
-/// glows through; the light spills onto
-/// neighbours with distance falloff in
-/// the source colour -- neighbours do
-/// not light their own bulbs. Leaves,
+/// key's bulb: a point source inside the
+/// glass, brightest at the bulb, steep
+/// falloff contained in the key, thin
+/// lit edge line on the cap rim (user
+/// 2026-12-31: not a washed-out disc).
+/// Light spills onto the side of each
+/// neighbour facing the source, back
+/// side dark; neighbours do not light
+/// their own bulbs. Leaves,
 /// frost, cat hat, tree icon
 /// and the four candy glyphs stay 2D decor.
 /// Falling snow also runs here (user
@@ -64,6 +68,8 @@ final class ChristmasSceneView: UIView {
         var core: MetalNode?
         var halo: MetalNode?
         var glow: MetalNode?
+        var edge: MetalNode?
+        var bulbPoint: CGPoint = .zero
         var glowMatId: Int = 0
         var wash: SIMD4<Float>?
     }
@@ -609,30 +615,55 @@ final class ChristmasSceneView: UIView {
                     5 + Float(index) * 0.02)
                 halo.scale = SIMD3(6.5, 6.5, 1)
                 halo.alpha = 0.08
-                halo.shade = .glow
+                halo.shade = .pointGlow
                 entry.halo = halo
                 let glow = renderer.root.add(
                     MetalNode(
                         geo: .disc, mat: glowMatId))
-                // Glass through-light: uniform
-                // translucent wash centred on
-                // the cap (user 2026-12-31:
-                // clear bright, no ring/oval
-                // edge). Ellipse matches cap
-                // aspect and overshoots it, so
-                // the falloff reaches zero past
-                // the key edge, never on it.
-                let radius = Float(frame.width)
-                    * 0.92
+                // Point source in glass: disc
+                // centred on the bulb, radius
+                // contained in the key, steep
+                // power falloff (pointGlow
+                // shader) -- bright at the
+                // bulb, dead before the far
+                // edge, nothing washed past
+                // the cap (user 2026-12-31).
+                let bulbPoint = CGPoint(
+                    x: cx, y: frame.minY + 11)
+                entry.bulbPoint = bulbPoint
+                let radius = Float(
+                    ChristmasMath
+                        .pointGlowRadius(
+                            width: Double(
+                                frame.width),
+                            height: Double(
+                                frame.height)))
                 glow.pos = SIMD3(
-                    wx(frame.midX), wy(frame.midY),
+                    wx(bulbPoint.x),
+                    wy(bulbPoint.y),
                     4 + Float(index) * 0.02)
                 glow.scale = SIMD3(
-                    radius,
-                    Float(frame.height) * 0.92, 1)
+                    radius, radius, 1)
                 glow.alpha = 0
-                glow.shade = .glow
+                glow.shade = .pointGlow
                 entry.glow = glow
+                // Glass edge line: thin rim
+                // band on an ellipse inscribed
+                // in the cap, lit only while
+                // this key's bulb burns.
+                let edge = renderer.root.add(
+                    MetalNode(
+                        geo: .disc, mat: glowMatId))
+                edge.pos = SIMD3(
+                    wx(frame.midX), wy(frame.midY),
+                    4.5 + Float(index) * 0.02)
+                edge.scale = SIMD3(
+                    Float(frame.width) / 2 - 1.5,
+                    Float(frame.height) / 2 - 1.5,
+                    1)
+                edge.alpha = 0
+                edge.shade = .edgeGlow
+                entry.edge = edge
                 entry.glowMatId = glowMatId
                 entry.wash = wash
             }
@@ -767,8 +798,7 @@ final class ChristmasSceneView: UIView {
         if entry.bulb != nil, let wash = entry.wash {
             waves.append((
                 source: id,
-                origin: CGPoint(
-                    x: frame.midX, y: frame.midY),
+                origin: entry.bulbPoint,
                 wash: wash,
                 start: now))
             if waves.count > 6 {
@@ -871,6 +901,7 @@ final class ChristmasSceneView: UIView {
                 var own = 0.0
                 var spill = 0.0
                 var spillWash: SIMD4<Float>?
+                var spillOrigin: CGPoint?
                 var spillBest = 0.0
                 for wave in waves {
                     let dx = Double(
@@ -904,6 +935,7 @@ final class ChristmasSceneView: UIView {
                         if s > spillBest {
                             spillBest = s
                             spillWash = wave.wash
+                            spillOrigin = wave.origin
                         }
                     }
                 }
@@ -927,8 +959,13 @@ final class ChristmasSceneView: UIView {
                         1.15 * cp)
                 }
                 if let halo = entry.halo {
-                    halo.alpha = 0.08 + 0.06 * norm
-                    let hr = 6.5 + 1.0 * norm
+                    // Contained outer emission:
+                    // halo swells a little past
+                    // the bulb on press, steep
+                    // falloff keeps it a tight
+                    // corona, not fog.
+                    halo.alpha = 0.08 + 0.10 * norm
+                    let hr = 6.5 + 3.5 * norm
                     halo.scale = SIMD3(hr, hr, 1)
                 }
                 // Wash colour follows the dominant
@@ -946,11 +983,52 @@ final class ChristmasSceneView: UIView {
                 glow.alpha = Float(
                     ChristmasMath.glassGlowAlpha(
                         level: level))
-                let grow = 0.92 + 0.08 * norm
-                glow.scale = SIMD3(
-                    Float(entry.frame.width) * grow,
-                    Float(entry.frame.height) * grow,
-                    1)
+                // Light structure: own press =
+                // point source at the bulb;
+                // spill = light centre pulled
+                // to the side facing the
+                // source, smaller radius, so
+                // the facing side catches
+                // light and the back stays
+                // dark -- never a whole-key
+                // wash (user 2026-12-31).
+                let baseR = Float(
+                    ChristmasMath
+                        .pointGlowRadius(
+                            width: Double(
+                                entry.frame.width),
+                            height: Double(
+                                entry.frame.height)))
+                if own >= spill {
+                    glow.pos = SIMD3(
+                        wx(entry.bulbPoint.x),
+                        wy(entry.bulbPoint.y),
+                        glow.pos.z)
+                    let r = baseR
+                        * (0.94 + 0.06 * norm)
+                    glow.scale = SIMD3(r, r, 1)
+                } else if let origin = spillOrigin {
+                    let dx = origin.x
+                        - entry.frame.midX
+                    let dy = origin.y
+                        - entry.frame.midY
+                    let len = max(
+                        hypot(dx, dy), 1)
+                    let cxp = entry.frame.midX
+                        + dx / len
+                        * entry.frame.width * 0.30
+                    let cyp = entry.frame.midY
+                        + dy / len
+                        * entry.frame.height * 0.30
+                    glow.pos = SIMD3(
+                        wx(cxp), wy(cyp), glow.pos.z)
+                    let r = baseR * 0.72
+                    glow.scale = SIMD3(r, r, 1)
+                }
+                // Edge line burns with the own
+                // bulb only; spill does not
+                // outline neighbours.
+                entry.edge?.alpha = 0.5 * norm
             }
 
             // Pile sink on press, smooth

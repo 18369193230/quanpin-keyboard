@@ -63,6 +63,34 @@ fragment float4 twFragment(
     constant Uniforms &u [[buffer(2)]])
 {
     float alpha = in.color.a;
+    if (in.params.z > 3.5) {
+        // Glass edge line: alpha only in
+        // a thin band at the disc rim.
+        float d = length(in.localPos.xy);
+        float band = smoothstep(0.88, 0.97, d)
+            * (1.0 - smoothstep(0.97, 1.0, d));
+        float a = clamp(alpha * band, 0.0, 1.0);
+        return float4(in.color.rgb * a, a);
+    }
+    if (in.params.z > 2.5) {
+        // Point source (bulb in glass):
+        // steep power falloff, bright at
+        // the source, dead well inside the
+        // rim -- contained light, never a
+        // washed-out disc (user
+        // 2026-12-31). Dither as below.
+        float d = length(in.localPos.xy);
+        float t = clamp(1.0 - d, 0.0, 1.0);
+        float fall = pow(t, 2.6);
+        float hash = fract(sin(dot(
+            in.clip.xy,
+            float2(12.9898, 78.233)))
+            * 43758.5453);
+        float a = alpha * fall
+            + (hash - 0.5) / 255.0;
+        a = clamp(a, 0.0, 1.0);
+        return float4(in.color.rgb * a, a);
+    }
     if (in.params.z > 1.5) {
         // Soft glow disc: plateau centre
         // (uniform through-light, not a
