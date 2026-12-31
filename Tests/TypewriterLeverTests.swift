@@ -2,7 +2,7 @@ import XCTest
 @testable import Shuangpin
 
 /// Typewriter linkage math (Shared): comb placement,
-/// nearest-strip mapping, S-bend
+/// nearest-strip mapping, hinged strip
 /// strip shape, shaft rotation, link endpoints,
 /// multi-finger reference counts, and the
 /// press/release travel curves. The Metal
@@ -75,43 +75,35 @@ final class TypewriterLeverTests: XCTestCase {
                 x: 100, centers: []))
     }
 
-    func testStripPoints_sBendHeadToFoot() {
+    func testStripPoints_hingedStraightHeadToFoot() {
         let top: Double = 16
         let pivot: Double = 226
         let points = TypewriterLeverMath
             .stripPoints(topY: top, pivotY: pivot)
-        XCTAssertEqual(points.count, 6)
+        XCTAssertEqual(points.count, 3)
         XCTAssertEqual(points.first?.y ?? 0, top,
                        accuracy: 0.0001)
         XCTAssertEqual(points.last?.y ?? 0, pivot,
                        accuracy: 0.0001)
-        // Head and foot on the strip axis, mid
-        // body offset by the subtle S bend.
-        XCTAssertEqual(points.first?.x ?? 1, 0,
-                       accuracy: 0.0001)
-        XCTAssertEqual(points.last?.x ?? 1, 0,
-                       accuracy: 0.0001)
-        let maxOffset = points.map { $0.x }.max() ?? 0
-        XCTAssertGreaterThan(maxOffset, 1.5)
-        XCTAssertLessThan(maxOffset, 3)
+        // Straight rigid segments: every point
+        // on the strip axis, hinge mid-strip
+        // (GH row), rod never bends.
+        for point in points {
+            XCTAssertEqual(point.x, 0,
+                           accuracy: 0.0001)
+        }
+        XCTAssertEqual(
+            points[1].y,
+            TypewriterLeverMath.hingeY(
+                topY: top, pivotY: pivot),
+            accuracy: 0.0001)
         for i in 1..<points.count {
             XCTAssertGreaterThan(
                 points[i].y, points[i - 1].y)
         }
-        // Offset lookup: axis at head/foot, bend
-        // offset mid-body, clamped outside.
         XCTAssertEqual(
             TypewriterLeverMath.stripOffsetX(
-                atY: top, topY: top, pivotY: pivot),
-            0, accuracy: 0.0001)
-        let midY: Double = top + (pivot - top) * 0.62
-        XCTAssertEqual(
-            TypewriterLeverMath.stripOffsetX(
-                atY: midY, topY: top, pivotY: pivot),
-            maxOffset, accuracy: 0.0001)
-        XCTAssertEqual(
-            TypewriterLeverMath.stripOffsetX(
-                atY: pivot + 40, topY: top,
+                atY: top + 100, topY: top,
                 pivotY: pivot),
             0, accuracy: 0.0001)
     }
@@ -164,6 +156,17 @@ final class TypewriterLeverTests: XCTestCase {
         XCTAssertLessThan(pressed.b.z, -2)
         XCTAssertEqual(pressed.b.x, attach.x,
                        accuracy: 0.0001)
+    }
+
+    func testEdgeHingeElbow_straightSegments() {
+        let elbow = TypewriterLeverMath
+            .edgeHingeElbow(
+                stemEnd: (x: 20.0, y: 90.0),
+                attach: (x: 58.0, y: 130.0))
+        // Vertical drop, then straight across:
+        // no crooked diagonal.
+        XCTAssertEqual(elbow.x, 20, accuracy: 0.0001)
+        XCTAssertEqual(elbow.y, 130, accuracy: 0.0001)
     }
 
     func testRefCounter_twoKeysOneStrip() {

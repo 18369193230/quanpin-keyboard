@@ -52,52 +52,31 @@ enum ChristmasMath {
     }
 
     /// Snow load for one key: `density` is the
-    /// share of keys carrying snow at all (the
-    /// rest stay bare, sparse not uniform --
-    /// user 2026-12-30). Carrying keys get 2-4
-    /// uneven mounds on the cap face; amount
-    /// rolls per key so some are a dusting and
-    /// some a thick pile. Empty = bare key.
+    /// share of keys carrying snow at all.
+    /// Carrying keys get one broad flat sheet
+    /// over the key top; thickness/coverage
+    /// roll per key. Empty = bare key.
     static func snowMounds(
         seed: UInt64, density: Double,
         thickness: Double
     ) -> [Mound] {
         var rng = RNG(state: seed | 1)
         guard rng.next() < density else { return [] }
-        let amount = rng.range(0.7, 1.1)
-        let count = 2 + Int(rng.next() * 2)
-        var mounds: [Mound] = []
-        for i in 0..<count {
-            let slot = count > 1
-                ? Double(i) / Double(count - 1)
-                : 0.5
-            // Strictly inside one key (user
-            // 2026-12-31 device verdict: mounds
-            // crossed keys and joined into a
-            // cloud band): centre within
-            // +/-0.22 of key width, radius at
-            // most ~1/5 key width, and centre
-            // + radius never past 0.46, so
-            // neighbours can never merge.
-            let x = -0.20 + slot * 0.40
-                + rng.range(-0.03, 0.03)
-            let wanted = rng.range(0.13, 0.19)
-                * (0.8 + amount * 0.3)
-            let radius = min(
-                wanted, 0.46 - abs(x))
-            // Thick pile with real volume
-            // (user 2026-12-31: flat cloud
-            // sticker): 8-12pt tall at
-            // shipped thickness 6, amount
-            // still varies per key.
-            let base = thickness * 1.75
-            let height = base * amount
-                * rng.range(0.88, 1.08)
-            mounds.append(Mound(
-                xFrac: x, radiusFrac: radius,
-                height: min(max(height, 8), 12)))
-        }
-        return mounds
+        // One broad flat sheet of accumulated
+        // snow spread over the key top (user
+        // 2026-12-31: big sheet, flat on the
+        // key top, accumulated-snow feel --
+        // not small mounds): covers 85-95%
+        // of key width, 4-7pt thick, centre
+        // near key centre, seeded per key.
+        let cover = rng.range(0.85, 0.95)
+        let x = rng.range(-0.02, 0.02)
+        let amount = rng.range(0.75, 1.15)
+        let height = min(max(
+            thickness * amount, 4), 7)
+        return [Mound(
+            xFrac: x, radiusFrac: cover / 2,
+            height: height)]
     }
 
     /// Semi-melted drip hanging off one
@@ -173,6 +152,32 @@ enum ChristmasMath {
         return out
     }
 
+    /// Cap a burst particle's upward speed so
+    /// its apex (vy^2 / 2g) stays below the
+    /// scene top edge: first-row bursts used
+    /// to fly past the top and get flat-cut
+    /// (user 2026-12-31). `headroom` is the
+    /// launch centre's distance to the top
+    /// edge; rows with room keep full speed.
+    static func burstCappedVy(
+        _ vy: Double, headroom: Double,
+        radius: Double
+    ) -> Double {
+        let rise = max(headroom - radius - 1, 0)
+        let cap = (2 * 340 * rise).squareRoot()
+        return min(vy, cap)
+    }
+
+    /// Safety alpha near the top edge: 0
+    /// while any part of the particle would
+    /// be clipped, easing to 1 over 10pt.
+    static func burstTopFade(
+        y: Double, radius: Double
+    ) -> Double {
+        let t = min(max((y - radius) / 10, 0), 1)
+        return t * t * (3 - 2 * t)
+    }
+
     /// Particle position at age t (seconds),
     /// y down in view points: launch up (-y),
     /// gravity pulls back down. Returns the
@@ -195,17 +200,131 @@ enum ChristmasMath {
         return (x, y, z, alpha)
     }
 
+    /// One music-box flake (user
+    /// 2026-12-31: press a key and snow
+    /// drifts inside it, snow-globe style).
+    /// Fractions of the key frame so the
+    /// flurry stays inside the key on any
+    /// key size, first row included.
+    struct Flurry {
+        var xFrac: Double
+        var peakFrac: Double
+        var sway: Double
+        var phase: Double
+        var radius: Double
+        var life: Double
+        var delay: Double
+    }
+
+    static func flurryFlakes(
+        seed: UInt64, burst: Int, count: Int
+    ) -> [Flurry] {
+        var rng = RNG(
+            state: seed
+                ^ (UInt64(max(burst, 0) + 1)
+                    &* 0xD1B54A32D192ED03))
+        var out: [Flurry] = []
+        for _ in 0..<max(count, 0) {
+            out.append(Flurry(
+                xFrac: rng.range(-0.78, 0.78),
+                peakFrac: rng.range(0.55, 0.88),
+                sway: rng.range(2, 5),
+                phase: rng.range(0, 6.283185307),
+                radius: rng.range(1.0, 2.2),
+                life: rng.range(1.2, 1.8),
+                delay: rng.range(0, 0.15)))
+        }
+        return out
+    }
+
+    /// Flake offset at age t: stirred up
+    /// fast (first quarter, ease-out),
+    /// then drifts down swaying to the
+    /// key bottom, fading at both ends.
+    /// x from key centre, y up from key
+    /// bottom, both points, clamped
+    /// inside the key frame.
+    static func flurryState(
+        _ f: Flurry, age: Double,
+        width: Double, height: Double
+    ) -> (x: Double, y: Double,
+          alpha: Double, flip: Double) {
+        let t = age - f.delay
+        guard t > 0, f.life > 0 else {
+            return (0, 0, 0, 0)
+        }
+        let u = t / f.life
+        guard u < 1 else { return (0, 0, 0, 0) }
+        let peak = min(f.peakFrac * height,
+                       max(height - 6, 4))
+        let y: Double
+        if u < 0.25 {
+            let v = u / 0.25
+            y = peak * (1 - (1 - v) * (1 - v))
+        } else {
+            let v = (u - 0.25) / 0.75
+            y = peak * (1 - v * v * (3 - 2 * v))
+                + 3 * v
+        }
+        let sway = sin(f.phase + t * 3.2)
+            * f.sway * min(u / 0.25, 1)
+        let x = min(max(
+            f.xFrac * width / 2 + sway,
+            -width / 2 + 3), width / 2 - 3)
+        let fadeIn = min(u / 0.08, 1)
+        let fadeOut = u < 0.75
+            ? 1 : 1 - (u - 0.75) / 0.25
+        let flip = f.phase + t * 2.4
+        let bright = 0.7 + 0.3 * abs(cos(flip))
+        return (x, max(y, 2),
+                fadeIn * fadeOut * bright, flip)
+    }
+
     /// Bulb colour identity: full-wheel hue,
     /// high saturation/brightness, stable per
     /// key (user 2026-12-31). Same seeded stream
     /// as the 2D bulb so fallback and 3D agree.
+    /// Wide bottom keys carry three bulbs
+    /// spread evenly across the width
+    /// (user 2026-12-31: space / 123 /
+    /// return three each, divided by key
+    /// width); every other key keeps the
+    /// single top-right bulb. Title-based
+    /// so 3D and 2D agree; return titles
+    /// follow the host's returnKeyType.
+    static func bulbCount(title: String) -> Int {
+        let triple: Set<String> = [
+            "123", "双拼", "拼音", "English",
+            "空格", "换行", "发送", "前往",
+            "搜索", "完成", "下一项", "加入",
+            "路线", "继续",
+        ]
+        return triple.contains(title) ? 3 : 1
+    }
+
+    /// Bulb centre fractions across the
+    /// key width: triple keys divide the
+    /// width in thirds (centres at 1/6,
+    /// 1/2, 5/6); single keys anchor at
+    /// the top-right corner instead.
+    static func bulbFractions(
+        count: Int
+    ) -> [Double] {
+        count == 3
+            ? [1.0 / 6, 0.5, 5.0 / 6] : []
+    }
+
     static func bulbHSB(
-        seed: UInt64
+        seed: UInt64, slot: Int = 0
     ) -> (hue: Double, saturation: Double,
           brightness: Double) {
         var rng = RNG(
             state: seed ^ 0x9E3779B97F4A7C15)
-        let hue = rng.next()
+        // Triple keys: hue stepped by slot
+        // so the three colours differ.
+        let hue = (rng.next()
+            + Double(slot) / 3)
+            .truncatingRemainder(dividingBy: 1)
         let saturation = rng.range(0.72, 1)
         let brightness = rng.range(0.88, 1)
         return (hue, saturation, brightness)
@@ -225,10 +344,10 @@ enum ChristmasMath {
     /// at one pitch (~40pt) is a fraction
     /// of the pressed key, less at two
     /// pitches, near zero far away, no
-    /// floor. Toned down 2026-12-31
-    /// (whole board washed pink-brown on
-    /// device): one pitch ~0.21, two
-    /// pitches ~0.13.
+    /// floor. One pitch ~0.25, two
+    /// pitches ~0.15 (slightly up with
+    /// the under-glass bulb, 2026-12-31;
+    /// still far below own-key level).
     static func spillDelay(distance: Double)
         -> Double {
         max(distance, 0) / 4000
@@ -238,36 +357,39 @@ enum ChristmasMath {
         distance: Double
     ) -> Double {
         let d = max(distance, 0)
-        return 0.35 * exp(-d / 80)
+        return 0.42 * exp(-d / 80)
     }
 
     /// Whole-key glass wash alpha for a
     /// wave level: pressed key peaks at
-    /// 0.55 (light through glass; 0.82
-    /// read too bright/flashy on device
-    /// 2026-12-31), neighbours scale
-    /// down with their strength.
+    /// 0.68 -- the bulb now sits UNDER
+    /// the glass cap (user 2026-12-31:
+    /// put the lights under the keys,
+    /// brighter than the 0.55 over-cap
+    /// cut), so the cap tint eats part
+    /// of it and the rest reads as light
+    /// through glass, still contained.
     static func glassGlowAlpha(
         level: Double
     ) -> Double {
-        0.55 * min(max(level, 0), 1)
+        0.68 * min(max(level, 0), 1)
     }
 
     /// Point-source glow radius for a key:
-    /// centred on the bulb, emitting
-    /// outward past the cap but contained
-    /// (user 2026-12-31: light does spill
-    /// out, but restrained -- source
-    /// bright, fast clean falloff, limited
-    /// range, never a uniform fog washing
-    /// the board). Steep shader falloff
-    /// kills it well inside this radius;
-    /// wide keys cap so the light stays a
-    /// local source at the bulb end.
+    /// contained emission (user
+    /// 2026-12-31: first-row light was
+    /// cut flat at the board's top edge
+    /// -- do not expand the scene, pull
+    /// the light itself in). Radius is
+    /// small and the disc centre sits
+    /// below the bulb, so with the steep
+    /// shader falloff the glow is dead
+    /// before the key's top edge on
+    /// every row; brightness unchanged.
     static func pointGlowRadius(
         width: Double, height: Double
     ) -> Double {
-        min(width * 0.95, height * 0.72, 42)
+        min(width * 0.62, height * 0.42, 24)
     }
 
     /// Glow envelope over the wave's life

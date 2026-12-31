@@ -63,6 +63,12 @@ fragment float4 twFragment(
     constant Uniforms &u [[buffer(2)]])
 {
     float alpha = in.color.a;
+    if (in.params.z > 3.5) {
+        float d = length(in.localPos.xy);
+        float a = alpha
+            * smoothstep(1.0, 0.92, d);
+        return float4(in.color.rgb * a, a);
+    }
     if (in.params.z > 2.5) {
         // Point source (bulb in glass):
         // steep power falloff, bright at
@@ -72,7 +78,7 @@ fragment float4 twFragment(
         // 2026-12-31). Dither as below.
         float d = length(in.localPos.xy);
         float t = clamp(1.0 - d, 0.0, 1.0);
-        float fall = pow(t, 2.6);
+        float fall = pow(t, 3.6);
         float hash = fract(sin(dot(
             in.clip.xy,
             float2(12.9898, 78.233)))

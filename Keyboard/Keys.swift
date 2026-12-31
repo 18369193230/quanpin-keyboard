@@ -536,6 +536,8 @@ final class TypewriterMechanismView: UIView {
     private var stripTopY: CGFloat = 16
     private var slotTopY: CGFloat = 7
     private var pivotY: CGFloat = 226
+    /// GH home-row centre: strip hinge height.
+    private var hingeY: CGFloat = 121
     private var rowPitch: CGFloat = 45
     private var letterFrame: [ObjectIdentifier: CGRect] = [:]
     private var keyList:
@@ -679,6 +681,7 @@ final class TypewriterMechanismView: UIView {
             bounds: bounds, bandStart: bandStart,
             bandEnd: bandEnd, stripTopY: stripTopY,
             slotTopY: slotTopY, pivotY: pivotY,
+            hingeY: hingeY,
             rowPitch: rowPitch,
             keys: keyList, spaceFrame: spaceFrame)
     }
@@ -693,6 +696,7 @@ final class TypewriterMechanismView: UIView {
              Int(stripTopY.rounded()),
              Int(slotTopY.rounded()),
              Int(pivotY.rounded()),
+             Int(hingeY.rounded()),
              Int(rowPitch.rounded())],
             frames: keyList.map { $0.frame })
     }
@@ -759,16 +763,23 @@ final class TypewriterMechanismView: UIView {
             // (device 2026-12-31), so the whole
             // slot/head assembly is lowered and
             // shortened into the body plane.
-            bandStart = topRow[1].midX
+            // Slot assembly shifted right by a
+            // quarter slot width (11.5/4, user
+            // 2026-12-31); strip heads follow.
+            bandStart = topRow[1].midX + 2.9
             bandEnd = topRow[topRow.count - 2].midX
+                + 2.9
             // Slot assembly raised clear of the
             // Q caps (user 2026-12-31: holes too
             // small, too close to the keys):
             // slot ~28 tall, its bottom ~16
             // above the cap tops, head top just
             // below the slot top.
+            // Shifted up by a third of the slot
+            // height (28/3, user 2026-12-31).
             stripTopY = max(
-                (topRow.map(\.minY).min() ?? 46) - 20,
+                (topRow.map(\.minY).min() ?? 46)
+                    - 20 - 9.3,
                 14)
             slotTopY = max(stripTopY - 6, 4)
         }
@@ -780,6 +791,11 @@ final class TypewriterMechanismView: UIView {
                 ?? true {
                 rowMids.append(y)
             }
+        }
+        // GH home row (second row) carries the
+        // strip hinges.
+        if rowMids.count > 1 {
+            hingeY = rowMids[1]
         }
         let pitches = zip(
             rowMids, rowMids.dropFirst()
@@ -841,7 +857,8 @@ final class TypewriterMechanismView: UIView {
 
     /// 2D fallback (low headroom / pressure
     /// cooldown / scene not built yet): the same
-    /// slot holes, S-bend flat strips, key stems
+    /// slot holes, hinged straight flat strips,
+    /// key stems
     /// with middle links, and space hinge
     /// groups, static. No active overlay --
     /// that sticker motion is exactly what was
@@ -901,20 +918,23 @@ final class TypewriterMechanismView: UIView {
             // Steel rim so the slot still reads
             // as a hole in the charcoal night
             // body (and a machined edge by day).
-            slot.lineWidth = 1
+            slot.lineWidth =
+                KeyStyle.darkMode ? 1 : 0.5
             UIColor(red: 0.25, green: 0.26,
                     blue: 0.28, alpha: 1)
                 .withAlphaComponent(
-                    KeyStyle.darkMode ? 0.30 : 0.25)
+                    KeyStyle.darkMode ? 0.30 : 0.12)
                 .setStroke()
             slot.stroke()
         }
-        // Flat strips: S-bend centreline, head
-        // to the shaft behind the space row.
+        // Flat strips: two straight segments
+        // joined at the GH-row hinge, head to
+        // the shaft behind the space row.
         let points = TypewriterLeverMath
             .stripPoints(
                 topY: Double(stripTopY),
-                pivotY: Double(pivotY))
+                pivotY: Double(pivotY),
+                hingeY: Double(hingeY))
         for center in centers {
             let cx = CGFloat(center)
             for i in 1..<points.count {
@@ -932,12 +952,68 @@ final class TypewriterMechanismView: UIView {
                 width: 5.2, height: 10))
             rod.setFill()
             head.fill()
+            // GH-row hinge: twin ears + pin caps.
+            for ex in [cx - 4.3, cx + 2.5] {
+                let ear = UIBezierPath(
+                    roundedRect: CGRect(
+                        x: ex, y: hingeY - 4.5,
+                        width: 1.8, height: 9),
+                    cornerRadius: 0.9)
+                rod.setFill()
+                ear.fill()
+            }
+            for rx in [cx - 4.3, cx + 4.3] {
+                let cap = UIBezierPath(ovalIn: CGRect(
+                    x: rx - 1.7, y: hingeY - 1.7,
+                    width: 3.4, height: 3.4))
+                KeyStyle.holeRodColor.setFill()
+                cap.fill()
+            }
+        }
+        // Edge keys of the top two rows (Q/P,
+        // A/L): hinged elbow links, no diagonal.
+        var edgeFrames: [CGRect] = []
+        let letterKeys = keyList
+            .filter { $0.frame.width <= 110 }
+            .sorted { $0.frame.midY < $1.frame.midY }
+        var rowMids: [CGFloat] = []
+        for key in letterKeys
+        where !rowMids.contains(where: {
+            abs($0 - key.frame.midY) < 10
+        }) {
+            rowMids.append(key.frame.midY)
+        }
+        for rowMid in rowMids.prefix(2) {
+            let row = letterKeys.filter {
+                abs($0.frame.midY - rowMid) < 10
+            }
+            if let left = row.min(by: {
+                $0.frame.midX < $1.frame.midX
+            }) { edgeFrames.append(left.frame) }
+            if let right = row.max(by: {
+                $0.frame.midX < $1.frame.midX
+            }) { edgeFrames.append(right.frame) }
+        }
+        // Shift/delete (third row outermost):
+        // no stem/link (user 2026-12-31).
+        var skipFrames: [CGRect] = []
+        if rowMids.count > 2 {
+            let row = letterKeys.filter {
+                abs($0.frame.midY - rowMids[2]) < 10
+            }
+            if let left = row.min(by: {
+                $0.frame.midX < $1.frame.midX
+            }) { skipFrames.append(left.frame) }
+            if let right = row.max(by: {
+                $0.frame.midX < $1.frame.midX
+            }) { skipFrames.append(right.frame) }
         }
         // Key stems (about one row) + middle
         // links to the nearest strip, visible
         // in the row gaps.
         for key in keyList
-        where key.frame.width <= 110 {
+        where key.frame.width <= 110
+            && !skipFrames.contains(key.frame) {
             guard let index = TypewriterLeverMath
                 .nearestCombIndex(
                     x: Double(key.frame.midX),
@@ -963,49 +1039,78 @@ final class TypewriterMechanismView: UIView {
                         atY: Double(attachY),
                         topY: Double(stripTopY),
                         pivotY: Double(pivotY)))
-            flatBar(
-                CGPoint(x: key.frame.midX,
-                        y: stemEndY),
-                CGPoint(x: attachX, y: attachY),
-                width: 3.6)
+            if edgeFrames.contains(key.frame) {
+                // Straight down, hinge, straight
+                // across to the strip.
+                let elbow = CGPoint(
+                    x: key.frame.midX, y: attachY)
+                flatBar(
+                    CGPoint(x: key.frame.midX,
+                            y: stemEndY),
+                    elbow, width: 3.6)
+                flatBar(elbow,
+                        CGPoint(x: attachX,
+                                y: attachY),
+                        width: 3.6)
+                let ear = UIBezierPath(
+                    roundedRect: CGRect(
+                        x: elbow.x - 3.5,
+                        y: elbow.y - 3.5,
+                        width: 7, height: 7),
+                    cornerRadius: 1.5)
+                rod.setFill()
+                ear.fill()
+                let cap = UIBezierPath(ovalIn: CGRect(
+                    x: elbow.x - 1.7,
+                    y: elbow.y - 1.7,
+                    width: 3.4, height: 3.4))
+                KeyStyle.holeRodColor.setFill()
+                cap.fill()
+            } else {
+                flatBar(
+                    CGPoint(x: key.frame.midX,
+                            y: stemEndY),
+                    CGPoint(x: attachX, y: attachY),
+                    width: 3.6)
+            }
         }
         // Two small space hinge groups: mount
         // plate, two rivets, centre link, flat
         // hook foot each side.
         if let space = spaceFrame {
-            for fx in [space.midX - space.width * 0.28,
-                       space.midX + space.width * 0.28] {
+            for fx in [space.midX - space.width * 0.196,
+                       space.midX + space.width * 0.196] {
                 let top = space.maxY - 1
                 let plate = UIBezierPath(
                     roundedRect: CGRect(
-                        x: fx - 17, y: top,
-                        width: 34, height: 11),
-                    cornerRadius: 3)
+                        x: fx - 11.9, y: top,
+                        width: 23.8, height: 7.7),
+                    cornerRadius: 2.1)
                 rod.withAlphaComponent(0.92).setFill()
                 plate.fill()
-                for rx in [fx - 11.5, fx + 11.5] {
+                for rx in [fx - 8.05, fx + 8.05] {
                     let rivet = UIBezierPath(
                         ovalIn: CGRect(
-                            x: rx - 1.7, y: top + 3.8,
-                            width: 3.4, height: 3.4))
+                            x: rx - 1.19, y: top + 2.66,
+                            width: 2.38, height: 2.38))
                     KeyStyle.holeRodColor.setFill()
                     rivet.fill()
                 }
                 flatBar(
-                    CGPoint(x: fx, y: top + 11),
-                    CGPoint(x: fx, y: top + 26),
-                    width: 7)
-                for hx in [fx - 15, fx + 15] {
+                    CGPoint(x: fx, y: top + 7.7),
+                    CGPoint(x: fx, y: top + 18.2),
+                    width: 4.9)
+                for hx in [fx - 10.5, fx + 10.5] {
                     flatBar(
                         CGPoint(x: hx, y: top),
-                        CGPoint(x: hx, y: top + 24),
-                        width: 4.5)
+                        CGPoint(x: hx, y: top + 16.8),
+                        width: 3.15)
                     flatBar(
-                        CGPoint(x: hx, y: top + 24),
+                        CGPoint(x: hx, y: top + 16.8),
                         CGPoint(
-                            x: hx + (hx < fx ? 5 : -5),
-                            y: top + 24),
-                        width: 4)
+                            x: hx + (hx < fx ? 3.5 : -3.5),
+                            y: top + 16.8),
+                        width: 2.8)
                 }
             }
         }
@@ -2051,9 +2156,15 @@ enum BulbWave {
         // Light source is the bulb itself
         // (top-right of the cap), not the
         // key centre.
+        let triple = ChristmasMath.bulbCount(
+            title: (source as? KeyButton)?
+                .titleText ?? "") == 3
         let origin = source.convert(
-            CGPoint(x: source.bounds.maxX - 9,
-                    y: 12),
+            CGPoint(
+                x: triple
+                    ? source.bounds.midX
+                    : source.bounds.maxX - 9,
+                y: 12),
             to: root)
         var keys: [UIView] = []
         func walk(_ view: UIView) {
@@ -2129,12 +2240,19 @@ struct KeyDecorLayers {
     private let decorLayer = CAShapeLayer()
     private let snowShadeLayer = CAShapeLayer()
     private let snowGrainLayer = CAShapeLayer()
-    private let leavesLayer = CAShapeLayer()
-    private let leavesLightLayer = CAShapeLayer()
+    private let elementLayers = (0..<8).map {
+        _ in CAShapeLayer()
+    }
     private let frostLayer = CAShapeLayer()
     private let bulbGlow = CAGradientLayer()
-    private let bulbLayer = CAShapeLayer()
-    private let bulbDetailLayer = CAShapeLayer()
+    // Three slots: wide bottom keys carry
+    // three bulbs (user 2026-12-31).
+    private let bulbLayers = (0..<3).map {
+        _ in CAShapeLayer()
+    }
+    private let bulbDetailLayers = (0..<3).map {
+        _ in CAShapeLayer()
+    }
     private let snowShardLayers = (0..<14).map {
         _ in CAShapeLayer()
     }
@@ -2148,8 +2266,9 @@ struct KeyDecorLayers {
         CAShapeLayer(),
     ]
     private var signature = ""
-    private var bulbDarkColor: CGColor?
-    private var bulbLitColor: CGColor?
+    private var hasSnowPile = false
+    private var bulbDarkColors: [CGColor] = []
+    private var bulbLitColors: [CGColor] = []
     var onBulbPress: (() -> Void)?
 
     func install(in layer: CALayer) {
@@ -2169,12 +2288,21 @@ struct KeyDecorLayers {
         snowGrainLayer.masksToBounds = true
         snowGrainLayer.mask = snowClipLayers[2]
         layer.addSublayer(snowGrainLayer)
-        leavesLayer.isHidden = true
-        leavesLayer.zPosition = 41
-        layer.addSublayer(leavesLayer)
-        leavesLightLayer.isHidden = true
-        leavesLightLayer.zPosition = 41.5
-        layer.addSublayer(leavesLightLayer)
+        // Random Christmas elements (user
+        // 2026-12-31: the per-key tree read too
+        // hard/stiff): soft translucent motifs
+        // inside the glass, below the glyph
+        // (z 0) and the day snow (39+), above
+        // the bulb layers (-3...-1) at night.
+        for (i, element) in
+            elementLayers.enumerated() {
+            element.isHidden = true
+            element.zPosition = -0.5
+                + CGFloat(i) * 0.01
+            element.lineCap = .round
+            element.lineJoin = .round
+            layer.addSublayer(element)
+        }
         frostLayer.isHidden = true
         frostLayer.zPosition = 40.5
         layer.addSublayer(frostLayer)
@@ -2183,14 +2311,26 @@ struct KeyDecorLayers {
         bulbGlow.type = .radial
         bulbGlow.cornerRadius = 11
         bulbGlow.masksToBounds = true
-        bulbGlow.zPosition = 42
+        // Bulb under the glass (user
+        // 2026-12-31): negative z puts
+        // glow/bulb/detail above the cap
+        // background tint but below the
+        // glyph labels (z 0) and the
+        // leaves/frost face decor (41+),
+        // same order as the 3D scene
+        // behind the key stack at night.
+        bulbGlow.zPosition = -3
         layer.addSublayer(bulbGlow)
-        bulbLayer.isHidden = true
-        bulbLayer.zPosition = 43
-        layer.addSublayer(bulbLayer)
-        bulbDetailLayer.isHidden = true
-        bulbDetailLayer.zPosition = 45
-        layer.addSublayer(bulbDetailLayer)
+        for bulb in bulbLayers {
+            bulb.isHidden = true
+            bulb.zPosition = -2
+            layer.addSublayer(bulb)
+        }
+        for detail in bulbDetailLayers {
+            detail.isHidden = true
+            detail.zPosition = -1
+            layer.addSublayer(detail)
+        }
         for shard in snowShardLayers {
             shard.isHidden = true
             shard.opacity = 0
@@ -2217,11 +2357,14 @@ struct KeyDecorLayers {
                 clip.path = clipPath
             }
         }
-        leavesLayer.frame = bounds
-        leavesLightLayer.frame = bounds
+        elementLayers.forEach {
+            $0.frame = bounds
+        }
         frostLayer.frame = bounds
-        bulbLayer.frame = bounds
-        bulbDetailLayer.frame = bounds
+        bulbLayers.forEach { $0.frame = bounds }
+        bulbDetailLayers.forEach {
+            $0.frame = bounds
+        }
         bulbGlow.frame = bounds
     }
 
@@ -2245,16 +2388,18 @@ struct KeyDecorLayers {
         ThemeDecorRenderer.apply(
             to: decorLayer, shade: snowShadeLayer,
             grains: snowGrainLayer,
-            leaves: leavesLayer,
-            leavesLight: leavesLightLayer,
+            elements: elementLayers,
             frost: frostLayer,
-            bulb: bulbLayer, detail: bulbDetailLayer,
+            bulbs: bulbLayers,
+            details: bulbDetailLayers,
+            title: seedText,
             shards: snowShardLayers, glow: bulbGlow,
             bounds: bounds, seed: hash,
             chromeHidden: chromeHidden,
             suppressSnowBulb: suppressSnowBulb,
-            bulbDark: &bulbDarkColor,
-            bulbLit: &bulbLitColor)
+            hasSnow: &hasSnowPile,
+            bulbDark: &bulbDarkColors,
+            bulbLit: &bulbLitColors)
     }
 
     /// Press effect: night, only the pressed
@@ -2269,12 +2414,27 @@ struct KeyDecorLayers {
             // Night bulb: the press fires
             // BulbWave; release does nothing,
             // the light fades on its own.
-            if lit { onBulbPress?() }
+            if lit {
+                onBulbPress?()
+                musicBoxSnow()
+            }
             return
         }
-        guard lit,
-              snowShardLayers.contains(
-                  where: { !$0.isHidden })
+        guard lit else { return }
+        // Bare day key (no snow pile): the
+        // Christmas motifs bounce and a few
+        // snowflake sparkles pop, so every
+        // key answers the press (user
+        // 2026-12-31). Snow keys shatter
+        // below; night bulbs handled above.
+        if !hasSnowPile,
+           elementLayers.contains(
+               where: { !$0.isHidden }) {
+            bounceMotifs()
+            return
+        }
+        guard snowShardLayers.contains(
+            where: { !$0.isHidden })
         else { return }
         // Snow shatter (user 2026-12-30): the
         // pile breaks into uneven shards that
@@ -2342,6 +2502,117 @@ struct KeyDecorLayers {
             sink.duration = 0.45
             layer.add(sink, forKey: "sink")
         }
+        // Shatter settles into a music-box
+        // drift inside the key.
+        musicBoxSnow(delay: 0.35)
+    }
+
+    /// Music-box snowfall (user
+    /// 2026-12-31): flakes stirred up
+    /// inside the key, drifting down
+    /// swaying to the key bottom, all
+    /// contained in the key frame --
+    /// first row never flat-cuts.
+    /// Reuses the shard layers as flakes.
+    private func musicBoxSnow(
+        delay: CFTimeInterval = 0
+    ) {
+        let bounds = decorLayer.bounds
+        guard bounds.width > 20 else { return }
+        let specs = ChristmasMath.flurryFlakes(
+            seed: UInt64(bounds.width.rounded())
+                &* 2654435761
+                ^ UInt64(bounds.height.rounded()),
+            burst: Int(CACurrentMediaTime())
+                % 1000,
+            count: snowShardLayers.count)
+        for (shard, spec) in zip(
+            snowShardLayers, specs) {
+            shard.removeAnimation(
+                forKey: "flurryFlight")
+            shard.removeAnimation(
+                forKey: "flurryFade")
+            let r = CGFloat(spec.radius) + 1.2
+            shard.path = UIBezierPath(
+                ovalIn: CGRect(
+                    x: 0, y: 0,
+                    width: r * 2, height: r * 2)
+            ).cgPath
+            shard.fillColor = UIColor.white.cgColor
+            shard.strokeColor = UIColor(
+                red: 0.75, green: 0.88,
+                blue: 1, alpha: 0.8).cgColor
+            shard.lineWidth = 0.5
+            shard.bounds = CGRect(
+                x: 0, y: 0,
+                width: r * 2, height: r * 2)
+            shard.isHidden = false
+            shard.opacity = 0
+            var points: [NSValue] = []
+            let steps = 8
+            for step in 0...steps {
+                let age = spec.delay
+                    + spec.life * Double(step)
+                    / Double(steps)
+                let st = ChristmasMath
+                    .flurryState(
+                        spec, age: age,
+                        width: Double(bounds.width),
+                        height: Double(bounds.height))
+                points.append(NSValue(cgPoint:
+                    CGPoint(
+                        x: bounds.midX
+                            + CGFloat(st.x),
+                        y: bounds.maxY - 3
+                            - CGFloat(st.y))))
+            }
+            shard.position = points[0].cgPointValue
+            let flight = CAKeyframeAnimation(
+                keyPath: "position")
+            flight.values = points
+            flight.duration = spec.life
+            flight.beginTime =
+                CACurrentMediaTime() + delay
+                + spec.delay
+            flight.timingFunction =
+                CAMediaTimingFunction(
+                    name: .easeInEaseOut)
+            shard.add(flight, forKey: "flurryFlight")
+            let fade = CAKeyframeAnimation(
+                keyPath: "opacity")
+            fade.values = [0, 0.95, 0.95, 0]
+            fade.keyTimes = [0, 0.12, 0.75, 1]
+            fade.duration = spec.life
+            fade.beginTime = flight.beginTime
+            shard.add(fade, forKey: "flurryFade")
+        }
+    }
+    /// Bare-key press: motifs scale-bounce
+    /// gently with an opacity flash, plus
+    /// the music-box snowfall inside the
+    /// key (user 2026-12-31).
+    private func bounceMotifs() {
+        for element in elementLayers
+        where !element.isHidden {
+            element.removeAnimation(
+                forKey: "motifBounce")
+            let bounce = CAKeyframeAnimation(
+                keyPath: "transform.scale")
+            bounce.values = [1, 1.28, 0.96, 1]
+            bounce.keyTimes = [0, 0.35, 0.7, 1]
+            bounce.duration = 0.42
+            element.add(
+                bounce, forKey: "motifBounce")
+            let flash = CAKeyframeAnimation(
+                keyPath: "opacity")
+            let rest = element.opacity
+            flash.values = [
+                rest, min(1, rest + 0.35), rest]
+            flash.keyTimes = [0, 0.35, 1]
+            flash.duration = 0.42
+            element.add(flash, forKey: "motifFlash")
+        }
+        musicBoxSnow()
     }
     /// Spilled/own light wash: fade in to
     /// `strength`, hold, fade out. Bulb
@@ -2365,15 +2636,19 @@ struct KeyDecorLayers {
         // outward, but restrained, no fog.
         let bw = max(bulbGlow.bounds.width, 1)
         let bh = max(bulbGlow.bounds.height, 1)
+        let triple = bulbLayers.filter {
+            !$0.isHidden
+        }.count == 3
         let start = own
-            ? CGPoint(x: (bw - 9) / bw,
-                      y: 12 / bh)
+            ? CGPoint(
+                x: triple ? 0.5 : (bw - 9) / bw,
+                y: 18 / bh)
             : CGPoint(x: 0.5 + dir.x * 0.34,
                       y: 0.5 + dir.y * 0.34)
         bulbGlow.startPoint = start
         bulbGlow.endPoint = CGPoint(
-            x: start.x + 0.62,
-            y: start.y + 0.62)
+            x: start.x + 0.42,
+            y: start.y + 0.42)
         // No rim ring in any state (user
         // 2026-12-31).
         bulbGlow.borderWidth = 0
@@ -2395,12 +2670,15 @@ struct KeyDecorLayers {
         // Neighbour bulbs do not light: only
         // the pressed key's bulb layers flare.
         for layer in own
-            ? [bulbLayer, bulbDetailLayer] : [] {
+            ? bulbLayers + bulbDetailLayers
+              .filter({ !$0.isHidden })
+            : [] {
             layer.removeAnimation(forKey: "waveLit")
             let lit = CAKeyframeAnimation(
                 keyPath: "opacity")
-            let rest: Float =
-                layer === bulbLayer ? 0.92 : 0.85
+            let rest: Float = bulbLayers.contains {
+                $0 === layer
+            } ? 0.92 : 0.85
             let peak = min(1, rest + strength * 1.4)
             lit.values = [rest, peak, peak, rest]
             lit.keyTimes = [0, 0.2, 0.38, 1]
@@ -2412,19 +2690,27 @@ struct KeyDecorLayers {
         }
         // Own bulb body: dark glass -> lit
         // colour -> dark, same envelope.
-        if own, let dark = bulbDarkColor,
-           let litC = bulbLitColor {
-            for keyPath in ["fillColor",
-                            "strokeColor"] {
-                let flare = CAKeyframeAnimation(
-                    keyPath: keyPath)
-                flare.values = [dark, litC, litC, dark]
-                flare.keyTimes = [0, 0.2, 0.38, 1]
-                flare.duration = 0.85
-                flare.beginTime = now + delay
-                flare.fillMode = .backwards
-                bulbLayer.add(
-                    flare, forKey: "wave" + keyPath)
+        if own {
+            for (slot, layer) in
+                bulbLayers.enumerated()
+            where !layer.isHidden
+                && slot < bulbDarkColors.count {
+                let dark = bulbDarkColors[slot]
+                let litC = bulbLitColors[slot]
+                for keyPath in ["fillColor",
+                                "strokeColor"] {
+                    let flare = CAKeyframeAnimation(
+                        keyPath: keyPath)
+                    flare.values = [dark, litC,
+                                    litC, dark]
+                    flare.keyTimes = [0, 0.2, 0.38, 1]
+                    flare.duration = 0.85
+                    flare.beginTime = now + delay
+                    flare.fillMode = .backwards
+                    layer.add(
+                        flare,
+                        forKey: "wave" + keyPath)
+                }
             }
         }
     }
@@ -2458,28 +2744,29 @@ enum ThemeDecorRenderer {
     static func apply(
         to decor: CAShapeLayer,
         shade: CAShapeLayer, grains: CAShapeLayer,
-        leaves: CAShapeLayer,
-        leavesLight: CAShapeLayer,
+        elements: [CAShapeLayer],
         frost: CAShapeLayer,
-        bulb: CAShapeLayer, detail: CAShapeLayer,
+        bulbs: [CAShapeLayer],
+        details: [CAShapeLayer], title: String,
         shards: [CAShapeLayer],
         glow: CAGradientLayer,
         bounds: CGRect, seed: UInt64,
         chromeHidden: Bool,
         suppressSnowBulb: Bool = false,
-        bulbDark: inout CGColor?,
-        bulbLit: inout CGColor?
+        hasSnow: inout Bool,
+        bulbDark: inout [CGColor],
+        bulbLit: inout [CGColor]
     ) {
-        bulbDark = nil
-        bulbLit = nil
+        bulbDark = []
+        bulbLit = []
+        hasSnow = false
         decor.isHidden = true
         shade.isHidden = true
         grains.isHidden = true
-        leaves.isHidden = true
-        leavesLight.isHidden = true
+        elements.forEach { $0.isHidden = true }
         frost.isHidden = true
-        bulb.isHidden = true
-        detail.isHidden = true
+        bulbs.forEach { $0.isHidden = true }
+        details.forEach { $0.isHidden = true }
         shards.forEach { $0.isHidden = true }
         glow.isHidden = true
         guard KeyStyle.hasDecor, !chromeHidden,
@@ -2507,10 +2794,19 @@ enum ThemeDecorRenderer {
                 frost.isHidden = false
             }
         }
-        if !suppressSnowBulb,
-           let snow = KeyStyle.decor("snow"),
-           snow.showsIn(dark: dark, defaultMode: 0),
-           rng.next() < snow.param("density", 0.62) {
+        // Density roll first (same stream as
+        // the 3D snowMounds roll), recorded
+        // even when 3D suppresses the 2D pile
+        // so bare keys know to bounce motifs
+        // instead of shattering.
+        let snowRoll = rng.next()
+        if let snow = KeyStyle.decor("snow"),
+           snow.showsIn(dark: dark, defaultMode: 0) {
+            hasSnow = snowRoll
+                < snow.param("density", 0.62)
+        }
+        if !suppressSnowBulb, hasSnow,
+           let snow = KeyStyle.decor("snow") {
             let pile = snowPaths(
                 bounds: bounds, rng: &rng,
                 thickness: CGFloat(
@@ -2599,43 +2895,27 @@ enum ThemeDecorRenderer {
             }
         }
         if let element = KeyStyle.decor("leaves"),
-           element.showsIn(dark: dark, defaultMode: 1),
-           rng.next() < element.param("density", 0.9) {
-            let sprigs = leavesPaths(
+           element.showsIn(dark: dark, defaultMode: 2),
+           rng.next() < element.param("density", 0.95) {
+            // Random Christmas motifs instead
+            // of a stiff tree on every key
+            // (user 2026-12-31): seeded kind /
+            // spot / size / tilt per key, soft
+            // translucent inside the glass,
+            // clear of the glyph centre and
+            // the top-right bulb corner.
+            let motifs = christmasMotifs(
                 bounds: bounds, rng: &rng,
-                size: CGFloat(element.param("size", 11)))
-            let base = color(
-                element.colors?.first,
-                fallback: UIColor(
-                    red: 0.15, green: 0.45,
-                    blue: 0.25, alpha: 1))
-            var r: CGFloat = 0, g: CGFloat = 0
-            var b: CGFloat = 0, a: CGFloat = 0
-            if !base.getRed(&r, green: &g,
-                            blue: &b, alpha: &a) {
-                r = 0.15; g = 0.45; b = 0.25
+                size: CGFloat(element.param("size", 11)),
+                dark: dark)
+            for (layer, motif) in
+                zip(elements, motifs) {
+                layer.path = motif.path
+                layer.fillColor = motif.fill
+                layer.strokeColor = motif.stroke
+                layer.lineWidth = motif.lineWidth
+                layer.isHidden = false
             }
-            // Back needles + stem in deep green,
-            // front needles in a lighter
-            // yellow-green: two tones read as
-            // depth instead of flat line art.
-            leaves.path = sprigs.dark
-            leaves.fillColor = UIColor(
-                red: r * 0.45, green: g * 0.55,
-                blue: b * 0.5, alpha: 0.96).cgColor
-            leaves.strokeColor = leaves.fillColor
-            leaves.lineWidth = 1.25
-            leaves.lineCap = .round
-            leaves.isHidden = sprigs.dark == nil
-            leavesLight.path = sprigs.light
-            leavesLight.fillColor = UIColor.clear.cgColor
-            leavesLight.strokeColor = UIColor(
-                red: min(1, r * 1.5 + 0.18),
-                green: min(1, g * 1.35 + 0.16),
-                blue: b * 0.8, alpha: 0.92).cgColor
-            leavesLight.lineWidth = 0.85
-            leavesLight.lineCap = .round
-            leavesLight.isHidden = sprigs.light == nil
         }
         if !suppressSnowBulb,
            let element = KeyStyle.decor("bulb"),
@@ -2646,16 +2926,30 @@ enum ThemeDecorRenderer {
             // seeded stream keeps the colour stable
             // across redraws and independent of how
             // much randomness snow/leaves consumed.
+            let bulbCount = ChristmasMath
+                .bulbCount(title: title)
+            let fractions = ChristmasMath
+                .bulbFractions(count: bulbCount)
+            for slot in 0..<bulbCount {
+            let bulb = bulbs[slot]
+            let detail = details[slot]
             var bulbRng = RNG(
                 state: seed ^ 0x9E3779B97F4A7C15)
             let bulbColor = UIColor(
-                hue: CGFloat(bulbRng.next()),
+                hue: CGFloat(
+                    (bulbRng.next()
+                        + Double(slot) / 3)
+                    .truncatingRemainder(
+                        dividingBy: 1)),
                 saturation: CGFloat(
                     bulbRng.range(0.72, 1)),
                 brightness: CGFloat(
                     bulbRng.range(0.88, 1)),
                 alpha: 1)
-            let cx = bounds.maxX - 9
+            let cx = bulbCount == 3
+                ? bounds.minX + bounds.width
+                    * CGFloat(fractions[slot])
+                : bounds.maxX - 9
             let cy: CGFloat = 12
             // ~8pt glass bulb (user
             // 2026-12-31: too small, dark dot,
@@ -2672,11 +2966,11 @@ enum ThemeDecorRenderer {
                 &br, green: &bg, blue: &bb,
                 alpha: &ba)
             let darkGlass = UIColor(
-                red: br * 0.30 + 0.07,
-                green: bg * 0.30 + 0.07,
-                blue: bb * 0.30 + 0.09, alpha: 1)
-            bulbDark = darkGlass.cgColor
-            bulbLit = bulbColor.cgColor
+                red: br * 0.38 + 0.09,
+                green: bg * 0.38 + 0.09,
+                blue: bb * 0.38 + 0.11, alpha: 1)
+            bulbDark.append(darkGlass.cgColor)
+            bulbLit.append(bulbColor.cgColor)
             let body = UIBezierPath()
             body.move(to: CGPoint(x: cx - 2, y: cy - 4.6))
             body.addCurve(
@@ -2723,12 +3017,13 @@ enum ThemeDecorRenderer {
                 x: cx + 1.3, y: cy - 4.2))
             detail.path = det.cgPath
             detail.fillColor = UIColor(
-                white: 0.30, alpha: 1).cgColor
+                white: 0.38, alpha: 1).cgColor
             detail.strokeColor = UIColor(
-                white: 0.24, alpha: 1).cgColor
+                white: 0.32, alpha: 1).cgColor
             detail.lineWidth = 1
             detail.opacity = 0.85
             detail.isHidden = false
+            if slot != bulbCount / 2 { continue }
 
             // Halo covering most of the cap
             // (user 2026-12-30), fading to
@@ -2736,19 +3031,19 @@ enum ThemeDecorRenderer {
             // ring of light, not a flat fill.
             glow.colors = [
                 UIColor.white
-                    .withAlphaComponent(0.55).cgColor,
-                bulbColor.withAlphaComponent(0.20)
+                    .withAlphaComponent(0.68).cgColor,
+                bulbColor.withAlphaComponent(0.26)
                     .cgColor,
                 bulbColor.withAlphaComponent(0)
                     .cgColor,
             ]
-            glow.locations = [0, 0.38, 1]
+            glow.locations = [0, 0.28, 1]
             glow.startPoint = CGPoint(
                 x: cx / bounds.width,
                 y: cy / bounds.height)
             glow.endPoint = CGPoint(
-                x: cx / bounds.width - 0.85,
-                y: cy / bounds.height + 0.85)
+                x: cx / bounds.width - 0.55,
+                y: cy / bounds.height + 0.55)
             glow.anchorPoint = CGPoint(
                 x: cx / bounds.width,
                 y: cy / bounds.height)
@@ -2756,6 +3051,7 @@ enum ThemeDecorRenderer {
             glow.bounds = bounds
             glow.opacity = 0
             glow.isHidden = false
+            }
         }
     }
 
@@ -2887,7 +3183,6 @@ enum ThemeDecorRenderer {
         // (device screenshot 2026-12-30). Wide
         // keys also get a tighter thickness cap;
         // letter keys keep the existing look.
-        let referenceWidth = min(bounds.width, 42)
         let wideKey = bounds.width > 48
         let amount = rng.next()
         let grains = UIBezierPath()
@@ -2951,19 +3246,17 @@ enum ThemeDecorRenderer {
         // 8-12pt of thickness (user
         // 2026-12-31: flat cloud sticker on
         // the top edge), not a crest strip.
-        let baseline: CGFloat = 12
-        let spanW = min(
-            bounds.width
-                * CGFloat(rng.range(0.5, 0.88)),
-            referenceWidth * 1.3)
+        let baseline: CGFloat = 7
+        let spanW = bounds.width
+            * CGFloat(rng.range(0.85, 0.95))
         let lo = bounds.minX + CGFloat(
             rng.range(0, Double(
                 max(0, bounds.width - spanW))))
         let hi = lo + spanW
         let maxH = min(
-            max(CGFloat(rng.range(8, 12))
-                * min(max(scale, 0.85), 1.1), 8),
-            12)
+            max(CGFloat(rng.range(4, 7))
+                * min(max(scale, 0.85), 1.1), 4),
+            7)
         let peakCount = 2 + Int(rng.next() * 3)
         var peaks: [(x: CGFloat, h: CGFloat)] = []
         for _ in 0..<peakCount {
@@ -3113,127 +3406,293 @@ enum ThemeDecorRenderer {
         return (shade.cgPath, main.cgPath,
                 grains.cgPath)
     }
+    /// One soft Christmas motif piece: a path
+    /// plus its own translucent fill/stroke.
+    private struct Motif {
+        let path: CGPath
+        let fill: CGColor
+        let stroke: CGColor
+        let lineWidth: CGFloat
+    }
 
-    /// Mini Christmas trees (user 2026-12-31):
-    /// one neat tree per key, or a half tree
-    /// cropped at a side edge -- triangular
-    /// layered tiers over a short trunk, size
-    /// and spot seeded per key. Dark layer is
-    /// the tier/trunk silhouette, light layer
-    /// strokes each tier's scalloped lower edge
-    /// plus a few tidy needle ticks, so the
-    /// layers read without messy line work.
-    private static func leavesPaths(
+    /// Random Christmas elements scattered on
+    /// the key face (user 2026-12-31): snow-
+    /// flake, candy cane, bell, star, ginger-
+    /// bread, bauble, and only occasionally a
+    /// small soft tree. One or two motifs per
+    /// key at seeded edge/corner spots --
+    /// never the glyph centre, never the
+    /// top-right bulb corner -- sized/tilted
+    /// per key, translucent so they sit inside
+    /// the glass instead of sticker-hard.
+    private static func christmasMotifs(
         bounds: CGRect, rng: inout RNG,
-        size: CGFloat
-    ) -> (dark: CGPath?, light: CGPath?) {
-        let dark = UIBezierPath()
-        let light = UIBezierPath()
-        let half = rng.next() < 0.3
-        // Half trees hug an edge (mostly the
-        // left, clear of the bulb top-right)
-        // and only draw the inward half, so
-        // nothing spills onto the next key.
-        let side: CGFloat = rng.next() < 0.7 ? 1 : -1
-        let cx = half
-            ? (side > 0 ? bounds.minX + 1
-                        : bounds.maxX - 1)
-            : bounds.minX + bounds.width
-                * CGFloat(rng.range(0.16, 0.66))
-        let top = CGFloat(rng.range(0, 4))
-        let height = size
-            * CGFloat(rng.range(1.05, 1.6))
-        let maxHalfW = height
-            * CGFloat(rng.range(0.34, 0.42))
-        let tiers = rng.next() < 0.5 ? 3 : 4
-        let tierStep = height / CGFloat(tiers)
-        let tierH = tierStep * 1.55
-        for i in 0..<tiers {
-            let frac = CGFloat(i + 1)
-                / CGFloat(tiers)
-            let halfW = maxHalfW
-                * (0.34 + 0.66 * frac)
-            let tierTop = top + tierStep
-                * CGFloat(i)
-            let tierBottom = tierTop + tierH
-            let leftX = half && side > 0
-                ? cx : cx - halfW
-            let rightX = half && side < 0
-                ? cx : cx + halfW
-            // Tier silhouette: apex, sloping
-            // sides, scalloped lower edge.
-            dark.move(to: CGPoint(
-                x: cx, y: tierTop))
-            dark.addQuadCurve(
-                to: CGPoint(x: leftX,
-                            y: tierBottom),
-                controlPoint: CGPoint(
-                    x: cx - halfW * 0.5,
-                    y: tierTop + tierH * 0.42))
-            let segs = half ? 2 : 3
-            for seg in 0..<segs {
-                let x0 = leftX + (rightX - leftX)
-                    * CGFloat(seg) / CGFloat(segs)
-                let x1 = leftX + (rightX - leftX)
-                    * CGFloat(seg + 1)
-                    / CGFloat(segs)
-                dark.addQuadCurve(
-                    to: CGPoint(x: x1,
-                                y: tierBottom),
-                    controlPoint: CGPoint(
-                        x: (x0 + x1) / 2,
-                        y: tierBottom + 1.6))
-                light.move(to: CGPoint(
-                    x: x0, y: tierBottom))
-                light.addQuadCurve(
-                    to: CGPoint(x: x1,
-                                y: tierBottom),
-                    controlPoint: CGPoint(
-                        x: (x0 + x1) / 2,
-                        y: tierBottom + 1.6))
+        size: CGFloat, dark: Bool
+    ) -> [Motif] {
+        // Day motifs sit under the snow
+        // sheet on a pale cap: stronger
+        // alpha so they still show (user
+        // 2026-12-31: day keys also carry
+        // Christmas elements, snow stays).
+        let alpha: CGFloat = dark ? 0.62 : 0.78
+        func col(_ r: CGFloat, _ g: CGFloat,
+                 _ b: CGFloat,
+                 _ a: CGFloat = 1) -> CGColor {
+            UIColor(red: r, green: g, blue: b,
+                    alpha: a * alpha).cgColor
+        }
+        let clear = UIColor.clear.cgColor
+        // Edge spots away from centre glyph
+        // and the bulb at top-right.
+        let spots: [(CGFloat, CGFloat)] = [
+            (0.18, 0.34), (0.16, 0.72),
+            (0.5, 0.84), (0.84, 0.74),
+            (0.2, 0.5), (0.82, 0.46),
+        ]
+        var order = Array(spots.indices)
+        for i in order.indices {
+            let j = i + Int(rng.next()
+                * Double(order.count - i))
+            order.swapAt(i, min(j, order.count - 1))
+        }
+        var motifs: [Motif] = []
+        let count = rng.next() < 0.45 ? 2 : 1
+        for n in 0..<count {
+            let spot = spots[order[n]]
+            let cx = bounds.minX + bounds.width
+                * spot.0 + CGFloat(rng.range(-2, 2))
+            let cy = bounds.minY + bounds.height
+                * spot.1 + CGFloat(rng.range(-2, 2))
+            let s = size * CGFloat(rng.range(0.75, 1.25))
+            let tilt = CGFloat(rng.range(-0.35, 0.35))
+            func pt(_ x: CGFloat,
+                    _ y: CGFloat) -> CGPoint {
+                CGPoint(
+                    x: cx + (x * cos(tilt)
+                        - y * sin(tilt)) * s / 11,
+                    y: cy + (x * sin(tilt)
+                        + y * cos(tilt)) * s / 11)
             }
-            dark.addQuadCurve(
-                to: CGPoint(x: cx, y: tierTop),
-                controlPoint: CGPoint(
-                    x: cx + halfW * 0.5,
-                    y: tierTop + tierH * 0.42))
-            dark.close()
-            // Tidy needle ticks inside the tier,
-            // angled down-out from the trunk line.
-            let ticks = half ? 2 : 4
-            for tick in 0..<ticks {
-                let t = CGFloat(tick + 1)
-                    / CGFloat(ticks + 1)
-                let tx = leftX + (rightX - leftX) * t
-                let dir: CGFloat = tx < cx ? -1 : 1
-                let ty = tierBottom - tierH
-                    * (0.18 + 0.3 * abs(t - 0.5) * 2)
-                light.move(to: CGPoint(
-                    x: tx, y: ty))
-                light.addLine(to: CGPoint(
-                    x: tx + dir * 1.8,
-                    y: ty + 2.2))
+            // Weighted kind: tree is rare.
+            let roll = rng.next()
+            let kind = roll < 0.2 ? 0
+                : roll < 0.38 ? 1
+                : roll < 0.54 ? 2
+                : roll < 0.7 ? 3
+                : roll < 0.84 ? 4
+                : roll < 0.95 ? 5 : 6
+            switch kind {
+            case 0: // Snowflake: six soft arms.
+                let path = UIBezierPath()
+                for arm in 0..<6 {
+                    let a = Double(arm) * .pi / 3
+                    let dx = CGFloat(cos(a)) * 5
+                    let dy = CGFloat(sin(a)) * 5
+                    path.move(to: pt(0, 0))
+                    path.addLine(to: pt(dx, dy))
+                    for side in [-0.6, 0.6] {
+                        let ba = a + side
+                        path.move(to: pt(
+                            dx * 0.62, dy * 0.62))
+                        path.addLine(to: pt(
+                            dx * 0.62 + CGFloat(
+                                cos(ba)) * 2.2,
+                            dy * 0.62 + CGFloat(
+                                sin(ba)) * 2.2))
+                    }
+                }
+                motifs.append(Motif(
+                    path: path.cgPath, fill: clear,
+                    stroke: dark
+                        ? col(0.75, 0.88, 1)
+                        : col(0.35, 0.55, 0.85),
+                    lineWidth: 1.3))
+            case 1: // Candy cane: white body,
+                // red diagonal stripes.
+                let cane = UIBezierPath()
+                cane.move(to: pt(-2.5, 5.5))
+                cane.addLine(to: pt(-2.5, -1))
+                cane.addQuadCurve(
+                    to: pt(2.5, -1),
+                    controlPoint: pt(-2.5, -6))
+                cane.addQuadCurve(
+                    to: pt(2.5, 1.5),
+                    controlPoint: pt(2.5, -3.5))
+                motifs.append(Motif(
+                    path: cane.cgPath, fill: clear,
+                    stroke: col(1, 1, 1),
+                    lineWidth: 3.4))
+                let stripes = UIBezierPath()
+                for y: CGFloat in [-4.2, -1.2, 1.8, 4.6] {
+                    stripes.move(to: pt(-3.6, y))
+                    stripes.addLine(to: pt(-1.4, y - 1.6))
+                }
+                stripes.move(to: pt(1.2, -4.6))
+                stripes.addLine(to: pt(3.4, -3.2))
+                motifs.append(Motif(
+                    path: stripes.cgPath, fill: clear,
+                    stroke: col(0.85, 0.2, 0.24),
+                    lineWidth: 1.7))
+            case 2: // Bell: gold dome + clapper.
+                let bell = UIBezierPath()
+                bell.move(to: pt(-4, 3.6))
+                bell.addQuadCurve(
+                    to: pt(0, -4.6),
+                    controlPoint: pt(-4.2, -2))
+                bell.addQuadCurve(
+                    to: pt(4, 3.6),
+                    controlPoint: pt(4.2, -2))
+                bell.addQuadCurve(
+                    to: pt(-4, 3.6),
+                    controlPoint: pt(0, 5.2))
+                bell.close()
+                motifs.append(Motif(
+                    path: bell.cgPath,
+                    fill: col(0.95, 0.72, 0.25),
+                    stroke: clear, lineWidth: 0))
+                let dot = UIBezierPath(ovalIn:
+                    CGRect(x: pt(0, 5.4).x - 1.4,
+                           y: pt(0, 5.4).y - 1.4,
+                           width: 2.8, height: 2.8))
+                motifs.append(Motif(
+                    path: dot.cgPath,
+                    fill: col(0.85, 0.55, 0.15),
+                    stroke: clear, lineWidth: 0))
+            case 3: // Star: rounded five points.
+                let star = UIBezierPath()
+                for i in 0..<10 {
+                    let a = -Double.pi / 2
+                        + Double(i) * .pi / 5
+                    let r: CGFloat = i % 2 == 0
+                        ? 5.6 : 2.5
+                    let p = pt(CGFloat(cos(a)) * r,
+                               CGFloat(sin(a)) * r)
+                    if i == 0 { star.move(to: p) }
+                    else {
+                        star.addQuadCurve(
+                            to: p,
+                            controlPoint: pt(
+                                CGFloat(cos(a - 0.31))
+                                    * r * 0.92,
+                                CGFloat(sin(a - 0.31))
+                                    * r * 0.92))
+                    }
+                }
+                star.close()
+                motifs.append(Motif(
+                    path: star.cgPath,
+                    fill: col(0.97, 0.78, 0.28),
+                    stroke: clear, lineWidth: 0))
+            case 4: // Gingerbread figure.
+                let body = UIBezierPath()
+                body.append(UIBezierPath(ovalIn:
+                    CGRect(x: pt(0, -3.6).x - 2.6,
+                           y: pt(0, -3.6).y - 2.6,
+                           width: 5.2, height: 5.2)))
+                body.move(to: pt(-4.6, -0.6))
+                body.addLine(to: pt(4.6, -0.6))
+                body.move(to: pt(0, -1.2))
+                body.addLine(to: pt(0, 2.6))
+                body.move(to: pt(0, 2.6))
+                body.addLine(to: pt(-3, 5.8))
+                body.move(to: pt(0, 2.6))
+                body.addLine(to: pt(3, 5.8))
+                motifs.append(Motif(
+                    path: body.cgPath,
+                    fill: col(0.62, 0.4, 0.24),
+                    stroke: col(0.62, 0.4, 0.24),
+                    lineWidth: 3))
+                let icing = UIBezierPath()
+                for y: CGFloat in [-0.2, 1.2] {
+                    icing.append(UIBezierPath(
+                        ovalIn: CGRect(
+                            x: pt(0, y).x - 0.7,
+                            y: pt(0, y).y - 0.7,
+                            width: 1.4, height: 1.4)))
+                }
+                motifs.append(Motif(
+                    path: icing.cgPath,
+                    fill: col(1, 1, 1),
+                    stroke: clear, lineWidth: 0))
+            case 5: // Bauble: coloured ball,
+                // cap and highlight.
+                let hues: [(CGFloat, CGFloat,
+                            CGFloat)] = [
+                    (0.85, 0.25, 0.3),
+                    (0.3, 0.55, 0.9),
+                    (0.35, 0.75, 0.45),
+                    (0.7, 0.4, 0.85),
+                ]
+                let c = hues[Int(rng.next() * 4) % 4]
+                let ball = UIBezierPath(ovalIn:
+                    CGRect(x: pt(0, 1).x - 4.6,
+                           y: pt(0, 1).y - 4.6,
+                           width: 9.2, height: 9.2))
+                motifs.append(Motif(
+                    path: ball.cgPath,
+                    fill: col(c.0, c.1, c.2),
+                    stroke: clear, lineWidth: 0))
+                let cap = UIBezierPath(
+                    roundedRect: CGRect(
+                        x: pt(0, -4.4).x - 1.8,
+                        y: pt(0, -4.4).y - 1.4,
+                        width: 3.6, height: 2.8),
+                    cornerRadius: 0.8)
+                cap.move(to: pt(0, -5.8))
+                cap.addLine(to: pt(0, -7.4))
+                motifs.append(Motif(
+                    path: cap.cgPath,
+                    fill: col(0.95, 0.75, 0.3),
+                    stroke: col(0.95, 0.75, 0.3),
+                    lineWidth: 1.2))
+                let shine = UIBezierPath(ovalIn:
+                    CGRect(x: pt(-1.8, -0.6).x - 1.2,
+                           y: pt(-1.8, -0.6).y - 1.8,
+                           width: 2.4, height: 3.6))
+                motifs.append(Motif(
+                    path: shine.cgPath,
+                    fill: col(1, 1, 1, 0.75),
+                    stroke: clear, lineWidth: 0))
+            default: // Small soft tree, rare:
+                // rounded tiers, no hard edges.
+                let tree = UIBezierPath()
+                for (w, y) in [(9.0, 2.6),
+                               (7.0, -0.6),
+                               (4.6, -3.6)] {
+                    tree.move(to: pt(0, y - 3.4))
+                    tree.addQuadCurve(
+                        to: pt(CGFloat(w / 2), y + 1.6),
+                        controlPoint: pt(
+                            CGFloat(w / 3), y - 0.6))
+                    tree.addQuadCurve(
+                        to: pt(CGFloat(-w / 2), y + 1.6),
+                        controlPoint: pt(0, y + 2.8))
+                    tree.addQuadCurve(
+                        to: pt(0, y - 3.4),
+                        controlPoint: pt(
+                            CGFloat(-w / 3), y - 0.6))
+                    tree.close()
+                }
+                motifs.append(Motif(
+                    path: tree.cgPath,
+                    fill: col(0.25, 0.58, 0.36),
+                    stroke: clear, lineWidth: 0))
+                let trunk = UIBezierPath(
+                    roundedRect: CGRect(
+                        x: pt(0, 5).x - 1.2,
+                        y: pt(0, 5).y - 1.4,
+                        width: 2.4, height: 2.8),
+                    cornerRadius: 0.7)
+                motifs.append(Motif(
+                    path: trunk.cgPath,
+                    fill: col(0.5, 0.34, 0.22),
+                    stroke: clear, lineWidth: 0))
             }
         }
-        // Short tapered trunk under the tiers.
-        let trunkTop = top + height
-            + tierH - tierStep - 1
-        let trunkW: CGFloat = half ? 1.7 : 3.4
-        let trunkLeft = half && side > 0
-            ? cx : cx - trunkW / 2
-        dark.move(to: CGPoint(
-            x: trunkLeft, y: trunkTop))
-        dark.addLine(to: CGPoint(
-            x: trunkLeft + trunkW, y: trunkTop))
-        dark.addLine(to: CGPoint(
-            x: trunkLeft + trunkW * 0.82,
-            y: trunkTop + 3.4))
-        dark.addLine(to: CGPoint(
-            x: trunkLeft + trunkW * 0.18,
-            y: trunkTop + 3.4))
-        dark.close()
-        return (dark.cgPath, light.cgPath)
+        return motifs
     }
+
+
 
     /// Expand-icon variant image (christmas tree),
     /// drawn once and cached by the caller.

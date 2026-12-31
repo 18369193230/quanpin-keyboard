@@ -2,7 +2,7 @@ import Foundation
 
 /// Pure linkage math for the typewriter
 /// mechanism, kept in Shared so the strip
-/// placement, S-bend shape, nearest-strip
+/// placement, hinged straight shape, nearest-strip
 /// mapping, shaft rotation, link endpoints,
 /// multi-finger reference counts and
 /// press/release curves are unit-testable
@@ -74,34 +74,38 @@ enum TypewriterLeverMath {
         return best
     }
 
-    /// S-bend centreline of one flat strip in
-    /// view points (y down), head to foot:
-    /// (xOffset from strip centre, y). The two
-    /// subtle bends are the strip's own shape
-    /// (reference), offsetting the mid body by
-    /// ~2.2pt so it clears the cap rows while
-    /// head and foot stay on the strip axis.
-    static func stripPoints(
+    /// Hinge height (view y) when no row
+    /// geometry is known: mid strip, about the
+    /// GH home row between slot and shaft.
+    static func hingeY(
         topY: Double, pivotY: Double
+    ) -> Double {
+        topY + max(pivotY - topY, 1) * 0.50
+    }
+
+    /// Centreline of one flat strip in view
+    /// points (y down), head to foot: two
+    /// straight rigid segments joined at the
+    /// GH-row hinge, all on the strip axis --
+    /// the hinge does the flexing, the rod
+    /// itself never bends (user 2026-12-31).
+    static func stripPoints(
+        topY: Double, pivotY: Double,
+        hingeY: Double? = nil
     ) -> [(x: Double, y: Double)] {
-        let h = max(pivotY - topY, 1)
-        let bend: Double = 2.2
-        let y1 = topY + h * 0.38
-        let y2 = topY + h * 0.52
-        let y3 = topY + h * 0.72
-        let y4 = topY + h * 0.86
+        let hy = min(max(
+            hingeY ?? Self.hingeY(
+                topY: topY, pivotY: pivotY),
+            topY + 20), pivotY - 20)
         return [
             (x: 0, y: topY),
-            (x: 0, y: y1),
-            (x: bend, y: y2),
-            (x: bend, y: y3),
-            (x: 0, y: y4),
+            (x: 0, y: hy),
             (x: 0, y: pivotY),
         ]
     }
 
     /// Strip centreline x offset at a view y
-    /// (linear between S-bend points), so a
+    /// (zero: straight hinged segments), so a
     /// link attach point lands on the strip
     /// body wherever it joins.
     static func stripOffsetX(
@@ -180,6 +184,19 @@ enum TypewriterLeverMath {
                  y: attach.y + arc.dy + 1.5 * stripK,
                  z: arc.z)
         return (a: a, b: b)
+    }
+
+    /// Edge-key (Q/A, P/L) hinge elbow: the
+    /// link runs straight down from the stem
+    /// end, hinges, then runs straight across
+    /// to the strip attach -- two rigid
+    /// segments, never one crooked diagonal
+    /// (user 2026-12-31).
+    static func edgeHingeElbow(
+        stemEnd: (x: Double, y: Double),
+        attach: (x: Double, y: Double)
+    ) -> (x: Double, y: Double) {
+        (x: stemEnd.x, y: attach.y)
     }
 
     /// Press travel k: 0 rest, 1 pressed.

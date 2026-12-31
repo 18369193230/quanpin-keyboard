@@ -62,6 +62,13 @@ enum MetalShade: Float {
     // from the disc centre (bulb), light
     // contained, no washed disc.
     case pointGlow = 3
+    // Flat disc with a smoothstep alpha
+    // band at the rim: slot holes are
+    // stretched 24-seg discs with no MSAA,
+    // so the polygon edge stair-stepped
+    // against the light day body (user
+    // 2026-12-31). Band ~0.5pt hides it.
+    case discAA = 4
 }
 
 /// Minimal scene node: transform + optional
@@ -860,6 +867,12 @@ final class MetalSceneRenderer: NSObject {
         constant Uniforms &u [[buffer(2)]])
     {
         float alpha = in.color.a;
+        if (in.params.z > 3.5) {
+            float d = length(in.localPos.xy);
+            float a = alpha
+                * smoothstep(1.0, 0.92, d);
+            return float4(in.color.rgb * a, a);
+        }
         if (in.params.z > 2.5) {
             // Point source (bulb in glass):
             // steep power falloff, bright at
@@ -869,7 +882,7 @@ final class MetalSceneRenderer: NSObject {
             // 2026-12-31). Dither as below.
             float d = length(in.localPos.xy);
             float t = clamp(1.0 - d, 0.0, 1.0);
-            float fall = pow(t, 2.6);
+            float fall = pow(t, 3.6);
             float hash = fract(sin(dot(
                 in.clip.xy,
                 float2(12.9898, 78.233)))

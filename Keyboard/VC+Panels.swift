@@ -1551,10 +1551,13 @@ extension KeyboardViewController {
         return container
     }
 
-    /// Christmas 3D snow/bulb overlay above the
-    /// caps (non-interactive; hidden unless a
-    /// snow/bulb decor theme is up). Same mount
-    /// for the full keyboard and nine-grid.
+    /// Christmas 3D scene (non-interactive;
+    /// hidden unless a snow/bulb decor theme
+    /// is up). It reorders itself by mode:
+    /// above the caps by day (snow), behind
+    /// the key stack at night (bulbs under
+    /// the glass). Same mount for the full
+    /// keyboard and nine-grid.
     private func mountChristmasOverlay(
         in container: UIView
     ) {

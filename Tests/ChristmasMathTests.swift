@@ -24,7 +24,7 @@ final class ChristmasMathTests: XCTestCase {
 
     func testSnowMounds_densityAndShape() {
         // Density 0: every key bare. Density 1:
-        // every key carries 2-4 mounds on the
+        // every key carries one flat sheet on the
         // top edge, heights positive.
         for i in 0..<40 {
             let seed = ChristmasMath.seed(
@@ -36,25 +36,22 @@ final class ChristmasMathTests: XCTestCase {
                 seed: seed, density: 1,
                 thickness: 6)
             XCTAssertTrue(
-                (2...3).contains(mounds.count))
+                mounds.count == 1)
             for mound in mounds {
                 XCTAssertGreaterThan(mound.height, 0)
                 XCTAssertGreaterThanOrEqual(
-                    mound.height, 8.0)
+                    mound.height, 4.0)
                 XCTAssertLessThanOrEqual(
-                    mound.height, 12.0)
+                    mound.height, 7.0)
                 XCTAssertTrue(
-                    abs(mound.xFrac) <= 0.23)
-                XCTAssertGreaterThan(
-                    mound.radiusFrac, 0)
+                    abs(mound.xFrac) <= 0.02)
+                XCTAssertGreaterThanOrEqual(
+                    mound.radiusFrac, 0.425)
                 XCTAssertLessThanOrEqual(
-                    mound.radiusFrac, 0.21)
-                // Never crosses the key edge:
-                // neighbours cannot join into
-                // a cloud band.
+                    mound.radiusFrac, 0.475)
                 XCTAssertLessThanOrEqual(
                     abs(mound.xFrac)
-                        + mound.radiusFrac, 0.46)
+                        + mound.radiusFrac, 0.495)
             }
         }
         // Shipped density: roughly six in ten
@@ -167,6 +164,36 @@ final class ChristmasMathTests: XCTestCase {
         XCTAssertEqual(past.alpha, 0, accuracy: 0.001)
     }
 
+    func testBurstTopCap_firstRowNotCut() {
+        // Full speed when headroom is ample.
+        XCTAssertEqual(
+            ChristmasMath.burstCappedVy(
+                128, headroom: 120, radius: 3),
+            128, accuracy: 0.001)
+        // First row: apex stays under the top.
+        let capped = ChristmasMath
+            .burstCappedVy(
+                128, headroom: 10, radius: 3)
+        XCTAssertLessThan(capped, 128)
+        XCTAssertLessThanOrEqual(
+            capped * capped / (2 * 340), 6.001)
+        // No headroom: no upward flight.
+        XCTAssertEqual(
+            ChristmasMath.burstCappedVy(
+                128, headroom: 2, radius: 3),
+            0, accuracy: 0.001)
+        // Fade: clipped zone invisible, clear
+        // zone fully visible.
+        XCTAssertEqual(
+            ChristmasMath.burstTopFade(
+                y: 2, radius: 3),
+            0, accuracy: 0.001)
+        XCTAssertEqual(
+            ChristmasMath.burstTopFade(
+                y: 20, radius: 3),
+            1, accuracy: 0.001)
+    }
+
     func testBulbHSB_stableHighSaturation() {
         for title in ["Q", "W", "E", "delete"] {
             let seed = ChristmasMath.seed(
@@ -197,7 +224,7 @@ final class ChristmasMathTests: XCTestCase {
         // no floor.
         let ring = ChristmasMath
             .spillStrength(distance: 40)
-        XCTAssertTrue((0.16...0.26).contains(ring))
+        XCTAssertTrue((0.20...0.30).contains(ring))
         XCTAssertLessThan(
             ChristmasMath.spillStrength(
                 distance: 80),
@@ -206,12 +233,12 @@ final class ChristmasMathTests: XCTestCase {
             ChristmasMath.spillStrength(
                 distance: 900),
             0.01)
-        // Wash alpha: pressed peak ~0.55
-        // (0.82 too bright/flashy on
-        // device), rest dark, spill wash
-        // below pressed.
+        // Wash alpha: pressed peak ~0.68
+        // (bulb under the glass cap now,
+        // brighter than the 0.55 over-cap
+        // cut), rest dark, spill below.
         XCTAssertTrue(
-            (0.50...0.60).contains(
+            (0.63...0.73).contains(
                 ChristmasMath.glassGlowAlpha(
                     level: 1)))
         XCTAssertEqual(
@@ -222,18 +249,20 @@ final class ChristmasMathTests: XCTestCase {
                 level: ring),
             ChristmasMath.glassGlowAlpha(
                 level: 1))
-        // Point glow contained in the key:
-        // radius under key height, wide
-        // keys capped (local source).
+        // Point glow pulled in (user
+        // 2026-12-31: first row cut flat
+        // at the top edge): small radius,
+        // centre below the bulb, dead
+        // before the key top on any row.
         let r = ChristmasMath
             .pointGlowRadius(
                 width: 36, height: 54)
-        XCTAssertTrue((30...38).contains(r))
+        XCTAssertTrue((20...24).contains(r))
         XCTAssertLessThan(r, 54)
         XCTAssertEqual(
             ChristmasMath.pointGlowRadius(
                 width: 220, height: 54),
-            38.88, accuracy: 0.01)
+            22.68, accuracy: 0.01)
         // Envelope: dark, steep rise (full by
         // 6% of the 1.15s life, ~70ms, so the
         // glow tracks the finger), hold, fade.
@@ -364,6 +393,32 @@ final class ChristmasMathTests: XCTestCase {
             typical.particlePool, 150)
     }
 
+    func testBulbCount_tripleWideKeys() {
+        for title in ["123", "双拼", "拼音",
+                      "English", "空格",
+                      "换行", "发送"] {
+            XCTAssertEqual(
+                ChristmasMath.bulbCount(
+                    title: title), 3, title)
+        }
+        for title in ["Q", "A", "双", "delete"] {
+            XCTAssertEqual(
+                ChristmasMath.bulbCount(
+                    title: title), 1, title)
+        }
+        XCTAssertEqual(
+            ChristmasMath.bulbFractions(count: 3),
+            [1.0 / 6, 0.5, 5.0 / 6])
+        XCTAssertTrue(
+            ChristmasMath.bulbFractions(count: 1)
+                .isEmpty)
+        let hues = (0..<3).map {
+            ChristmasMath.bulbHSB(
+                seed: 42, slot: $0).hue
+        }
+        XCTAssertEqual(Set(hues).count, 3)
+    }
+
     func testPileRecovery_smoothNoPop() {
         XCTAssertEqual(
             ChristmasMath.pileRecovery(0),
@@ -378,6 +433,31 @@ final class ChristmasMathTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(
                 value, previous)
             previous = value
+        }
+    }
+    func testFlurry_containedAndTimed() {
+        let flakes = ChristmasMath.flurryFlakes(
+            seed: 7, burst: 1, count: 40)
+        XCTAssertEqual(flakes.count, 40)
+        for f in flakes {
+            XCTAssertTrue((1.2...1.8).contains(f.life))
+            for step in 0...20 {
+                let age = (f.life + f.delay)
+                    * Double(step) / 20
+                let st = ChristmasMath.flurryState(
+                    f, age: age,
+                    width: 36, height: 52)
+                XCTAssertLessThanOrEqual(
+                    abs(st.x), 15.01)
+                XCTAssertLessThanOrEqual(st.y, 46.01)
+                XCTAssertTrue(
+                    (0...1).contains(st.alpha))
+            }
+            // Dead after life + delay.
+            XCTAssertEqual(
+                ChristmasMath.flurryState(
+                    f, age: f.life + f.delay + 0.1,
+                    width: 36, height: 52).alpha, 0)
         }
     }
 }
