@@ -76,15 +76,16 @@ enum KeyStyle {
             : UIColor(red: 0.95, green: 0.94,
                       blue: 0.905, alpha: 1))
     }
-    /// Pressed = lifted toward the viewer
-    /// (Z axis, user 2026-12-31), so the face
-    /// brightens instead of darkening.
+    /// Pressed = cap sunk into the body
+    /// (user 2026-12-31: top lifts, key end
+    /// presses down -- lever, opposite ends),
+    /// so the face darkens as it goes down.
     static var capPressedColor: UIColor {
         darkMode
-            ? UIColor(red: 0.30, green: 0.30,
-                      blue: 0.315, alpha: 1)
-            : UIColor(red: 0.995, green: 0.99,
-                      blue: 0.97, alpha: 1)
+            ? UIColor(red: 0.055, green: 0.058,
+                      blue: 0.062, alpha: 1)
+            : UIColor(red: 0.80, green: 0.785,
+                      blue: 0.74, alpha: 1)
     }
     static var metalColor: UIColor {
         themed("metal", darkMode
@@ -143,12 +144,13 @@ enum KeyStyle {
         else { return fallback }
         return CGFloat(v)
     }
-    /// Press lift (user 2026-12-31): the cap
-    /// rises toward the viewer on the Z axis --
-    /// scale up, deeper drop shadow (cap layer),
-    /// brighter face -- never sideways swing or
-    /// rotation in the XY plane. Release springs
-    /// back down with a small overshoot.
+    /// Press travel (user 2026-12-31): lever,
+    /// opposite ends -- the cap end presses
+    /// DOWN into the body (shrink, sink 4pt,
+    /// shadow contracts, face darkens) while
+    /// the rod head at the top lifts out of
+    /// its hole. Never sideways swing. Release
+    /// springs back up with a small overshoot.
     static func lift(_ view: UIView,
                      pressed: Bool) {
         guard typewriter else {
@@ -159,14 +161,14 @@ enum KeyStyle {
                 : .identity
             return
         }
-        view.layer.zPosition = pressed ? 10 : 0
         if pressed {
             UIView.animate(
                 withDuration: 0.12, delay: 0,
                 options: [.beginFromCurrentState,
                           .curveEaseOut]) {
                 view.transform = CGAffineTransform(
-                    scaleX: 1.28, y: 1.28)
+                    scaleX: 0.90, y: 0.90)
+                    .translatedBy(x: 0, y: 4.5)
             }
         } else {
             UIView.animate(
@@ -224,10 +226,10 @@ enum KeyStyle {
     }
     static var deletePressedColor: UIColor {
         darkMode
-            ? UIColor(red: 0.48, green: 0.10,
-                      blue: 0.085, alpha: 1)
-            : UIColor(red: 0.58, green: 0.11,
-                      blue: 0.09, alpha: 1)
+            ? UIColor(red: 0.34, green: 0.055,
+                      blue: 0.075, alpha: 1)
+            : UIColor(red: 0.40, green: 0.055,
+                      blue: 0.095, alpha: 1)
     }
     /// Serif face for typewriter glyphs, same size.
     static func serifFont(size: CGFloat,
@@ -348,24 +350,23 @@ final class TypewriterCapLayer: CAShapeLayer {
         } else {
             CATransaction.setDisableActions(true)
         }
-        // Lifted toward the viewer (Z axis):
-        // the shadow falls further, softer and
-        // darker, selling the height.
+        // Sunk into the body: shadow pulls in
+        // tight under the cap, lighter and
+        // sharper -- the cap is down, not up.
         shadowOffset = CGSize(
-            width: pressedState ? 2.5 : 1.5,
+            width: pressedState ? 0.5 : 1.5,
             height: pressedState
-                ? offsetY * 2.4 : offsetY)
+                ? offsetY * 0.3 : offsetY)
         shadowOpacity = Float(
             pressedState
-                ? min(1, opacity * 1.8) : opacity)
+                ? opacity * 0.5 : opacity)
         shadowRadius = pressedState
-            ? radius * 2.0 : radius
+            ? radius * 0.4 : radius
         CATransaction.commit()
     }
 
-    /// Press travel: cap lifts toward the
-    /// viewer (button scale) and its drop
-    /// shadow deepens under it.
+    /// Press travel: cap sinks (button scale
+    /// + drop) and its shadow contracts.
     func setPressed(_ pressed: Bool) {
         pressedState = pressed
         applyShadow(animated: true)
@@ -449,10 +450,11 @@ final class TypewriterCapLayer: CAShapeLayer {
 /// caps, each from its hole above the first
 /// row straight down through every row gap,
 /// unbroken, rod head seated in the hole.
-/// Pressing a letter lifts its cap and the
-/// matching rod head toward the viewer on
-/// the Z axis (scale + shadow + brighten) --
-/// no sideways swing. Space bar keeps two
+/// Pressing a letter sinks its cap into the
+/// body while the matching rod head lifts
+/// out of its hole at the top -- lever,
+/// opposite ends, no sideways swing.
+/// Space bar keeps two
 /// spring hinges. Drawn behind the caps;
 /// static except the pressed rod overlay.
 /// No touch.
@@ -570,12 +572,11 @@ final class TypewriterMechanismView: UIView {
         setNeedsDisplay()
     }
 
-    /// Pressed linkage (user 2026-12-31): the
-    /// rod head in the hole and its rod lift
-    /// toward the viewer on the Z axis with
-    /// the cap -- head scales up out of the
-    /// hole, rod thickens and brightens, drop
-    /// shadow deepens. Nothing moves sideways.
+    /// Pressed linkage (user 2026-12-31):
+    /// top end lifts while the cap end sinks
+    /// -- head scales up out of the hole, rod
+    /// rises/thickens/brightens, drop shadow
+    /// deepens. Nothing moves sideways.
     private func setActive(key: UIView, pressed: Bool) {
         guard KeyStyle.typewriter,
               let frame = letterFrame[
@@ -682,7 +683,7 @@ final class TypewriterMechanismView: UIView {
         activeRod.strokeColor = (pressed
             ? KeyStyle.metalColor
             : KeyStyle.metalDarkColor).cgColor
-        // Whole rod rises with the head/cap.
+        // Whole rod rises, opposite the cap.
         for l in [activeRod, activeRodHi,
                   activeRodEdge, activeCover] {
             let rise = CABasicAnimation(
