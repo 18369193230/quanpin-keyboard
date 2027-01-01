@@ -800,13 +800,12 @@ final class TypewriterMetalEngine {
                     geo: .box, mat: mat))
                 body.pos = SIMD3(
                     backX(cx, z: z), wy(cy), z)
-                // Body a touch narrower:
-                // discAA caps fade at the
-                // rim, full-width body read
-                // as a gourd (user 2027-01-01).
+                // Body full width so the
+                // middle matches the ends
+                // (user 2027-01-01: middle
+                // was thinner than ends).
                 body.scale = SIMD3(
-                    halfW * 0.90, straight, 1)
-                    * f
+                    halfW, straight, 1) * f
                 body.shade = .unlit
                 for sgn: Float in [-1, 1] {
                     let cap = root.add(MetalNode(
