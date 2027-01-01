@@ -183,10 +183,16 @@ final class MetalSceneRenderer: NSObject {
     private var indexBuffers: [MetalGeo: MTLBuffer] = [:]
     private var indexCounts: [MetalGeo: Int] = [:]
     private var instanceBuffer: MTLBuffer?
-    /// Instance ceiling per frame. Typewriter
-    /// uses a few hundred; Christmas snow +
-    /// particle pool + bulbs stays under this.
-    static let maxInstances = 768
+    /// Instance ceiling per frame. Raised
+    /// 768->1280 (user 2027-01-01: linkage
+    /// vanished): capsule slots added 68
+    /// instances, the typewriter scene
+    /// crossed 768 and render() blanked
+    /// the whole scene. Buffer is 96B per
+    /// instance, ~123KB at the ceiling.
+    /// Christmas budget stays capped at
+    /// its old 768 in ChristmasMetal.
+    static let maxInstances = 1280
     /// Below this avail, theme scenes stay 2D.
     static let minAvailMB = 56.0
     private let frameSemaphore =
