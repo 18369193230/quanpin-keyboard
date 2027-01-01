@@ -101,8 +101,8 @@ enum KeyStyle {
                              green: 0.535,
                              blue: 0.565,
                              alpha: 1))
-            : UIColor(red: 0.70, green: 0.72,
-                      blue: 0.75, alpha: 1)
+            : UIColor(red: 0.85, green: 0.86,
+                      blue: 0.88, alpha: 1)
     }
     static var metalLightColor: UIColor {
         darkMode
@@ -134,8 +134,8 @@ enum KeyStyle {
         darkMode
             ? UIColor(red: 0.50, green: 0.52,
                       blue: 0.55, alpha: 1)
-            : UIColor(red: 0.70, green: 0.72,
-                      blue: 0.75, alpha: 1)
+            : UIColor(red: 0.85, green: 0.86,
+                      blue: 0.88, alpha: 1)
     }
     /// Rod cylinder shading (user 2026-12-31:
     /// linkage must read as metal): a bright
@@ -240,8 +240,8 @@ enum KeyStyle {
         darkMode
             ? UIColor(red: 0.52, green: 0.545,
                       blue: 0.58, alpha: 1)
-            : UIColor(red: 0.70, green: 0.72,
-                      blue: 0.75, alpha: 1)
+            : UIColor(red: 0.85, green: 0.86,
+                      blue: 0.88, alpha: 1)
     }
     static var glyphColor: UIColor {
         themed("glyph", darkMode

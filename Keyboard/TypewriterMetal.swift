@@ -240,7 +240,7 @@ final class TypewriterMetalEngine {
              0.4, 0.4, 24, 24),
             (.edge, night
                 ? SIMD4(0.30, 0.31, 0.34, 1)
-                : SIMD4(0.36, 0.37, 0.40, 1),
+                : SIMD4(0.55, 0.56, 0.59, 1),
              0.15, 0.15, 12, 12),
             // Day slot/rim lifted (user
             // 2026-12-31: holes too black):
@@ -285,8 +285,12 @@ final class TypewriterMetalEngine {
         // that hid Q/P motion is not
         // repeated), not the black of
         // 1.0.141.
-        renderer.ambient = night ? 0.27 : 0.30
-        renderer.keyIntensity = night ? 1.18 : 0.80
+        // Silver rods by day (user
+        // 2027-01-01: still black): day
+        // light lifted so the 0.85 base
+        // renders silver, not charcoal.
+        renderer.ambient = night ? 0.27 : 0.48
+        renderer.keyIntensity = night ? 1.18 : 0.95
         renderer.requestFrame()
     }
 
@@ -796,8 +800,13 @@ final class TypewriterMetalEngine {
                     geo: .box, mat: mat))
                 body.pos = SIMD3(
                     backX(cx, z: z), wy(cy), z)
+                // Body a touch narrower:
+                // discAA caps fade at the
+                // rim, full-width body read
+                // as a gourd (user 2027-01-01).
                 body.scale = SIMD3(
-                    halfW, straight, 1) * f
+                    halfW * 0.90, straight, 1)
+                    * f
                 body.shade = .unlit
                 for sgn: Float in [-1, 1] {
                     let cap = root.add(MetalNode(
