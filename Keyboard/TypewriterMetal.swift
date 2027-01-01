@@ -1303,11 +1303,11 @@ final class TypewriterMetalEngine {
                     "spacePlateY", -3.85)), 0)
             plate.scale = SIMD3(
                 Float(KeyStyle.param(
-                    "spacePlateW", 16.66))
+                    "spacePlateW", 16.66)
                     / KeyStyle.param(
                         "spaceGroupScale", 0.7)),
                 Float(KeyStyle.param(
-                    "spacePlateH", 5.39))
+                    "spacePlateH", 5.39)
                     / KeyStyle.param(
                         "spaceGroupScale", 0.7)),
                 Float(KeyStyle.param(
