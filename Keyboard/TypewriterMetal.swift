@@ -814,8 +814,13 @@ final class TypewriterMetalEngine {
                         backX(cx, z: z),
                         wy(cy) + sgn * straight
                             * f, z)
+                    // End discs narrower in
+                    // x so ends match the
+                    // middle width (user
+                    // 2027-01-01: still gourd).
                     cap.scale = SIMD3(
-                        halfW, halfW, 1) * f
+                        halfW * 0.82, halfW, 1)
+                        * f
                     cap.shade = .discAA
                 }
             }
