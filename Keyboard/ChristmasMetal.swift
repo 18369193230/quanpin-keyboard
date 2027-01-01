@@ -425,6 +425,22 @@ final class ChristmasSceneView: UIView {
         Float(bounds.height / 2 - y)
     }
 
+    /// Theme param reader: decor params win,
+    /// then pack params, then the built-in
+    /// default. Every default below equals
+    /// the pre-param hardcode, so a pack
+    /// without the param renders identical.
+    private func dp(_ decor: ThemeDecor?,
+                    _ name: String,
+                    _ fallback: Double) -> Double {
+        if let v = decor?.params?[name],
+           ThemePack.paramValid(v) {
+            return v
+        }
+        return Double(KeyStyle.param(
+            name, CGFloat(fallback)))
+    }
+
     private func clearNodes() {
         entries = [:]
         particles = []
@@ -448,8 +464,13 @@ final class ChristmasSceneView: UIView {
         // old 0.46/1.05 split left top-facing
         // wide-key mounds at ~0.7 = grey lumps
         // (user 2026-12-31 device screenshot).
-        renderer.ambient = dark ? 0.34 : 0.72
-        renderer.keyIntensity = dark ? 0.85 : 0.55
+        renderer.ambient = Float(KeyStyle.param(
+            dark ? "ambientNight" : "ambientDay",
+            dark ? 0.34 : 0.72))
+        renderer.keyIntensity = Float(
+            KeyStyle.param(
+                dark ? "keyNight" : "keyDay",
+                dark ? 0.85 : 0.55))
 
         let snowDecor = KeyStyle.decor("snow")
         let snowOn = themed && (snowDecor?.showsIn(
@@ -457,14 +478,17 @@ final class ChristmasSceneView: UIView {
         let bulbDecor = KeyStyle.decor("bulb")
         let bulbOn = themed && (bulbDecor?.showsIn(
             dark: dark, defaultMode: 1) ?? false)
+        let frostDecor = KeyStyle.decor("frost")
         let density = snowDecor?.param(
             "density", 0.62) ?? 0.62
         let thickness = snowDecor?.param(
             "thickness", 6) ?? 6
-        // Snow is near-pure white whatever
-        // the pack tint says; a grey pack
-        // colour must not grey the piles.
-        let snowColor = SIMD4<Float>(1, 1, 1, 1)
+        // Snow colour from the pack palette
+        // (snow/snowDark), default pure
+        // white; a pack that wants tinted
+        // snow sets it explicitly.
+        let snowColor = KeyStyle.themed(
+            "snow", .white).simd4
         // Snow body/particles render unlit
         // pure white (user 2026-12-31: lit
         // top faces still shaded grey on
@@ -481,27 +505,77 @@ final class ChristmasSceneView: UIView {
         // night), not parallel builds.
         let materials: [(Mat, SIMD4<Float>,
                          Float, Float)] = [
-            (.snow, snowColor, 1.4, 72),
-            (.particle, snowColor, 0.9, 56),
-            (.melt, SIMD4(0.94, 0.98, 1, 0.85),
-             1.6, 96),
+            (.snow, snowColor,
+             Float(dp(snowDecor, "snowSpec", 1.4)),
+             Float(dp(snowDecor,
+                      "snowExponent", 72))),
+            (.particle,
+             KeyStyle.themed("particle", .white)
+                 .simd4,
+             Float(dp(snowDecor,
+                      "particleSpec", 0.9)),
+             Float(dp(snowDecor,
+                      "particleExponent", 56))),
+            (.melt,
+             KeyStyle.themed(
+                 "melt",
+                 UIColor(red: 0.94, green: 0.98,
+                         blue: 1, alpha: 0.85))
+                 .simd4,
+             Float(dp(snowDecor, "meltSpec", 1.6)),
+             Float(dp(snowDecor,
+                      "meltExponent", 96))),
             // Snow side shade: very pale blue,
             // never grey (grey ring, user
             // 2026-12-31).
-            (.snowShade, SIMD4(0.86, 0.92, 1, 1),
-             0.9, 56),
-            (.flake, dark
-                ? SIMD4(1, 0.93, 0.84, 1)
-                : SIMD4(1, 1, 1, 1), 0.2, 10),
+            (.snowShade,
+             KeyStyle.themed(
+                 "snowShade",
+                 UIColor(red: 0.86, green: 0.92,
+                         blue: 1, alpha: 1))
+                 .simd4,
+             Float(dp(snowDecor,
+                      "snowShadeSpec", 0.9)),
+             Float(dp(snowDecor,
+                      "snowShadeExponent", 56))),
+            (.flake,
+             KeyStyle.themed(
+                 "flake",
+                 dark ? UIColor(
+                     red: 1, green: 0.93,
+                     blue: 0.84, alpha: 1)
+                     : .white).simd4,
+             Float(KeyStyle.param(
+                 "flakeSpec", 0.2)),
+             Float(KeyStyle.param(
+                 "flakeExponent", 10))),
             // Ice-glass shards: pale blue,
             // translucent, hard specular so
             // edges flash as they tumble.
-            (.frost, SIMD4(0.78, 0.90, 1, 1),
-             1.8, 120),
-            (.flakeShade, dark
-                ? SIMD4(0.82, 0.75, 0.66, 1)
-                : SIMD4(0.70, 0.81, 0.95, 1),
-             0.1, 8),
+            (.frost,
+             KeyStyle.themed(
+                 "frost",
+                 UIColor(red: 0.78, green: 0.90,
+                         blue: 1, alpha: 1))
+                 .simd4,
+             Float(dp(frostDecor,
+                      "frostSpec", 1.8)),
+             Float(dp(frostDecor,
+                      "frostExponent", 120))),
+            (.flakeShade,
+             KeyStyle.themed(
+                 "flakeShade",
+                 dark ? UIColor(
+                     red: 0.82, green: 0.75,
+                     blue: 0.66, alpha: 1)
+                     : UIColor(
+                         red: 0.70, green: 0.81,
+                         blue: 0.95, alpha: 1))
+                 .simd4,
+             Float(KeyStyle.param(
+                 "flakeShadeSpec", 0.1)),
+             Float(KeyStyle.param(
+                 "flakeShadeExponent", 8))),
         ]
         for (mat, color, spec, exp) in materials {
             renderer.setMaterial(
@@ -530,7 +604,10 @@ final class ChristmasSceneView: UIView {
             var entry = Entry(frame: frame, seed: seed)
 
             if snowOn {
-                let spread = min(frame.width, 110)
+                let spread = min(
+                    frame.width,
+                    CGFloat(dp(snowDecor,
+                               "spreadCap", 110)))
                 let mounds = ChristmasMath.snowMounds(
                     seed: seed, density: density,
                     thickness: thickness)
@@ -555,7 +632,9 @@ final class ChristmasSceneView: UIView {
                     let cx = wx(frame.midX + CGFloat(
                         mound.xFrac
                             * Double(spread)))
-                    let baseY = frame.minY + 7
+                    let baseY = frame.minY
+                        + CGFloat(dp(snowDecor,
+                                     "baseInset", 7))
                     // Contact shadow: soft disc,
                     // steep falloff, no ring.
                     // Static (not in mounds) so
@@ -568,12 +647,22 @@ final class ChristmasSceneView: UIView {
                             mat: Mat.snowShade
                                 .rawValue))
                     shadow.pos = SIMD3(
-                        cx, wy(baseY + 0.5), 4)
+                        cx,
+                        wy(baseY + CGFloat(dp(
+                            snowDecor,
+                            "contactDrop", 0.5))), 4)
                     shadow.scale = SIMD3(
-                        rx * 1.08, 2.4, 1)
-                    shadow.alpha = 0.16
+                        Float(spread) * Float(dp(
+                            snowDecor,
+                            "contactSpread", 0.46)),
+                        Float(dp(snowDecor,
+                                 "contactHeight",
+                                 2.4)),
+                        1)
+                    shadow.alpha = Float(dp(
+                        snowDecor,
+                        "contactAlpha", 0.16))
                     shadow.shade = .pointGlow
-                    shadow.scale.x = Float(spread) * 0.46
                     }
                     let layers: [(
                         mat: Int, wide: Float,
@@ -584,12 +673,35 @@ final class ChristmasSceneView: UIView {
                         // Side body: pale blue,
                         // slumped wide base.
                         (Mat.snowShade.rawValue,
-                         1.0, 0.34, 0.32,
-                         0.10, 5, 0.94),
+                         Float(dp(snowDecor,
+                                  "sideWide", 1.0)),
+                         Float(dp(snowDecor,
+                                  "sideTall", 0.34)),
+                         Float(dp(snowDecor,
+                                  "sideLift", 0.32)),
+                         Float(dp(snowDecor,
+                                  "sideDx", 0.10)),
+                         5,
+                         Float(dp(snowDecor,
+                                  "sideAlpha",
+                                  0.94))),
                         // Main crown: pure white.
                         (Mat.snow.rawValue,
-                         0.96, 0.38, 0.48,
-                         -0.08, 7, 1),
+                         Float(dp(snowDecor,
+                                  "crownWide",
+                                  0.96)),
+                         Float(dp(snowDecor,
+                                  "crownTall",
+                                  0.38)),
+                         Float(dp(snowDecor,
+                                  "crownLift",
+                                  0.48)),
+                         Float(dp(snowDecor,
+                                  "crownDx",
+                                  -0.08)),
+                         7,
+                         Float(dp(snowDecor,
+                                  "crownAlpha", 1))),
                     ]
                     for layer in layers {
                         let node = renderer.root.add(
@@ -604,7 +716,11 @@ final class ChristmasSceneView: UIView {
                         let scale = SIMD3<Float>(
                             rx * layer.wide,
                             h * layer.tall,
-                            rx * layer.wide * 0.78)
+                            rx * layer.wide
+                                * Float(dp(
+                                    snowDecor,
+                                    "moundDepth",
+                                    0.78)))
                         node.pos = pos
                         node.scale = scale
                         node.alpha = layer.alpha
@@ -626,9 +742,16 @@ final class ChristmasSceneView: UIView {
                                 seed: seed,
                                 moundIndex: mi)
                             ?? ChristmasMath.MeltDrip(
-                                dxFrac: 0.4,
-                                length: 5,
-                                width: 1.8)
+                                dxFrac: dp(
+                                    snowDecor,
+                                    "dripDx", 0.4),
+                                length: dp(
+                                    snowDecor,
+                                    "dripLength", 5),
+                                width: dp(
+                                    snowDecor,
+                                    "dripWidth",
+                                    1.8))
                         let node = renderer.root.add(
                             MetalNode(
                                 geo: .sphere,
@@ -638,8 +761,15 @@ final class ChristmasSceneView: UIView {
                         let pos = SIMD3<Float>(
                             cx + Float(drip.dxFrac)
                                 * rx,
-                            wy(frame.minY + 12
-                                + CGFloat(len * 0.35)),
+                            wy(frame.minY
+                                + CGFloat(dp(
+                                    snowDecor,
+                                    "dripInset", 12))
+                                + CGFloat(len
+                                    * Float(dp(
+                                        snowDecor,
+                                        "dripHang",
+                                        0.35)))),
                             6)
                         let scale = SIMD3<Float>(
                             Float(drip.width) / 2,
@@ -647,7 +777,9 @@ final class ChristmasSceneView: UIView {
                             Float(drip.width) / 2)
                         node.pos = pos
                         node.scale = scale
-                        node.alpha = 0.85
+                        node.alpha = Float(dp(
+                            snowDecor,
+                            "dripAlpha", 0.85))
                         node.shade = .wetSnow
                         entry.drips.append(node)
                         entry.dripBase.append(
@@ -658,34 +790,50 @@ final class ChristmasSceneView: UIView {
 
             // Frost shard layer: same seed
             // roll as 2D frost (seed ^
-            // 0xF2057C4AC15EED, <0.15), same
+            // 0xF2057C4AC15EED, frost decor
+            // density, default 0.15), same
             // corner origin, so exactly the
             // keys that had drawn cracks get
             // real fragments. Day only (snow
             // decor shows by day; night has
-            // no frost). 12 shards per key,
-            // ~5 keys => ~60 instances,
+            // no frost). Shards per key from
+            // frost decor (default 12),
             // counted in the static budget.
             if snowOn && !dark {
                 var frostRng = ChristmasMath.RNG(
                     state: seed ^ 0xF2057C4AC15EED)
-                if frostRng.next() < 0.15 {
+                // Frost density: decor only,
+                // the same value the 2D frost
+                // roll reads (no pack-param
+                // fallback, "density" is too
+                // generic a top-level name).
+                if frostRng.next()
+                    < (frostDecor?.param(
+                        "density", 0.15) ?? 0.15) {
                     let corner = Int(
                         frostRng.next() * 4)
+                    let inset = CGFloat(dp(
+                        frostDecor,
+                        "shardInset", 3))
                     let ox = corner % 2 == 0
-                        ? frame.minX + 3
-                        : frame.maxX - 3
+                        ? frame.minX + inset
+                        : frame.maxX - inset
                     let oy = corner < 2
-                        ? frame.minY + 3
-                        : frame.maxY - 3
+                        ? frame.minY + inset
+                        : frame.maxY - inset
                     let inward = atan2(
                         Double(frame.midY - oy),
                         Double(frame.midX - ox))
                     let reach = Double(min(
                         frame.width,
                         frame.height))
-                        * frostRng.range(0.75, 1.05)
-                    for i in 0..<12 {
+                        * frostRng.range(
+                            dp(frostDecor,
+                               "reachMin", 0.75),
+                            dp(frostDecor,
+                               "reachMax", 1.05))
+                    for i in 0..<Int(dp(
+                        frostDecor, "shards", 12)) {
                         let branch = Double(i % 4)
                             / 3 - 0.5
                         let t = 0.18 + 0.82
@@ -707,25 +855,39 @@ final class ChristmasSceneView: UIView {
                                     .rawValue))
                         let pos = SIMD3<Float>(
                             wx(min(max(px,
-                                frame.minX + 3),
-                                frame.maxX - 3)),
+                                frame.minX + inset),
+                                frame.maxX - inset)),
                             wy(min(max(py,
-                                frame.minY + 3),
-                                frame.maxY - 3)),
+                                frame.minY + inset),
+                                frame.maxY - inset)),
                             9)
                         let scale = SIMD3<Float>(
                             Float(frostRng.range(
-                                2.2, 4.2)),
+                                dp(frostDecor,
+                                   "shardWidthMin",
+                                   2.2),
+                                dp(frostDecor,
+                                   "shardWidthMax",
+                                   4.2))),
                             Float(frostRng.range(
-                                1.4, 2.8)),
-                            0.45)
+                                dp(frostDecor,
+                                   "shardHeightMin",
+                                   1.4),
+                                dp(frostDecor,
+                                   "shardHeightMax",
+                                   2.8))),
+                            Float(dp(frostDecor,
+                                     "shardThickness",
+                                     0.45)))
                         let rotZ = Float(angle)
                             + Float(frostRng.range(
                                 -0.5, 0.5))
                         node.pos = pos
                         node.scale = scale
                         node.eulerZ = rotZ
-                        node.alpha = 0.55
+                        node.alpha = Float(dp(
+                            frostDecor,
+                            "shardAlpha", 0.55))
                         node.shade = .wetSnow
                         node.shadePhase =
                             Float(i) * 0.9
@@ -733,21 +895,39 @@ final class ChristmasSceneView: UIView {
                         // crack origin, up and
                         // toward viewer.
                         let speed = Float(
-                            frostRng.range(26, 58))
+                            frostRng.range(
+                                dp(frostDecor,
+                                   "speedMin", 26),
+                                dp(frostDecor,
+                                   "speedMax", 58)))
                         let vel = SIMD3<Float>(
                             Float(cos(angle))
                                 * speed,
                             Float(-sin(angle))
-                                * speed * 0.7
+                                * speed
+                                * Float(dp(
+                                    frostDecor,
+                                    "vyDamp", 0.7))
                                 + Float(frostRng
-                                    .range(18, 42)),
+                                    .range(
+                                        dp(frostDecor,
+                                           "vyMin",
+                                           18),
+                                        dp(frostDecor,
+                                           "vyMax",
+                                           42))),
                             Float(frostRng.range(
-                                8, 26)))
+                                dp(frostDecor,
+                                   "vzMin", 8),
+                                dp(frostDecor,
+                                   "vzMax", 26))))
+                        let spin = dp(
+                            frostDecor, "spin", 7)
                         entry.shards.append((
                             node, pos, scale, rotZ,
                             vel,
                             Float(frostRng.range(
-                                -7, 7))))
+                                -spin, spin))))
                     }
                 }
             }
@@ -783,7 +963,11 @@ final class ChristmasSceneView: UIView {
                     color: SIMD4(
                         Float(dg.r), Float(dg.g),
                         Float(dg.b), 1),
-                    specular: 1.2, exponent: 96)
+                    specular: Float(dp(
+                        bulbDecor, "bulbSpec", 1.2)),
+                    exponent: Float(dp(
+                        bulbDecor,
+                        "bulbExponent", 96)))
                 // Glass wash: the bulb colour
                 // mixed toward white so it reads
                 // as light through glass, not
@@ -791,15 +975,27 @@ final class ChristmasSceneView: UIView {
                 // 2026-12-31). The core inside
                 // the bulb runs nearer white
                 // still -- the hot filament.
+                let washMix = Float(dp(
+                    bulbDecor, "washMix", 0.45))
                 let wash = SIMD4<Float>(
-                    rgba.x * 0.45 + 0.55,
-                    rgba.y * 0.45 + 0.55,
-                    rgba.z * 0.45 + 0.57, 1)
+                    rgba.x * washMix
+                        + (1 - washMix),
+                    rgba.y * washMix
+                        + (1 - washMix),
+                    rgba.z * washMix
+                        + (1 - washMix)
+                        + Float(dp(bulbDecor,
+                                   "washBlueLift",
+                                   0.02)), 1)
                 let glowMatId = Mat.glowBase
                     .rawValue + index * 3 + slot
                 renderer.setMaterial(
                     glowMatId, color: wash,
-                    specular: 0.2, exponent: 8)
+                    specular: Float(dp(
+                        bulbDecor, "glowSpec", 0.2)),
+                    exponent: Float(dp(
+                        bulbDecor,
+                        "glowExponent", 8)))
                 // Multi-bulb keys divide the
                 // width; single keys keep
                 // the top-right corner.
@@ -818,10 +1014,16 @@ final class ChristmasSceneView: UIView {
                 // no standing glow at rest.
                 let halo = renderer.root.add(
                     MetalNode(geo: .disc, mat: matId))
+                let bulbInset = CGFloat(dp(
+                    bulbDecor, "bulbInset", 12))
                 halo.pos = SIMD3(
-                    wx(cx), wy(frame.minY + 12),
+                    wx(cx),
+                    wy(frame.minY + bulbInset),
                     5 + Float(index) * 0.02)
-                halo.scale = SIMD3(7, 7, 1)
+                let haloSize = Float(dp(
+                    bulbDecor, "haloSize", 7))
+                halo.scale = SIMD3(
+                    haloSize, haloSize, 1)
                 halo.alpha = 0
                 halo.shade = .pointGlow
                 entry.halos.append(halo)
@@ -837,7 +1039,8 @@ final class ChristmasSceneView: UIView {
                 // edge, nothing washed past
                 // the cap (user 2026-12-31).
                 let bulbPoint = CGPoint(
-                    x: cx, y: frame.minY + 12)
+                    x: cx,
+                    y: frame.minY + bulbInset)
                 entry.bulbPoints.append(bulbPoint)
                 let radius = Float(
                     ChristmasMath
@@ -852,7 +1055,10 @@ final class ChristmasSceneView: UIView {
                 // flat, user 2026-12-31).
                 glow.pos = SIMD3(
                     wx(bulbPoint.x),
-                    wy(bulbPoint.y + 6),
+                    wy(bulbPoint.y
+                        + CGFloat(dp(
+                            bulbDecor,
+                            "glowDrop", 6))),
                     4 + Float(index) * 0.02)
                 glow.scale = SIMD3(
                     radius, radius, 1)
@@ -911,7 +1117,12 @@ final class ChristmasSceneView: UIView {
                         Mat.fallingBase.rawValue
                             + si * 4 + ci,
                         color: color.simd4,
-                        specular: 0.2, exponent: 10)
+                        specular: Float(
+                            KeyStyle.param(
+                                "leafSpec", 0.2)),
+                        exponent: Float(
+                            KeyStyle.param(
+                                "leafExponent", 10)))
                 }
             }
             let specs = ChristmasMath
@@ -950,7 +1161,11 @@ final class ChristmasSceneView: UIView {
                 // 0.95).
                 flakeNodes.append((
                     node, spec,
-                    leafStyle == .snow ? 1 : 0.9))
+                    leafStyle == .snow
+                        ? Float(KeyStyle.param(
+                            "flakeAlpha", 1))
+                        : Float(KeyStyle.param(
+                            "leafAlpha", 0.9))))
             }
             updateFlakes(CACurrentMediaTime())
         }
@@ -1071,6 +1286,7 @@ final class ChristmasSceneView: UIView {
     private func firePress(id: ObjectIdentifier,
                            frame: CGRect) {
         guard let entry = entries[id] else { return }
+        let snowDecor = KeyStyle.decor("snow")
         let now = CACurrentMediaTime()
         // Night: this key lights its own bulb;
         // its light spills onto neighbours
@@ -1092,9 +1308,13 @@ final class ChristmasSceneView: UIView {
             burstCount[id] = burst
             let specs = ChristmasMath.burstParticles(
                 seed: entry.seed, burst: burst,
-                count: 30)
+                count: Int(dp(
+                    snowDecor,
+                    "burstParticles", 30)))
             let spread = Double(
-                min(frame.width, 110))
+                min(frame.width,
+                    CGFloat(dp(snowDecor,
+                               "spreadCap", 110))))
             for var spec in specs {
                 // First row: cap upward speed by
                 // headroom to the scene top so
@@ -1123,7 +1343,8 @@ final class ChristmasSceneView: UIView {
                 node.pos = origin
                 let r = Float(spec.radius)
                 node.scale = SIMD3(r, r, r)
-                node.alpha = 1
+                node.alpha = Float(dp(
+                    snowDecor, "burstAlpha", 1))
                 particles.append(ParticleState(
                     node: node, spec: spec,
                     origin: origin,
@@ -1149,7 +1370,11 @@ final class ChristmasSceneView: UIView {
         // per-key. Bulb light is the
         // press effect.
         let count = KeyStyle.darkMode
-            ? 0 : (entry.mounds.isEmpty ? 22 : 14)
+            ? 0 : (entry.mounds.isEmpty
+                ? Int(dp(snowDecor,
+                         "flurryBareCount", 22))
+                : Int(dp(snowDecor,
+                         "flurrySnowCount", 14)))
         let flakes = ChristmasMath.flurryFlakes(
             seed: entry.seed, burst: burst,
             count: count)
@@ -1181,6 +1406,67 @@ final class ChristmasSceneView: UIView {
     /// Returns true while anything still moves.
     private func tick(_ now: CFTimeInterval) -> Bool {
         var active = false
+        // Theme params read once per frame
+        // (decor > pack > built-in default).
+        let snowDecor = KeyStyle.decor("snow")
+        let bulbDecor = KeyStyle.decor("bulb")
+        let frostDecor = KeyStyle.decor("frost")
+        let haloAlpha = Float(dp(
+            bulbDecor, "haloAlpha", 0.48))
+        let haloBase = Float(dp(
+            bulbDecor, "haloBase", 7.5))
+        let haloGrow = Float(dp(
+            bulbDecor, "haloGrow", 3.5))
+        let bulbSpec = Float(dp(
+            bulbDecor, "bulbSpec", 1.2))
+        let bulbExponent = Float(dp(
+            bulbDecor, "bulbExponent", 96))
+        let glowSpec = Float(dp(
+            bulbDecor, "glowSpec", 0.2))
+        let glowExponent = Float(dp(
+            bulbDecor, "glowExponent", 8))
+        let glowDrop = CGFloat(dp(
+            bulbDecor, "glowDrop", 6))
+        let spillCap = dp(
+            bulbDecor, "spillCap", 0.52)
+        let spillRatio = CGFloat(dp(
+            bulbDecor, "spillRatio", 0.30))
+        let spillScale = Float(dp(
+            bulbDecor, "spillScale", 0.72))
+        let spillMinInset = CGFloat(dp(
+            bulbDecor, "spillMinInset", 18))
+        let glowDuration = max(dp(
+            bulbDecor, "glowDuration", 1.15), 0.01)
+        let glowBaseScale = Float(dp(
+            bulbDecor, "glowBaseScale", 0.94))
+        let glowGrowScale = Float(dp(
+            bulbDecor, "glowGrowScale", 0.06))
+        let settleFloor = dp(
+            snowDecor, "settleFloor", 0.28)
+        let settleStep = dp(
+            snowDecor, "settleStep", 0.12)
+        let recoveryTime = max(dp(
+            snowDecor, "recoveryTime", 1.4), 0.01)
+        let squashFactor = dp(
+            snowDecor, "squash", 1.08)
+        let settleDip = dp(
+            snowDecor, "settleDip", 0.08)
+        let settleSpread = dp(
+            snowDecor, "settleSpread", 0.06)
+        let dripAlpha = Float(dp(
+            snowDecor, "dripAlpha", 0.85))
+        let dripPressDim = Float(dp(
+            snowDecor, "dripPressDim", 0.3))
+        let shardAlpha = Float(dp(
+            frostDecor, "shardAlpha", 0.55))
+        let shardGravity = Float(dp(
+            frostDecor, "gravity", 130))
+        let shardFadeTime = Float(max(dp(
+            frostDecor, "fadeTime", 0.55), 0.01))
+        let shardRegrowTime = max(dp(
+            frostDecor, "regrowTime", 0.8), 0.01)
+        let regrowBase = Float(dp(
+            frostDecor, "regrowBase", 0.55))
 
         // Snowfall is continuous while wanted:
         // the link stays up at 30fps (set in
@@ -1273,7 +1559,7 @@ final class ChristmasSceneView: UIView {
                         .squareRoot()
                     if wave.source == id {
                         let u = (now - wave.start)
-                            / 1.15
+                            / glowDuration
                         if u <= 1 {
                             own = max(
                                 own,
@@ -1285,7 +1571,7 @@ final class ChristmasSceneView: UIView {
                             - ChristmasMath.spillDelay(
                                 distance: dist)
                         if age < 0 { continue }
-                        let u = age / 1.15
+                        let u = age / glowDuration
                         if u > 1 { continue }
                         let s = ChristmasMath
                             .spillStrength(
@@ -1302,7 +1588,7 @@ final class ChristmasSceneView: UIView {
                 }
                 // Multi-source spill stacks but
                 // clamps below own-key level.
-                spill = min(spill, 0.52)
+                spill = min(spill, spillCap)
                 let level = min(1, own + spill)
                 let f = Float(own)
                 let norm = min(f, 1)
@@ -1323,9 +1609,11 @@ final class ChristmasSceneView: UIView {
                         entry.bulbMatIds[slot],
                         color: dark
                             + (rgba - dark) * norm,
-                        specular: 1.2, exponent: 96)
-                    halo.alpha = 0.48 * norm
-                    let hr = 7.5 + 3.5 * norm
+                        specular: bulbSpec,
+                        exponent: bulbExponent)
+                    halo.alpha = haloAlpha * norm
+                    let hr = haloBase
+                        + haloGrow * norm
                     halo.scale = SIMD3(hr, hr, 1)
                 }
                 // Wash: own press = one point
@@ -1343,17 +1631,20 @@ final class ChristmasSceneView: UIView {
                         renderer?.setMaterial(
                             entry.glowMatIds[slot],
                             color: entry.washes[slot],
-                            specular: 0.2, exponent: 8)
+                            specular: glowSpec,
+                            exponent: glowExponent)
                         glow.alpha = Float(
                             ChristmasMath.glassGlowAlpha(
                                 level: level))
                         glow.pos = SIMD3(
                             wx(entry.bulbPoints[slot].x),
                             wy(entry.bulbPoints[slot].y
-                                + 6),
+                                + glowDrop),
                             glow.pos.z)
                         let r = baseR
-                            * (0.94 + 0.06 * norm)
+                            * (glowBaseScale
+                                + glowGrowScale
+                                    * norm)
                         glow.scale = SIMD3(r, r, 1)
                     } else if slot == 0,
                               let origin = spillOrigin {
@@ -1361,7 +1652,8 @@ final class ChristmasSceneView: UIView {
                             entry.glowMatIds[slot],
                             color: spillWash
                                 ?? entry.washes[slot],
-                            specular: 0.2, exponent: 8)
+                            specular: glowSpec,
+                            exponent: glowExponent)
                         glow.alpha = Float(
                             ChristmasMath.glassGlowAlpha(
                                 level: level))
@@ -1372,16 +1664,18 @@ final class ChristmasSceneView: UIView {
                         let len = max(hypot(dx, dy), 1)
                         let cxp = entry.frame.midX
                             + dx / len
-                            * entry.frame.width * 0.30
+                            * entry.frame.width
+                            * spillRatio
                         let cyp = max(
                             entry.frame.midY
                                 + dy / len
                                 * entry.frame.height
-                                * 0.30,
-                            entry.frame.minY + 18)
+                                * spillRatio,
+                            entry.frame.minY
+                                + spillMinInset)
                         glow.pos = SIMD3(
                             wx(cxp), wy(cyp), glow.pos.z)
-                        let r = baseR * 0.72
+                        let r = baseR * spillScale
                         glow.scale = SIMD3(r, r, 1)
                     } else {
                         glow.alpha = 0
@@ -1405,10 +1699,12 @@ final class ChristmasSceneView: UIView {
                 var next = current
                 var settle = 0.0
                 if pressedKeys.contains(id) {
-                    next = max(0.28, current - 0.12)
+                    next = max(settleFloor,
+                               current - settleStep)
                 } else if let released =
                     releaseTime[id] {
-                    let u = (now - released) / 1.4
+                    let u = (now - released)
+                        / recoveryTime
                     next = ChristmasMath
                         .pileRecovery(u)
                     settle = sin(
@@ -1424,13 +1720,14 @@ final class ChristmasSceneView: UIView {
                     .meltBreath(
                         seed: entry.seed, time: now)
                 let squash = pressedKeys
-                    .contains(id) ? 1.08 : 1.0
+                    .contains(id)
+                    ? squashFactor : 1.0
                 let height = next
                     * breath.height
-                    * (1 - 0.08 * settle)
+                    * (1 - settleDip * settle)
                 let spread = breath.spread
                     * squash
-                    * (1 + 0.06 * settle)
+                    * (1 + settleSpread * settle)
                 for (i, mound)
                     in entry.mounds.enumerated() {
                     let base = entry.moundBase[i]
@@ -1471,32 +1768,40 @@ final class ChristmasSceneView: UIView {
                                     cycle.length - 1)
                             - Float(cycle.drop),
                         base.pos.z)
+                    // dripAlpha scales the
+                    // cycle (0.85 = built-in,
+                    // ratio 1 = unchanged).
                     drip.alpha = Float(cycle.alpha)
+                        * (dripAlpha / 0.85)
                         * (pressedKeys.contains(id)
-                            ? 0.3 : 1)
+                            ? dripPressDim : 1)
                 }
             }
 
             // Frost shards: press shatters
             // (fly out, tumble, gravity,
-            // fade over 0.55s, gone while
-            // held); release regrows over
-            // 0.8s (fragments settle back
-            // and fade in, never snap).
+            // fade out, gone while held);
+            // release regrows (fragments
+            // settle back and fade in,
+            // never snap). Times/alpha from
+            // frost decor params.
             if !entry.shards.isEmpty {
                 if pressedKeys.contains(id),
                    let start = pressTime[id] {
                     let age = Float(now - start)
-                    if age < 0.55 { active = true }
+                    if age < shardFadeTime {
+                        active = true
+                    }
                     let fade = max(
-                        0, 1 - age / 0.55)
+                        0, 1 - age / shardFadeTime)
                     for shard in entry.shards {
                         shard.node.pos = SIMD3(
                             shard.pos.x
                                 + shard.vel.x * age,
                             shard.pos.y
                                 + shard.vel.y * age
-                                - 130 * age * age,
+                                - shardGravity
+                                    * age * age,
                             shard.pos.z
                                 + shard.vel.z * age)
                         shard.node.eulerX =
@@ -1507,12 +1812,13 @@ final class ChristmasSceneView: UIView {
                         shard.node.scale =
                             shard.scale
                         shard.node.alpha =
-                            0.55 * fade
+                            shardAlpha * fade
                     }
                 } else if let released =
                     releaseTime[id] {
                     let u = min(max(
-                        (now - released) / 0.8,
+                        (now - released)
+                            / shardRegrowTime,
                         0), 1)
                     if u < 1 { active = true }
                     let ease = Float(
@@ -1535,14 +1841,15 @@ final class ChristmasSceneView: UIView {
                             shard.rotZ
                             + shard.spin * 0.25
                                 * (1 - ease)
-                        let grow = 0.55
-                            + 0.45 * ease
+                        let grow = regrowBase
+                            + (1 - regrowBase)
+                                * ease
                         shard.node.scale = SIMD3(
                             shard.scale.x * grow,
                             shard.scale.y * grow,
                             shard.scale.z)
                         shard.node.alpha =
-                            0.55 * ease
+                            shardAlpha * ease
                     }
                     if u >= 1,
                        entry.mounds.isEmpty {

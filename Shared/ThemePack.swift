@@ -32,7 +32,8 @@ struct ThemePack: Codable, Equatable {
     /// Declarative decoration elements rendered by
     /// the generic interpreter (2026-12-30, Baidu-
     /// style skin packs): a pack declares WHAT to
-    /// draw (snow/leaves/bulb/catHat/expandIcon)
+    /// draw (snow/leaves/bulb/catHat/expandIcon/
+    /// frost/motif)
     /// with params, the app renders it -- new
     /// themes ship by push, no app update. Old
     /// packs without decor decode as nil.
@@ -56,28 +57,39 @@ struct ThemePack: Codable, Equatable {
         _ params: [String: Double]?
     ) -> Bool {
         (params ?? [:]).allSatisfy {
-            $0.value.isFinite
-                && $0.value >= 0 && $0.value <= 100
+            paramValid($0.value)
         }
     }
+    /// Wide range: geometry offsets can be
+    /// negative (band shift, gradient shade
+    /// -0.40) and sizes can exceed 100; the
+    /// bound only rejects garbage/NaN packs.
     static func paramValid(_ v: Double) -> Bool {
-        v.isFinite && v >= 0 && v <= 100
+        v.isFinite && v >= -1000 && v <= 1000
     }
 
     func decorElement(_ type: String) -> ThemeDecor? {
         decor?.first { $0.type == type }
     }
 
-    /// "#RRGGBB" -> components, nil when malformed.
+    /// "#RRGGBB" / "#RRGGBBAA" -> components
+    /// (alpha 1 for the 6-digit form), nil
+    /// when malformed.
     static func rgb(
         _ hex: String
-    ) -> (Double, Double, Double)? {
+    ) -> (Double, Double, Double, Double)? {
         var text = hex
         if text.hasPrefix("#") { text.removeFirst() }
-        guard text.count == 6,
-              let value = UInt32(text, radix: 16)
+        guard text.count == 6 || text.count == 8,
+              let value = UInt64(text, radix: 16)
         else { return nil }
-        return (Double((value >> 16) & 0xFF) / 255,
+        if text.count == 6 {
+            return (Double((value >> 16) & 0xFF) / 255,
+                    Double((value >> 8) & 0xFF) / 255,
+                    Double(value & 0xFF) / 255, 1)
+        }
+        return (Double((value >> 24) & 0xFF) / 255,
+                Double((value >> 16) & 0xFF) / 255,
                 Double((value >> 8) & 0xFF) / 255,
                 Double(value & 0xFF) / 255)
     }
@@ -87,7 +99,7 @@ struct ThemePack: Codable, Equatable {
 /// picks the generic renderer, `params` tunes it
 /// (density 0-1, sizes in pt, mode 0 day / 1
 /// night / 2 both), `colors` overrides
-/// its palette (#RRGGBB), `style` names a variant
+/// its palette (#RRGGBB[AA]), `style` names a variant
 /// (expandIcon: "christmasTree"). Unknown types
 /// are rejected at install so a typo'd pack never
 /// half-renders.
@@ -99,7 +111,7 @@ struct ThemeDecor: Codable, Equatable {
 
     static let knownTypes: Set<String> = [
         "snow", "leaves", "bulb", "catHat",
-        "expandIcon",
+        "expandIcon", "frost", "motif",
     ]
 
     var isValid: Bool {
@@ -168,7 +180,7 @@ enum ThemeStore {
     /// pushed packs still win, so push updates keep
     /// working without an app update.
     static let builtInTypewriterVersion =
-        "2026.12.30.15"
+        "2027.01.01.1"
 
     static func isVersion(
         _ version: String, atLeast floor: String
@@ -202,52 +214,248 @@ enum ThemeStore {
     /// in the same format pushed packs use, so the
     /// generic renderer treats them identically
     /// and a newer pushed pack can replace them.
+    /// Typewriter: the current hard-coded
+    /// palette/geometry as data (2027-01-01).
     /// Christmas (user 2026-12-30): base glass
     /// keys, per-key snow by day, pine leaves +
     /// one bulb per key at night (press lights
     /// it), cat wears a Santa hat, expand icon
     /// becomes a Christmas tree.
     static func builtInPack(id: String) -> ThemePack? {
-        guard id == "christmas" else { return nil }
-        return ThemePack(
-            id: "christmas", name: "圣诞",
-            version: "2026.12.30.1",
-            subtitle: "积雪 · 彩灯 · 圣诞帽",
-            mechanism: "glass",
-            palette: [
-                "body": "#DEE3EA",
-                "bodyDark": "#14161A",
-                "cap": "#E8EEF6",
-                "capDark": "#34373E",
-                "glyph": "#1E1E22",
-                "glyphDark": "#F0F0F2",
-            ],
-            params: nil,
-            decor: [
-                ThemeDecor(
-                    type: "snow",
-                    params: ["density": 0.62,
-                             "thickness": 6,
-                             "mode": 0],
-                    colors: ["#FFFFFF"], style: nil),
-                ThemeDecor(
-                    type: "leaves",
-                    params: ["density": 0.95,
-                             "size": 11,
-                             "mode": 2],
-                    colors: ["#267342"],
-                    style: nil),
-                ThemeDecor(
-                    type: "bulb",
-                    params: ["mode": 1],
-                    colors: nil, style: nil),
-                ThemeDecor(type: "catHat",
-                           params: nil, colors: nil,
-                           style: nil),
-                ThemeDecor(type: "expandIcon",
-                           params: nil, colors: nil,
-                           style: "christmas-tree"),
-            ])
+        switch id {
+        case "christmas":
+            return ThemePack(
+                id: "christmas", name: "圣诞",
+                version: "2026.12.30.1",
+                subtitle: "积雪 · 彩灯 · 圣诞帽",
+                mechanism: "glass",
+                palette: [
+                    "body": "#DEE3EA",
+                    "bodyDark": "#14161A",
+                    "cap": "#E8EEF6",
+                    "capDark": "#34373E",
+                    "capPressed": "#E0DDBD",
+                    "capPressedDark": "#0E0F10",
+                    "glyph": "#1E1E22",
+                    "glyphDark": "#F0F0F2",
+                ],
+                params: [
+                    "glassCapAlpha": 0.22,
+                    "glassCapAlphaDark": 0.18,
+                    "christmasGlassAlpha": 0.9,
+                    "frostDensity": 0.15,
+                    "nightDensityRatio": 0.725,
+                ],
+                decor: [
+                    ThemeDecor(
+                        type: "snow",
+                        params: ["density": 0.62,
+                                 "thickness": 6,
+                                 "mode": 0,
+                                 "shadeAlpha": 0.38,
+                                 "shardAlpha": 0.6,
+                                 "shardLineWidth": 0.6,
+                                 "shatterDuration": 0.45,
+                                 "musicBoxDelay": 0.35],
+                        colors: ["#FFFFFF"], style: nil),
+                    ThemeDecor(
+                        type: "frost",
+                        params: ["density": 0.15,
+                                 "mode": 0,
+                                 "alpha": 0.78,
+                                 "lineWidth": 0.8],
+                        colors: ["#D1EBFF"],
+                        style: nil),
+                    ThemeDecor(
+                        type: "leaves",
+                        params: ["density": 0.95,
+                                 "size": 11,
+                                 "mode": 2,
+                                 "nightDensityRatio":
+                                    0.725],
+                        colors: ["#267342"],
+                        style: nil),
+                    ThemeDecor(
+                        type: "motif",
+                        params: [
+                            "size": 11, "mode": 2,
+                            "twoMotifChance": 0.45,
+                            "alphaDay": 0.78,
+                            "alphaNight": 0.62,
+                            "sizeMinRatio": 0.75,
+                            "sizeMaxRatio": 1.25,
+                            "tiltRange": 0.35,
+                            "spotJitter": 2,
+                            "weightSnowflake": 0.20,
+                            "weightCandy": 0.18,
+                            "weightBell": 0.16,
+                            "weightStar": 0.16,
+                            "weightGingerbread": 0.14,
+                            "weightBauble": 0.11,
+                            "weightTree": 0.05,
+                            "bounceScale": 1.28,
+                            "bounceDip": 0.96,
+                            "bounceFlash": 0.35,
+                            "bounceDuration": 0.42,
+                        ],
+                        colors: nil, style: nil),
+                    ThemeDecor(
+                        type: "bulb",
+                        params: [
+                            "mode": 1,
+                            "opacity": 0.92,
+                            "strokeAlpha": 0.9,
+                            "lineWidth": 1,
+                            "coreOpacity": 0.9,
+                            "coreStrokeAlpha": 0.9,
+                            "coreLineWidth": 1.1,
+                            "detailOpacity": 0.85,
+                            "detailLineWidth": 1,
+                            "centerY": 12,
+                            "centerXInset": 9,
+                            "glowWhiteAlpha": 0.88,
+                            "glowColorAlpha": 0.26,
+                            "glowMidLocation": 0.28,
+                            "glowReach": 0.55,
+                            "glowCenterY": 18,
+                            "waveDuration": 1,
+                            "wavePeakGain": 1.4,
+                        ],
+                        colors: nil, style: nil),
+                    ThemeDecor(type: "catHat",
+                               params: nil, colors: nil,
+                               style: nil),
+                    ThemeDecor(type: "expandIcon",
+                               params: nil, colors: nil,
+                               style: "christmas-tree"),
+                ])
+        case "typewriter":
+            // Built-in palette/params mirror the
+            // renderer's hard-coded defaults
+            // exactly (hex-quantised), so the
+            // stale server pack (2026.12.30.15,
+            // below builtInTypewriterVersion)
+            // falling back to this pack renders
+            // identically; a newer pushed pack
+            // still wins via isCurrent.
+            return ThemePack(
+                id: "typewriter", name: "复古打字机",
+                version: builtInTypewriterVersion,
+                subtitle: "圆键帽 · 连杆 · 日夜跟随系统",
+                mechanism: "typewriter",
+                palette: [
+                    "body": "#E7E8EB",
+                    "bodyDark": "#1D1F21",
+                    "cap": "#F2F0E7",
+                    "capDark": "#1B1C1D",
+                    "capPressed": "#E0DDBD",
+                    "capPressedDark": "#0E0F10",
+                    "glyph": "#212124",
+                    "glyphDark": "#E8DFC8",
+                    "metal": "#D9DBE0",
+                    "metalDark": "#858890",
+                    "metalLight": "#E0E3E6",
+                    "metalLightDark": "#EBEDF0",
+                    "rod": "#D9DBE0",
+                    "rodDark": "#80858C",
+                    "rivet": "#D9DBE0",
+                    "rivetDark": "#858B94",
+                    "rodHighlight": "#BFC4CC8C",
+                    "rodHighlightDark": "#ADB2BD80",
+                    "rodEdge": "#26282B73",
+                    "rodEdgeDark": "#4C4F5780",
+                    "ringShade": "#525252",
+                    "ringShadeDark": "#333333",
+                    "ringEdge": "#242424",
+                    "ringEdgeDark": "#0D0D0D",
+                    "wall": "#090909",
+                    "delete": "#D91F2E",
+                    "deleteDark": "#7E1420",
+                    "deletePressed": "#660E18",
+                    "deletePressedDark": "#570E13",
+                    "slot": "#424449",
+                    "slotDark": "#141618",
+                    "slotRim": "#61636980",
+                    "slotRimDark": "#4042474C",
+                ],
+                params: [
+                    "topInset": 58, "topInsetMin": 58,
+                    "bottomInset": 12,
+                    "bottomInsetMax": 12,
+                    "rowSpacing": 8,
+                    "capGrow": 4, "capShrink": 2,
+                    "capHeight": 40,
+                    "capHeightExtra": 2,
+                    "capsuleWidthRatio": 1.15,
+                    "capsuleInsetX": 1,
+                    "ringInset": 1, "faceInset": 2.2,
+                    "faceStrokeAlpha": 0.15,
+                    "faceGradTop": 0.17,
+                    "faceGradMid": 0.03,
+                    "faceGradBottom": -0.40,
+                    "faceGradMidLocation": 0.4,
+                    "wallOffset": 3.2,
+                    "shadowOffsetY": 6,
+                    "shadowRadius": 9,
+                    "shadowOpacity": 40,
+                    "shadowOpacityDark": 55,
+                    "pressScale": 0.96,
+                    "pressDrop": 1.5,
+                    "pressDuration": 0.12,
+                    "releaseDuration": 0.42,
+                    "releaseDamping": 0.42,
+                    "releaseVelocity": 0.6,
+                    "bodyGradLight": 0.07,
+                    "bodyGradDark": 0.82,
+                    "bandOffset": 1.45,
+                    "stripTopY": 30, "slotTopY": 14.7,
+                    "hingeDrop": 12,
+                    "slotHalfWidth": 4.5,
+                    "slotExtraHeight": 8.7,
+                    "slotRimWidth": 0.5,
+                    "slotRimWidthDark": 1,
+                    "stripWidth": 4, "stemWidth": 3.4,
+                    "linkWidth": 2.9,
+                    "headWidth": 4.4, "headHeight": 9,
+                    "headTopOffset": 1,
+                    "earSize": 5.8, "earCorner": 1.5,
+                    "rivetCapSize": 3.4,
+                    "stemTopInset": 3,
+                    "stemEdgeLength": 4,
+                    "stemPitchRatio": 0.62,
+                    "stemMinLength": 8,
+                    "stemPivotInset": 4,
+                    "edgeAttachPivotInset": 24,
+                    "spaceGroupSpread": 0.196,
+                    "spacePlateW": 16.66,
+                    "spacePlateH": 5.39,
+                    "spaceRivetSpread": 5.64,
+                    "spaceRivetSize": 1.67,
+                    "spaceRodLen": 7.35,
+                    "spaceRodW": 3.43,
+                    "spaceHookSpread": 7.35,
+                    "spaceHookLen": 11.76,
+                    "spaceHookW": 2.21,
+                    "spaceHookFootLen": 2.45,
+                    "spaceHookFootW": 1.96,
+                    "spaceTopInset": 1,
+                    "spacePlateCorner": 2.1,
+                    "spacePlateAlpha": 0.92,
+                    "spaceRivetYOffset": 1.86,
+                    "highlightOffsetRatio": 0.22,
+                    "highlightWidthRatio": 0.2,
+                    "edgeOffsetRatio": 0.34,
+                    "edgeWidthRatio": 0.16,
+                    "stripShadowOffsetX": 0.7,
+                    "stripShadowOffsetY": 4.3,
+                    "stripShadowWidth": 3.2,
+                    "stripShadowAlpha": 0.18,
+                    "stripShadowAlphaDark": 0.22,
+                ],
+                decor: nil)
+        default:
+            return nil
+        }
     }
 
     static func isValidID(_ id: String) -> Bool {

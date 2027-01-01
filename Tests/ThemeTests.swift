@@ -56,7 +56,7 @@ final class ThemeTests: XCTestCase {
         XCTAssertEqual(pack.params?["shadowRadius"], 6)
         XCTAssertEqual(pack.params?["shadowOpacity"], 32)
         let bad = json.replacingOccurrences(
-            of: "\"holeWidth\":7", with: "\"holeWidth\":999")
+            of: "\"holeWidth\":7", with: "\"holeWidth\":9999")
         let badPack = try JSONDecoder().decode(
             ThemePack.self, from: Data(bad.utf8))
         XCTAssertFalse(badPack.isValid)
@@ -78,8 +78,10 @@ final class ThemeTests: XCTestCase {
         XCTAssertTrue(ThemeStore.isCurrent(
             pack("typewriter",
                  ThemeStore.builtInTypewriterVersion)))
-        XCTAssertTrue(ThemeStore.isCurrent(
+        XCTAssertFalse(ThemeStore.isCurrent(
             pack("typewriter", "2026.12.30.99")))
+        XCTAssertTrue(ThemeStore.isCurrent(
+            pack("typewriter", "2027.01.02.1")))
         // Other themes have no built-in floor.
         XCTAssertTrue(ThemeStore.isCurrent(
             pack("typewriter-blue", "1")))
@@ -189,7 +191,7 @@ final class ThemeTests: XCTestCase {
         XCTAssertEqual(
             Set(pack?.decor?.map(\.type) ?? []),
             ["snow", "leaves", "bulb", "catHat",
-             "expandIcon"])
+             "expandIcon", "frost", "motif"])
         // load() falls back to built-in when no
         // downloaded pack is installed.
         XCTAssertEqual(

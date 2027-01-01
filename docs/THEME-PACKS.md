@@ -69,3 +69,14 @@
 - mechanism 仍选基础渲染器（typewriter 连杆 / glass 基础键帽），decor 叠加其上；九宫格键同样走每键装饰绘制。
 
 
+
+## 参数化全表（2027-01-01 改造）
+
+视觉数值全部进包，代码默认值=现行值，无包视觉不变。格式：palette 支持 #RRGGBBAA，params 范围 -1000..1000，decor 类型 snow/leaves/bulb/catHat/expandIcon/frost/motif。内置打字机包 version 2027.01.01.1 为地板，旧服务器包不得覆盖；更新推送包仍可覆盖。
+
+- 打字机 params：光照 ambientDay/Night、keyDay/Night；孔 slotHalfWidth/rimHalfWidth/rimExtra/slotExtraHeight/slotEndRatio/slotZ/slotRimZ/stripTopY/slotTopY/bandOffset/hingeDrop；杆 stripWidth/stripThickness/headScaleX/Y/Z/headDrop/bandHi*/bandEdge*；铰链 ear*/pin*/rivetCap*/shaft*/collar*；茎连杆 stem*/link*（2D/3D 同名共读）；空格组 space*（spacePlateW/H 为有效 pt，3D 自除 spaceGroupScale，其余 space*Raw 语义为 group-local 原始值）；键帽 capGrow/capShrink/capHeight/ringInset/faceInset/faceGrad*/press*；材质 spec/exponent 每材质一组（strip/link/plate/rivet/highlight/edge/slot/slotRim/shadow + Night 变体）。
+- 打字机 palette：body/cap/capPressed/glyph/metal/metalLight/rod/rivet/rodHighlight/rodEdge/rodEdge3D/ringShade/ringEdge/wall/delete/deletePressed/slot/slotRim（各带 Dark 变体）。
+- 圣诞 params：光照同名各带一份；glassCapAlpha/christmasGlassAlpha/frostDensity/nightDensityRatio/flakeAlpha/leafAlpha。
+- 圣诞 palette：snow/particle/melt/snowShade/flake/frost/flakeShade + body/cap/glyph/capPressed。
+- 圣诞 decor：snow（density/thickness/雪堆形态 side*/crown*/contact*/drip*/settle*/burst*）、frost（density/shards/shardAlpha/尺寸/速度/gravity/fadeTime/regrowTime，2D/3D 共读 density）、bulb（halo*/glow*/spill*/wash* 及 2D opacity 类）、motif（个数/权重 weight*/尺寸/alpha）、leaves（density/size/nightDensityRatio）。
+- 未参数化（机制/性能）：实例预算、fps、z 序、随机形态路径（frostPath 枝角、motif 图形、猫帽图标）、TypewriterLeverMath 按压时长/转角与 shadowPlaneZ。
