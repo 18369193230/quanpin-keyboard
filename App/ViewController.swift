@@ -1138,6 +1138,13 @@ private struct HomeView: View {
             }
             .padding(16)
         }
+        .refreshable {
+            // Pull to re-check pushed themes
+            // (user 2027-01-01).
+            fetchRemoteThemes()
+            try? await Task.sleep(
+                nanoseconds: 800_000_000)
+        }
         .background(pageBackground.ignoresSafeArea())
         .navigationTitle("主题")
         .navigationBarTitleDisplayMode(.inline)
