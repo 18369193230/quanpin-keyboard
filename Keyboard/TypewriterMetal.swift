@@ -800,10 +800,6 @@ final class TypewriterMetalEngine {
                     geo: .box, mat: mat))
                 body.pos = SIMD3(
                     backX(cx, z: z), wy(cy), z)
-                // Body full width so the
-                // middle matches the ends
-                // (user 2027-01-01: middle
-                // was thinner than ends).
                 body.scale = SIMD3(
                     halfW, straight, 1) * f
                 body.shade = .unlit
@@ -814,12 +810,11 @@ final class TypewriterMetalEngine {
                         backX(cx, z: z),
                         wy(cy) + sgn * straight
                             * f, z)
-                    // End discs narrower in
-                    // x so ends match the
-                    // middle width (user
-                    // 2027-01-01: still gourd).
+                    // Ends narrowed to the
+                    // middle's visible width
+                    // (user 2027-01-01).
                     cap.scale = SIMD3(
-                        halfW * 0.82, halfW, 1)
+                        halfW * 0.67, halfW, 1)
                         * f
                     cap.shade = .discAA
                 }
