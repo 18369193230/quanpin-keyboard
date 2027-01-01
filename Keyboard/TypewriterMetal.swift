@@ -770,47 +770,55 @@ final class TypewriterMetalEngine {
             hingeY: Double(layout.hingeY))
 
         // Slots first (behind everything):
-        // narrow dark vertical slots like the
-        // reference photo (user 2027-01-01:
-        // only the slot changes, layout and
-        // rod heads untouched): 5.8 wide,
-        // 20 tall, top anchored as before.
+        // capsule-shaped holes (user
+        // 2027-01-01: capsule slot + silver
+        // rods, nothing else): straight
+        // sides with semicircular ends,
+        // box + two end discs, 9 wide,
+        // 24 tall, top anchored as before.
+        // Slot plane well behind the
+        // pressed head (press-in arc
+        // reaches z~-11) so the sinking
+        // head stays visible.
         let slotH = layout.stripTopY
             - layout.slotTopY + 8.7
         for cx in stripCenters {
-            // Machined steel rim just behind the
-            // slot disc: separates hole from body
-            // in both modes (charcoal at night).
-            let rim = root.add(
-                MetalNode(geo: .disc,
-                          mat: Mat.slotRim.rawValue))
-            // Slot plane well behind the
-            // pressed head (press-in arc
-            // reaches z~-11): at -6 the
-            // opaque slot disc painter-covered
-            // the sinking head, so by day the
-            // top rod vanished into the hole
-            // instead of visibly sinking
-            // (night contrast masked it).
-            rim.pos = SIMD3(
-                backX(cx, z: -12.5),
-                wy(layout.slotTopY + slotH / 2),
-                -12.5)
-            rim.scale = SIMD3(
-                5.1, Float(slotH / 2) + 0.6, 1)
-                * backFactor(z: -12.5)
-            rim.shade = .discAA
-            let slot = root.add(
-                MetalNode(geo: .disc,
-                          mat: Mat.slot.rawValue))
-            slot.pos = SIMD3(
-                backX(cx, z: -12),
-                wy(layout.slotTopY + slotH / 2),
-                -12)
-            slot.scale = SIMD3(
-                4.5, Float(slotH / 2), 1)
-                * backFactor(z: -12)
-            slot.shade = .discAA
+            func capsule(
+                mat: Int, halfW: Float,
+                halfH: Float, z: Float
+            ) {
+                let f = backFactor(z: z)
+                let cy = layout.slotTopY
+                    + slotH / 2
+                let straight = max(
+                    0, halfH - halfW)
+                let body = root.add(MetalNode(
+                    geo: .box, mat: mat))
+                body.pos = SIMD3(
+                    backX(cx, z: z), wy(cy), z)
+                body.scale = SIMD3(
+                    halfW, straight, 1) * f
+                body.shade = .unlit
+                for sgn: Float in [-1, 1] {
+                    let cap = root.add(MetalNode(
+                        geo: .disc, mat: mat))
+                    cap.pos = SIMD3(
+                        backX(cx, z: z),
+                        wy(cy) + sgn * straight
+                            * f, z)
+                    cap.scale = SIMD3(
+                        halfW, halfW, 1) * f
+                    cap.shade = .discAA
+                }
+            }
+            capsule(mat: Mat.slotRim.rawValue,
+                    halfW: 5.1,
+                    halfH: Float(slotH / 2) + 0.6,
+                    z: -12.5)
+            capsule(mat: Mat.slot.rawValue,
+                    halfW: 4.5,
+                    halfH: Float(slotH / 2),
+                    z: -12)
             // Soft shadow strip on the back
             // plane; position/length/tilt
             // set by applyStrip's physical
