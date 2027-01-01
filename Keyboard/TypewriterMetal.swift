@@ -240,7 +240,7 @@ final class TypewriterMetalEngine {
              0.4, 0.4, 24, 24),
             (.edge, night
                 ? SIMD4(0.30, 0.31, 0.34, 1)
-                : SIMD4(0.20, 0.21, 0.23, 1),
+                : SIMD4(0.36, 0.37, 0.40, 1),
              0.15, 0.15, 12, 12),
             // Day slot/rim lifted (user
             // 2026-12-31: holes too black):
@@ -379,13 +379,8 @@ final class TypewriterMetalEngine {
             // frame, so no key can silently
             // miss its rod.
             // Press-time geometry always wins
-            // (user 2027-01-01: Q still dead
-            // with a built link present, log
-            // shows no fallback/heal counter:
-            // the build-time binding pointed
-            // at the wrong strip). Nearest
-            // strip to the key's own centre,
-            // computed now, cannot go stale.
+            // (Q rod dead in 1.0.153: build-
+            // time binding pointed elsewhere).
             index = TypewriterLeverMath
                 .nearestCombIndex(
                     x: Double(frame.midX),
@@ -720,7 +715,7 @@ final class TypewriterMetalEngine {
             geo: .box, mat: Mat.highlight.rawValue))
         hi.pos = SIMD3(-0.32, 0, 0.54)
         hi.scale = SIMD3(0.18, 0.98, 0.14)
-        hi.alpha = 0.65
+        hi.alpha = 0.50
         let edge = bar.add(MetalNode(
             geo: .box, mat: Mat.edge.rawValue))
         edge.pos = SIMD3(0.37, 0, 0.54)
@@ -775,60 +770,47 @@ final class TypewriterMetalEngine {
             hingeY: Double(layout.hingeY))
 
         // Slots first (behind everything):
-        // capsule-shaped round slots with a
-        // flat-width top, not pure ellipses
-        // (user 2027-01-01): 7 wide, 20 tall,
-        // top anchored as before. Box plus
-        // two end discs per slot/rim, same
-        // back-plane perspective comp.
+        // narrow dark vertical slots like the
+        // reference photo (user 2027-01-01:
+        // only the slot changes, layout and
+        // rod heads untouched): 5.8 wide,
+        // 20 tall, top anchored as before.
         let slotH = layout.stripTopY
             - layout.slotTopY + 4.7
-        func capsule(
-            cx: CGFloat, z: Float,
-            halfW: Float, halfH: Float,
-            mat: Mat
-        ) {
-            let group = root.add(MetalNode())
-            group.pos = SIMD3(
-                backX(cx, z: z),
-                wy(layout.slotTopY + slotH / 2),
-                z)
-            let f = backFactor(z: z)
-            group.scale = SIMD3(f, f, 1)
-            let body = group.add(
-                MetalNode(geo: .box,
-                          mat: mat.rawValue))
-            body.scale = SIMD3(
-                halfW, halfH - halfW, 1)
-            // Unlit flat: discAA alpha falls
-            // off by local radius and would
-            // fade the box sides; the end
-            // discs keep discAA edge AA.
-            body.shade = .unlit
-            for sy: Float in [-1, 1] {
-                let cap = group.add(
-                    MetalNode(geo: .disc,
-                              mat: mat.rawValue))
-                cap.pos = SIMD3(
-                    0, sy * (halfH - halfW), 0)
-                cap.scale = SIMD3(
-                    halfW, halfW, 1)
-                cap.shade = .discAA
-            }
-        }
         for cx in stripCenters {
-            // Machined steel rim just behind
-            // the slot, then the slot itself
-            // well behind the pressed head
-            // (press-in arc reaches z~-11).
-            capsule(cx: cx, z: -12.5,
-                    halfW: 4.1,
-                    halfH: Float(slotH / 2) + 0.6,
-                    mat: .slotRim)
-            capsule(cx: cx, z: -12,
-                    halfW: 3.5,
-                    halfH: Float(slotH / 2),
-                    mat: .slot)
+            // Machined steel rim just behind the
+            // slot disc: separates hole from body
+            // in both modes (charcoal at night).
+            let rim = root.add(
+                MetalNode(geo: .disc,
+                          mat: Mat.slotRim.rawValue))
+            // Slot plane well behind the
+            // pressed head (press-in arc
+            // reaches z~-11): at -6 the
+            // opaque slot disc painter-covered
+            // the sinking head, so by day the
+            // top rod vanished into the hole
+            // instead of visibly sinking
+            // (night contrast masked it).
+            rim.pos = SIMD3(
+                backX(cx, z: -12.5),
+                wy(layout.slotTopY + slotH / 2),
+                -12.5)
+            rim.scale = SIMD3(
+                3.5, Float(slotH / 2) + 0.6, 1)
+                * backFactor(z: -12.5)
+            rim.shade = .discAA
+            let slot = root.add(
+                MetalNode(geo: .disc,
+                          mat: Mat.slot.rawValue))
+            slot.pos = SIMD3(
+                backX(cx, z: -12),
+                wy(layout.slotTopY + slotH / 2),
+                -12)
+            slot.scale = SIMD3(
+                2.9, Float(slotH / 2), 1)
+                * backFactor(z: -12)
+            slot.shade = .discAA
             // Soft shadow strip on the back
             // plane; position/length/tilt
             // set by applyStrip's physical
@@ -911,7 +893,7 @@ final class TypewriterMetalEngine {
                     Float(Double(layout.pivotY)
                           - top.y) - hingeLocalY - 3.5,
                     0)
-                head.scale = SIMD3(2.2, 2.4, 1.1)
+                head.scale = SIMD3(2.2, 4.0, 1.1)
             }
             addHinge(to: node, y: hingeLocalY)
             let collar = node.add(

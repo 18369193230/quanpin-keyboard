@@ -101,8 +101,8 @@ enum KeyStyle {
                              green: 0.535,
                              blue: 0.565,
                              alpha: 1))
-            : UIColor(red: 0.48, green: 0.495,
-                      blue: 0.52, alpha: 1)
+            : UIColor(red: 0.32, green: 0.335,
+                      blue: 0.36, alpha: 1)
     }
     static var metalLightColor: UIColor {
         darkMode
@@ -134,8 +134,8 @@ enum KeyStyle {
         darkMode
             ? UIColor(red: 0.50, green: 0.52,
                       blue: 0.55, alpha: 1)
-            : UIColor(red: 0.48, green: 0.495,
-                      blue: 0.52, alpha: 1)
+            : UIColor(red: 0.32, green: 0.335,
+                      blue: 0.36, alpha: 1)
     }
     /// Rod cylinder shading (user 2026-12-31:
     /// linkage must read as metal): a bright
@@ -147,8 +147,8 @@ enum KeyStyle {
         darkMode
             ? UIColor(red: 0.68, green: 0.70,
                       blue: 0.74, alpha: 0.50)
-            : UIColor(red: 0.85, green: 0.87,
-                      blue: 0.90, alpha: 0.55)
+            : UIColor(red: 0.75, green: 0.77,
+                      blue: 0.80, alpha: 0.55)
     }
     static var rodEdgeColor: UIColor {
         darkMode
@@ -240,8 +240,8 @@ enum KeyStyle {
         darkMode
             ? UIColor(red: 0.52, green: 0.545,
                       blue: 0.58, alpha: 1)
-            : UIColor(red: 0.48, green: 0.495,
-                      blue: 0.52, alpha: 1)
+            : UIColor(red: 0.32, green: 0.335,
+                      blue: 0.36, alpha: 1)
     }
     static var glyphColor: UIColor {
         themed("glyph", darkMode
@@ -481,20 +481,19 @@ final class TypewriterCapLayer: CAShapeLayer {
         // row pitch only ~5pt more, caps nearly
         // touch. Old height-4 cap floated in a
         // 51pt row pitch -- the device/preview gap.
-        // Keys enlarged (user 2026-12-31
-        // +4, 2027-01-01 bigger still):
-        // +7pt diameter/height over pack
-        // params, touch cell unchanged;
-        // caps nearly touch, slight visual
-        // crowding over the rods is fine.
+        // Keys enlarged a touch (user
+        // 2026-12-31): +4pt diameter/height,
+        // touch cell unchanged. (1.0.154
+        // bigger caps reverted 2027-01-01:
+        // typewriter style back to 1.0.153.)
         let grow = KeyStyle.param("capGrow", 0)
-            - KeyStyle.param("capShrink", 2) + 7
-        let height = min(bounds.height + 5,
-                         KeyStyle.param("capHeight", 36) + 7)
+            - KeyStyle.param("capShrink", 2) + 4
+        let height = min(bounds.height + 2,
+                         KeyStyle.param("capHeight", 36) + 4)
         let rect: CGRect
         if !forceCapsule,
            bounds.width <= bounds.height * 1.15 {
-            let d = min(bounds.height + 5,
+            let d = min(bounds.height + 2,
                         bounds.width + grow)
             rect = CGRect(x: bounds.midX - d / 2,
                           y: bounds.midY - d / 2,
@@ -822,11 +821,8 @@ final class TypewriterMechanismView: UIView {
             // Anchored absolute (pre-shift
             // derived values): keys moved
             // down 12, heads/holes do not.
-            // Rods a touch taller (user
-            // 2027-01-01): heads and slots
-            // up 4 together.
-            stripTopY = 26
-            slotTopY = 10.7
+            stripTopY = 30
+            slotTopY = 14.7
         }
         // Row pitch scales the key stem length
         // (about one row, never past the shaft).
@@ -972,9 +968,9 @@ final class TypewriterMechanismView: UIView {
             let cx = CGFloat(center)
             let slot = UIBezierPath(
                 roundedRect: CGRect(
-                    x: cx - 3.5, y: slotTopY,
-                    width: 7, height: slotH),
-                cornerRadius: 3.5)
+                    x: cx - 2.9, y: slotTopY,
+                    width: 5.8, height: slotH),
+                cornerRadius: 2.9)
             (KeyStyle.darkMode
                 ? UIColor(red: 0.08, green: 0.085,
                           blue: 0.095, alpha: 1)
