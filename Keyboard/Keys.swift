@@ -208,10 +208,18 @@ enum KeyStyle {
     }
     /// Geometry param from the theme pack, else the
     /// built-in default (preview geometry).
+    /// Pack param with night variant: a pack
+    /// may carry "<name>Dark" to tune night
+    /// separately by push (user 2027-01-01:
+    /// night slot lower). Missing Dark key
+    /// falls back to the day value.
     static func param(_ name: String,
                       _ fallback: CGFloat) -> CGFloat {
-        guard let v = palette?.params?[name],
-              ThemePack.paramValid(v)
+        let params = palette?.params
+        let v = (darkMode
+            ? params?[name + "Dark"] : nil)
+            ?? params?[name]
+        guard let v, ThemePack.paramValid(v)
         else { return fallback }
         return CGFloat(v)
     }
