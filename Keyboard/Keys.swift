@@ -101,8 +101,8 @@ enum KeyStyle {
                              green: 0.535,
                              blue: 0.565,
                              alpha: 1))
-            : UIColor(red: 0.32, green: 0.335,
-                      blue: 0.36, alpha: 1)
+            : UIColor(red: 0.48, green: 0.495,
+                      blue: 0.52, alpha: 1)
     }
     static var metalLightColor: UIColor {
         darkMode
@@ -134,8 +134,8 @@ enum KeyStyle {
         darkMode
             ? UIColor(red: 0.50, green: 0.52,
                       blue: 0.55, alpha: 1)
-            : UIColor(red: 0.32, green: 0.335,
-                      blue: 0.36, alpha: 1)
+            : UIColor(red: 0.48, green: 0.495,
+                      blue: 0.52, alpha: 1)
     }
     /// Rod cylinder shading (user 2026-12-31:
     /// linkage must read as metal): a bright
@@ -240,8 +240,8 @@ enum KeyStyle {
         darkMode
             ? UIColor(red: 0.52, green: 0.545,
                       blue: 0.58, alpha: 1)
-            : UIColor(red: 0.32, green: 0.335,
-                      blue: 0.36, alpha: 1)
+            : UIColor(red: 0.48, green: 0.495,
+                      blue: 0.52, alpha: 1)
     }
     static var glyphColor: UIColor {
         themed("glyph", darkMode
@@ -963,14 +963,14 @@ final class TypewriterMechanismView: UIView {
         // heads, reference-photo style (user
         // 2027-01-01: only the slot changes):
         // 5.8 wide, 20 tall, top anchored.
-        let slotH = stripTopY - slotTopY + 4.7
+        let slotH = stripTopY - slotTopY + 8.7
         for center in centers {
             let cx = CGFloat(center)
             let slot = UIBezierPath(
                 roundedRect: CGRect(
-                    x: cx - 2.9, y: slotTopY,
-                    width: 5.8, height: slotH),
-                cornerRadius: 2.9)
+                    x: cx - 4.5, y: slotTopY,
+                    width: 9, height: slotH),
+                cornerRadius: 4.5)
             (KeyStyle.darkMode
                 ? UIColor(red: 0.08, green: 0.085,
                           blue: 0.095, alpha: 1)

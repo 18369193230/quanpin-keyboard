@@ -776,7 +776,7 @@ final class TypewriterMetalEngine {
         // rod heads untouched): 5.8 wide,
         // 20 tall, top anchored as before.
         let slotH = layout.stripTopY
-            - layout.slotTopY + 4.7
+            - layout.slotTopY + 8.7
         for cx in stripCenters {
             // Machined steel rim just behind the
             // slot disc: separates hole from body
@@ -797,7 +797,7 @@ final class TypewriterMetalEngine {
                 wy(layout.slotTopY + slotH / 2),
                 -12.5)
             rim.scale = SIMD3(
-                3.5, Float(slotH / 2) + 0.6, 1)
+                5.1, Float(slotH / 2) + 0.6, 1)
                 * backFactor(z: -12.5)
             rim.shade = .discAA
             let slot = root.add(
@@ -808,7 +808,7 @@ final class TypewriterMetalEngine {
                 wy(layout.slotTopY + slotH / 2),
                 -12)
             slot.scale = SIMD3(
-                2.9, Float(slotH / 2), 1)
+                4.5, Float(slotH / 2), 1)
                 * backFactor(z: -12)
             slot.shade = .discAA
             // Soft shadow strip on the back
