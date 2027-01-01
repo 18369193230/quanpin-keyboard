@@ -39,6 +39,14 @@ import simd
 /// the glass, brightest at the bulb, steep
 /// falloff contained in the key, no rim
 /// ring in any state (user 2026-12-31).
+/// Day frost keys (~15%, same seed roll
+/// as the 2D frost cracks) carry a real
+/// shard layer: thin ice-glass fragments
+/// with gaps between them on the cap face;
+/// press shatters them outward tumbling
+/// under gravity, release regrows the
+/// layer over ~0.8s (user 2027-01-01:
+/// real shatter, not drawn cracks).
 /// Light spills onto the side of each
 /// neighbour facing the source, back
 /// side dark; neighbours do not light
@@ -96,6 +104,15 @@ final class ChristmasSceneView: UIView {
         var bulbMatIds: [Int] = []
         var bulbColors: [SIMD4<Float>] = []
         var washes: [SIMD4<Float>] = []
+        // Frost shard layer (day only):
+        // base transform + fly-out vector
+        // per fragment, tick-animated.
+        var shards: [(node: MetalNode,
+                      pos: SIMD3<Float>,
+                      scale: SIMD3<Float>,
+                      rotZ: Float,
+                      vel: SIMD3<Float>,
+                      spin: Float)] = []
     }
     private var entries: [ObjectIdentifier: Entry] = [:]
     private var pressedKeys: Set<ObjectIdentifier> = []
@@ -103,6 +120,8 @@ final class ChristmasSceneView: UIView {
     private var releaseTime:
         [ObjectIdentifier: CFTimeInterval] = [:]
     private var burstCount: [ObjectIdentifier: Int] = [:]
+    private var pressTime:
+        [ObjectIdentifier: CFTimeInterval] = [:]
 
     private struct ParticleState {
         var node: MetalNode
@@ -163,6 +182,7 @@ final class ChristmasSceneView: UIView {
         case melt = 4
         case flake = 5, flakeShade = 6
         case snowShade = 7
+        case frost = 8
         // Per-key halo materials start here;
         // whole-key glow gets its own range
         // so it can run desaturated while
@@ -303,6 +323,7 @@ final class ChristmasSceneView: UIView {
                 pressedKeys = []
                 pileScale = [:]
                 releaseTime = [:]
+                pressTime = [:]
                 setSuppression(false)
             },
             onChanged: { [weak self] in
@@ -472,6 +493,11 @@ final class ChristmasSceneView: UIView {
             (.flake, dark
                 ? SIMD4(1, 0.93, 0.84, 1)
                 : SIMD4(1, 1, 1, 1), 0.2, 10),
+            // Ice-glass shards: pale blue,
+            // translucent, hard specular so
+            // edges flash as they tumble.
+            (.frost, SIMD4(0.78, 0.90, 1, 1),
+             1.8, 120),
             (.flakeShade, dark
                 ? SIMD4(0.82, 0.75, 0.66, 1)
                 : SIMD4(0.70, 0.81, 0.95, 1),
@@ -630,6 +656,102 @@ final class ChristmasSceneView: UIView {
                 }
             }
 
+            // Frost shard layer: same seed
+            // roll as 2D frost (seed ^
+            // 0xF2057C4AC15EED, <0.15), same
+            // corner origin, so exactly the
+            // keys that had drawn cracks get
+            // real fragments. Day only (snow
+            // decor shows by day; night has
+            // no frost). 12 shards per key,
+            // ~5 keys => ~60 instances,
+            // counted in the static budget.
+            if snowOn && !dark {
+                var frostRng = ChristmasMath.RNG(
+                    state: seed ^ 0xF2057C4AC15EED)
+                if frostRng.next() < 0.15 {
+                    let corner = Int(
+                        frostRng.next() * 4)
+                    let ox = corner % 2 == 0
+                        ? frame.minX + 3
+                        : frame.maxX - 3
+                    let oy = corner < 2
+                        ? frame.minY + 3
+                        : frame.maxY - 3
+                    let inward = atan2(
+                        Double(frame.midY - oy),
+                        Double(frame.midX - ox))
+                    let reach = Double(min(
+                        frame.width,
+                        frame.height))
+                        * frostRng.range(0.75, 1.05)
+                    for i in 0..<12 {
+                        let branch = Double(i % 4)
+                            / 3 - 0.5
+                        let t = 0.18 + 0.82
+                            * Double(i / 4) / 2
+                            + frostRng.range(
+                                -0.06, 0.06)
+                        let angle = inward
+                            + branch * 1.15
+                            + frostRng.range(
+                                -0.15, 0.15)
+                        let px = ox + CGFloat(
+                            cos(angle) * reach * t)
+                        let py = oy + CGFloat(
+                            sin(angle) * reach * t)
+                        let node = renderer.root
+                            .add(MetalNode(
+                                geo: .box,
+                                mat: Mat.frost
+                                    .rawValue))
+                        let pos = SIMD3<Float>(
+                            wx(min(max(px,
+                                frame.minX + 3),
+                                frame.maxX - 3)),
+                            wy(min(max(py,
+                                frame.minY + 3),
+                                frame.maxY - 3)),
+                            9)
+                        let scale = SIMD3<Float>(
+                            Float(frostRng.range(
+                                2.2, 4.2)),
+                            Float(frostRng.range(
+                                1.4, 2.8)),
+                            0.45)
+                        let rotZ = Float(angle)
+                            + Float(frostRng.range(
+                                -0.5, 0.5))
+                        node.pos = pos
+                        node.scale = scale
+                        node.eulerZ = rotZ
+                        node.alpha = 0.55
+                        node.shade = .wetSnow
+                        node.shadePhase =
+                            Float(i) * 0.9
+                        // Fly-out: away from the
+                        // crack origin, up and
+                        // toward viewer.
+                        let speed = Float(
+                            frostRng.range(26, 58))
+                        let vel = SIMD3<Float>(
+                            Float(cos(angle))
+                                * speed,
+                            Float(-sin(angle))
+                                * speed * 0.7
+                                + Float(frostRng
+                                    .range(18, 42)),
+                            Float(frostRng.range(
+                                8, 26)))
+                        entry.shards.append((
+                            node, pos, scale, rotZ,
+                            vel,
+                            Float(frostRng.range(
+                                -7, 7))))
+                    }
+                }
+            }
+
             if bulbOn {
               let bulbCount = ChristmasMath
                 .bulbCount(title: title)
@@ -753,10 +875,13 @@ final class ChristmasSceneView: UIView {
         // frame, so this is a hard budget).
         let staticCount = renderer.root.children
             .filter { $0.geo != nil }.count
+        // Christmas ceiling stays 768 even
+        // though the renderer ceiling rose
+        // for the typewriter scene.
         let budget = ChristmasMath.snowfallBudget(
             staticCount: staticCount,
-            ceiling: MetalSceneRenderer
-                .maxInstances)
+            ceiling: min(768, MetalSceneRenderer
+                .maxInstances))
 
         // Falling decor: three depth lanes
         // of soft discs flipping about their
@@ -914,6 +1039,7 @@ final class ChristmasSceneView: UIView {
             guard pressedKeys.insert(id).inserted
             else { return }
             releaseTime[id] = nil
+            pressTime[id] = CACurrentMediaTime()
             firePress(id: id, frame: frame)
         } else {
             guard pressedKeys.remove(id) != nil
@@ -1348,6 +1474,80 @@ final class ChristmasSceneView: UIView {
                     drip.alpha = Float(cycle.alpha)
                         * (pressedKeys.contains(id)
                             ? 0.3 : 1)
+                }
+            }
+
+            // Frost shards: press shatters
+            // (fly out, tumble, gravity,
+            // fade over 0.55s, gone while
+            // held); release regrows over
+            // 0.8s (fragments settle back
+            // and fade in, never snap).
+            if !entry.shards.isEmpty {
+                if pressedKeys.contains(id),
+                   let start = pressTime[id] {
+                    let age = Float(now - start)
+                    if age < 0.55 { active = true }
+                    let fade = max(
+                        0, 1 - age / 0.55)
+                    for shard in entry.shards {
+                        shard.node.pos = SIMD3(
+                            shard.pos.x
+                                + shard.vel.x * age,
+                            shard.pos.y
+                                + shard.vel.y * age
+                                - 130 * age * age,
+                            shard.pos.z
+                                + shard.vel.z * age)
+                        shard.node.eulerX =
+                            shard.spin * age
+                        shard.node.eulerZ =
+                            shard.rotZ
+                            + shard.spin * 0.6 * age
+                        shard.node.scale =
+                            shard.scale
+                        shard.node.alpha =
+                            0.55 * fade
+                    }
+                } else if let released =
+                    releaseTime[id] {
+                    let u = min(max(
+                        (now - released) / 0.8,
+                        0), 1)
+                    if u < 1 { active = true }
+                    let ease = Float(
+                        u * u * (3 - 2 * u))
+                    for shard in entry.shards {
+                        shard.node.pos = SIMD3(
+                            shard.pos.x
+                                + shard.vel.x
+                                    * 0.05
+                                    * (1 - ease),
+                            shard.pos.y
+                                + shard.vel.y
+                                    * 0.05
+                                    * (1 - ease),
+                            shard.pos.z)
+                        shard.node.eulerX =
+                            shard.spin * 0.4
+                                * (1 - ease)
+                        shard.node.eulerZ =
+                            shard.rotZ
+                            + shard.spin * 0.25
+                                * (1 - ease)
+                        let grow = 0.55
+                            + 0.45 * ease
+                        shard.node.scale = SIMD3(
+                            shard.scale.x * grow,
+                            shard.scale.y * grow,
+                            shard.scale.z)
+                        shard.node.alpha =
+                            0.55 * ease
+                    }
+                    if u >= 1,
+                       entry.mounds.isEmpty {
+                        releaseTime[id] = nil
+                    }
                 }
             }
         }

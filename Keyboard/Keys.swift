@@ -2906,7 +2906,12 @@ enum ThemeDecorRenderer {
         // 2026-12-31): ~15% of keys in the
         // daytime snow theme, seeded per key
         // so the same keys stay cracked.
-        if let snow = KeyStyle.decor("snow"),
+        // 3D scene up: real shard layer
+        // replaces drawn cracks (user
+        // 2027-01-01); 2D frost is fallback
+        // only when 3D is unavailable.
+        if !suppressSnowGlow,
+           let snow = KeyStyle.decor("snow"),
            snow.showsIn(dark: dark, defaultMode: 0) {
             var frostRng = RNG(
                 state: seed ^ 0xF2057C4AC15EED)
