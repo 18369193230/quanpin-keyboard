@@ -14,16 +14,17 @@ final class NineGridReturnBlock: UIView {
         didSet { setNeedsLayout() }
     }
     private let shape = CAShapeLayer()
-    /// Same Liquid Glass backing as every other key
-    /// (KeyButton.glassView), masked to the L path.
-    /// Without it the cap was only the translucent
-    /// function fill (white 9% in dark mode), which
-    /// vanished against the dark backdrop leaving
-    /// bare ↵/换行 glyphs (device screenshot
-    /// 2026-12-29); normal keys read through glass,
-    /// not through their fill.
-    private let glassView = makeGlassView()
-    private let glassMask = CAShapeLayer()
+    /// Same Liquid Glass backing as every other
+    /// key (KeyButton.glassView), one piece per
+    /// segment exactly like a normal key. A
+    /// single glass masked to the L path rendered
+    /// nothing (the effect dies under a layer
+    /// mask), leaving bare ↵/换行 glyphs in decor
+    /// themes (device screenshots 2026-12-29,
+    /// 2027-01-02); solid fill instead was
+    /// rejected for not matching the other keys.
+    private let glassVertical = makeGlassView()
+    private let glassBottom = makeGlassView()
     /// Press mask: segments are chromeHidden, so
     /// neither draws its own highlight; the L
     /// shape swaps fill while either segment is
@@ -39,10 +40,8 @@ final class NineGridReturnBlock: UIView {
         shape.shadowOffset = CGSize(width: 0, height: 1.5)
         shape.shadowRadius = 0.5
         layer.insertSublayer(shape, at: 0)
-        if let glassView {
-            glassView.layer.cornerRadius = 0
-            glassView.layer.mask = glassMask
-            addSubview(glassView)
+        for glass in [glassVertical, glassBottom] {
+            if let glass { addSubview(glass) }
         }
         KeyStyle.addPressObserver(
             owner: ObjectIdentifier(self)
@@ -143,17 +142,11 @@ final class NineGridReturnBlock: UIView {
                 .resolvedColor(with: traitCollection)
                 .cgColor
             : KeyStyle.hasDecor
-            // Solid cap fill, not the thinned tint
-            // normal keys use: their cap reads
-            // through the Liquid Glass, but the
-            // glass effect dies under this block's
-            // L mask (backdrop sampling breaks), so
-            // tint-over-body vanished (2027-01-02,
-            // still bare after the alpha fix).
-            ? KeyStyle.capColor.withAlphaComponent(0.92)
+            ? KeyStyle.capColor.withAlphaComponent(
+                KeyStyle.glassCapAlpha)
                 .resolvedColor(with: traitCollection)
                 .cgColor
-            : glassView != nil
+            : glassVertical != nil
             ? UIColor.clear.cgColor
             : (KeyStyle.backgroundActive
                 ? fillColor.withAlphaComponent(0.25)
@@ -167,13 +160,25 @@ final class NineGridReturnBlock: UIView {
                       alpha: KeyStyle.borderAlpha).cgColor
         shape.shadowOpacity = KeyStyle.themedCap
             ? 0.35 : KeyStyle.shadowOpacity
-        if let glassView {
-            glassView.frame = bounds
-            glassView.alpha = KeyStyle.themedCap
-                || KeyStyle.hasDecor
-                ? 0 : KeyStyle.glassAlpha
-            glassMask.frame = bounds
-            glassMask.path = path.cgPath
+        // Per-segment glass, frames exactly the
+        // segment rects like a normal key's; the
+        // vertical piece stretches over the row
+        // gap so the L reads continuous, with the
+        // tinted L shape beneath bridging corners.
+        let glassAlpha = KeyStyle.themedCap
+            ? 0 : (KeyStyle.overlayDecor
+                ? KeyStyle.christmasGlassAlpha
+                : KeyStyle.glassAlpha)
+        if let glassVertical {
+            glassVertical.frame = CGRect(
+                x: v.minX, y: v.minY,
+                width: v.width,
+                height: b.minY - v.minY)
+            glassVertical.alpha = glassAlpha
+        }
+        if let glassBottom {
+            glassBottom.frame = b
+            glassBottom.alpha = glassAlpha
         }
     }
 }
