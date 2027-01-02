@@ -77,6 +77,11 @@ final class NineGridReturnBlock: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        // Segment frames must be final before the
+        // L path is derived from them; the block's
+        // own bounds can settle a pass earlier and
+        // never change again.
+        for sub in subviews { sub.layoutIfNeeded() }
         guard let verticalSegment, let bottomSegment
         else { return }
         let v = verticalSegment.convert(
@@ -138,8 +143,14 @@ final class NineGridReturnBlock: UIView {
                 .resolvedColor(with: traitCollection)
                 .cgColor
             : KeyStyle.hasDecor
-            ? KeyStyle.capColor.withAlphaComponent(
-                KeyStyle.glassCapAlpha)
+            // Solid cap fill, not the thinned tint
+            // normal keys use: their cap reads
+            // through the Liquid Glass, but the
+            // glass effect dies under this block's
+            // L mask (backdrop sampling breaks), so
+            // tint-over-body vanished (2027-01-02,
+            // still bare after the alpha fix).
+            ? KeyStyle.capColor.withAlphaComponent(0.92)
                 .resolvedColor(with: traitCollection)
                 .cgColor
             : glassView != nil
@@ -159,9 +170,8 @@ final class NineGridReturnBlock: UIView {
         if let glassView {
             glassView.frame = bounds
             glassView.alpha = KeyStyle.themedCap
-                ? 0 : (KeyStyle.overlayDecor
-                    ? KeyStyle.christmasGlassAlpha
-                    : KeyStyle.glassAlpha)
+                || KeyStyle.hasDecor
+                ? 0 : KeyStyle.glassAlpha
             glassMask.frame = bounds
             glassMask.path = path.cgPath
         }
