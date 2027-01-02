@@ -47,6 +47,28 @@ final class ThemeTests: XCTestCase {
                 .staggerOffset(row: 2), 0)
     }
 
+    func testSoundSpec_validation() throws {
+        let json = """
+        {"id":"selectric","name":"球","version":"1",
+         "mechanism":"scene","format":2,
+         "palette":{"body":"#E8E2D4"},
+         "sound":{"type":"typeball","volume":0.6}}
+        """
+        let pack = try JSONDecoder().decode(
+            ThemePack.self, from: Data(json.utf8))
+        XCTAssertTrue(pack.isValid)
+        XCTAssertEqual(pack.sound?.type, "typeball")
+        XCTAssertEqual(pack.sound?.level, 0.6)
+        XCTAssertFalse(ThemeSoundSpec(
+            type: "bad type!", volume: 0.5).isValid)
+        XCTAssertFalse(ThemeSoundSpec(
+            type: "bell", volume: 2).isValid)
+        // Unknown future type: valid, silent
+        // until the app knows it.
+        XCTAssertTrue(ThemeSoundSpec(
+            type: "mech-blue", volume: nil).isValid)
+    }
+
     func testThemePack_decodeAndValidate() throws {
         let json = """
         {"id":"typewriter-blue","name":"蓝",

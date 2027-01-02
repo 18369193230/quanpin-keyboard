@@ -68,6 +68,17 @@ struct ThemePack: Codable, Equatable {
     /// themes ship by push, no app update. Old
     /// packs without decor decode as nil.
     var decor: [ThemeDecor]?
+    /// Key-press sound declaration (generic
+    /// layer): type picks a synthesised
+    /// sample in the app ("typeball" clack,
+    /// "typewriter" strike, "bell" soft
+    /// bell; future mechanical-switch types
+    /// land here by push once the app knows
+    /// them), volume 0...1 (0/absent = off).
+    /// Unknown types stay valid and silent,
+    /// so a pack pushed ahead of the app
+    /// never half-renders.
+    var sound: ThemeSoundSpec? = nil
 
     var isValid: Bool {
         ThemeStore.isValidID(id)
@@ -84,6 +95,7 @@ struct ThemePack: Codable, Equatable {
             && (decor?.count ?? 0) <= 16
             && (cap?.isValid ?? true)
             && (scene?.isValid ?? true)
+            && (sound?.isValid ?? true)
     }
 
     /// Keycap style the generic layer applies:
@@ -255,6 +267,26 @@ struct ThemeDecor: Codable, Equatable {
         default: return true
         }
     }
+}
+
+/// Key-press sound: type + volume, pack
+/// controlled. See ThemePack.sound.
+struct ThemeSoundSpec: Codable, Equatable {
+    let type: String
+    var volume: Double? = nil
+
+    var isValid: Bool {
+        !type.isEmpty && type.count <= 32
+            && type.allSatisfy {
+                $0.isLetter || $0.isNumber
+                    || $0 == "-"
+            }
+            && (volume.map {
+                $0.isFinite && $0 >= 0 && $0 <= 1
+            } ?? true)
+    }
+    /// Effective volume; absent = moderate.
+    var level: Double { volume ?? 0.5 }
 }
 
 /// Keycap style: shape picks the cap
@@ -946,6 +978,8 @@ enum ThemeStore {
                 params: ["serif": 1,
                          "deleteCapsule": 1])
             pack.scene = .bandLinkage
+            pack.sound = ThemeSoundSpec(
+                type: "typewriter", volume: 0.55)
             return pack
         default:
             return nil

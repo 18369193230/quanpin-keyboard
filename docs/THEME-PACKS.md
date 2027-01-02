@@ -37,7 +37,8 @@ App 里只有一个通用解释器（`Keyboard/ThemeScene.swift`）+ 共享 Meta
         "params": { "radius": 26, "cols": 11 } }
     ]
   },
-  "decor": [ ]
+  "decor": [ ],
+  "sound": { "type": "typeball", "volume": 0.6 }
 }
 ```
 
@@ -63,6 +64,10 @@ App 里只有一个通用解释器（`Keyboard/ThemeScene.swift`）+ 共享 Meta
 | `glass` | 系统液态玻璃，palette 换色（圣诞/默认） |
 
 cap params：capCorner、capInsetX/Y（square）、serif（衬线字形）、deleteCapsule、rowStagger（每行键帽视觉横移 pt、累进、钳 ±12，只移键帽与字、触控不动）、capGlow/capGlowPressed/capGlowRadius（键帽光晕不透明度/按下不透明度/半径，颜色 palette `capGlow`/`capGlowDark`，0=关）；几何共用包 params 的 capGrow/capShrink/capHeight/capHeightExtra/capsuleWidthRatio/capsuleInsetX/ringInset/faceInset/faceGrad*/wallOffset/shadow*/pressScale/pressDrop/pressDuration/release*。触控几何永不随主题变。
+
+### sound 按键音
+
+`sound: {type, volume}`：type 选 App 内合成样本（`typeball` 球撞纸咔哒、`typewriter` 机械敲击、`bell` 轻铃铛；机械轴等新类型 App 加一次、以后换声走推送），volume 0–1（0/缺省字段=关，缺省 volume=0.5）。未知 type 合法但静音。播放走 ambient 会话：跟随静音开关、与其它音频混音、不抢会话；样本运行时一次合成、播放器池复用，每键零分配。
 
 ### scene 场景
 

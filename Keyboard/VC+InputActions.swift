@@ -5,7 +5,11 @@ extension KeyboardViewController {
     // MARK: - Input actions
 
     func feedback(scale: Double = 1) {
-        guard hasFullAccess, hapticIntensity > 0.01 else { return }
+        guard hasFullAccess else { return }
+        // Theme key sound (pack-declared;
+        // silent when the pack declares none).
+        ThemeSound.play(spec: KeyStyle.palette?.sound)
+        guard hapticIntensity > 0.01 else { return }
         hapticGenerator.impactOccurred(
             intensity: CGFloat(min(1, hapticIntensity * scale)))
         hapticGenerator.prepare()
