@@ -1,0 +1,145 @@
+{
+ "id": "selectric",
+ "name": "球型打字机",
+ "version": "2027.01.02.0",
+ "subtitle": "IBM Selectric 球头 · 方键帽",
+ "mechanism": "scene",
+ "format": 2,
+ "palette": {
+  "body": "#E8E2D4",
+  "bodyDark": "#23211C",
+  "cap": "#F4EFE2",
+  "capDark": "#2E2B24",
+  "capPressed": "#E0D8C2",
+  "capPressedDark": "#1C1A15",
+  "glyph": "#22201A",
+  "glyphDark": "#E8DFC8",
+  "metal": "#B9BCBF",
+  "metalDark": "#858890",
+  "metalLight": "#E0E3E6",
+  "metalLightDark": "#EBEDF0",
+  "ringShade": "#8A8578",
+  "ringShadeDark": "#3A372E",
+  "ringEdge": "#55524A",
+  "ringEdgeDark": "#171612",
+  "wall": "#3A372E",
+  "delete": "#B03A2E",
+  "deleteDark": "#7E241C",
+  "ball": "#1C1C1E",
+  "ballDark": "#101012",
+  "rail": "#9A9C9E",
+  "railDark": "#6E7073"
+ },
+ "params": {
+  "topInset": 64,
+  "topInsetMin": 64,
+  "bottomInset": 12,
+  "bottomInsetMax": 12,
+  "rowSpacing": 8
+ },
+ "cap": {
+  "shape": "square",
+  "params": {
+   "capCorner": 6,
+   "serif": 1,
+   "deleteCapsule": 0
+  }
+ },
+ "scene": {
+  "layer": "under",
+  "probe": "selectric3d",
+  "params": {
+   "falling": 0,
+   "ambientDay": 0.5,
+   "keyDay": 0.9,
+   "ambientNight": 0.3,
+   "keyNight": 1.1
+  },
+  "materials": [
+   {
+    "name": "ball",
+    "color": "ball",
+    "fallback": "#1C1C1E",
+    "fallbackDark": "#101012",
+    "spec": 0.7,
+    "specNight": 0.8,
+    "exponent": 60,
+    "exponentNight": 70
+   },
+   {
+    "name": "rail",
+    "color": "rail",
+    "fallback": "#9A9C9E",
+    "fallbackDark": "#6E7073",
+    "spec": 0.8,
+    "exponent": 70
+   },
+   {
+    "name": "glyph",
+    "fallback": "#E8DFC8",
+    "spec": 0,
+    "exponent": 1
+   }
+  ],
+  "elements": [
+   {
+    "type": "typeball",
+    "material": "ball",
+    "glyphs": [
+     "1",
+     "2",
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "0",
+     "Q",
+     "W",
+     "E",
+     "R",
+     "T",
+     "Y",
+     "U",
+     "I",
+     "O",
+     "P",
+     "A",
+     "S",
+     "D",
+     "F",
+     "G",
+     "H",
+     "J",
+     "K",
+     "L",
+     "Z",
+     "X",
+     "C",
+     "V",
+     "B",
+     "N",
+     "M"
+    ],
+    "params": {
+     "radius": 26,
+     "x": 0.5,
+     "y": 34,
+     "cols": 11,
+     "glyphRadius": 2.6,
+     "tiltRange": 0.9,
+     "spinRange": 1.6,
+     "strikeBack": 5,
+     "strikeDrop": 2,
+     "pressDuration": 0.12,
+     "releaseDuration": 0.3,
+     "railRadius": 2,
+     "railWFrac": 0.8,
+     "railZ": -6
+    }
+   }
+  ]
+ }
+}

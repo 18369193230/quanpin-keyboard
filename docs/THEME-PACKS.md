@@ -1,82 +1,118 @@
-# 主题包推送设计（2026-12-30）
+# 主题包推送设计（通用渲染层，2027-01-02 定版）
 
-目标：新主题/新配色不用更新 App，服务器推送即可。
+目标：**所有主题都能通过主题包推送添加，不为新主题改代码发包**（用户 2027-01-02 亲定：「主题应该是通用渲染层」「不止是打字机这一套，是以后所有主题都能通过推送添加」）。
+
+App 里只有一个通用解释器（`Keyboard/ThemeScene.swift`）+ 共享 Metal 渲染器（`Keyboard/MetalScene.swift`）。主题包是一份场景描述：键帽样式（`cap`）+ 材质表 + 元素生成器 + 按键动作。App 只认识元素种类，不认识主题名：打字机连杆、圣诞雪堆彩灯都只是各自包里的一组元素组合。新主题 = 新组合，写 JSON 推服务器即可。只有发明全新元素种类时才发一版包把新生成器装进解释器，之后同类主题全走推送。
 
 ## 通道
+
 - 复用词库 manifest：`https://jtcdm.xyz/shuangpin/manifest.json` 的 `dictionaries` 数组加一条 `kind: "theme-pack"`。词库目录解析会丢弃未知 kind，不会混进词库页。
 - 条目字段与词库行一致（id/name/version/url/sha256/bytes/entries/description），另加可选 `previewBody`/`previewCap`（#RRGGBB，主题页卡片预览底色）。
-- 主题文件是单个 JSON（几百字节），不打包不压缩。
+- 主题文件是单个 JSON，不打包不压缩。服务器路径 `shuangpin/themes/<id>.json`（京东云 `/opt/shuangpin-dict/themes/`，文件权限须 644）。
+- App 主题页点「下载/更新」才安装（显式按钮，不自动下载；下拉可刷新清单）。下载验 sha256 → 解码校验 → 原子写入 App Group `themes/<id>.json`。点卡片切换，重新弹出键盘生效。未经用户批准的主题不得推送。
+- 内置包作地板：已装包版本低于内置时键盘忽略旧包用内置（主题页仍显示可更新）；更高版本推送包覆盖内置。
 
-## 主题 JSON
+## 包格式（format 2）
+
 ```json
 {
-  "id": "typewriter",
-  "name": "复古打字机",
-  "version": "2026.12.30.1",
-  "subtitle": "圆键帽 · 连杆",
-  "mechanism": "typewriter",
-  "palette": {
-    "body": "#E7E8EA", "bodyDark": "#161617",
-    "cap": "#1B1C1E", "capDark": "#1B1C1E",
-    "glyph": "#E8DFC8", "glyphDark": "#E8DFC8",
-    "metal": "#9A9C9E", "rod": "#4A4D50", "wall": "#666666",
-    "delete": "#7E1420"
-  }
+  "id": "selectric", "name": "球型打字机",
+  "version": "2027.01.02.0",
+  "subtitle": "IBM Selectric 球头 · 方键帽",
+  "mechanism": "scene", "format": 2,
+  "palette": { "body": "#E8E2D4", "bodyDark": "#23211C",
+               "cap": "#F4EFE2", "glyph": "#22201A" },
+  "params":  { "topInset": 64, "rowSpacing": 8 },
+  "cap":     { "shape": "square",
+               "params": { "capCorner": 6, "serif": 1 } },
+  "scene": {
+    "layer": "under", "probe": "selectric3d",
+    "params": { "falling": 0, "ambientDay": 0.5 },
+    "materials": [ { "name": "ball", "color": "ball",
+                     "fallback": "#1C1C1E",
+                     "spec": 0.7, "exponent": 60 } ],
+    "elements": [
+      { "type": "typeball", "material": "ball",
+        "glyphs": ["1","2","Q","W"],
+        "params": { "radius": 26, "cols": 11 } }
+    ]
+  },
+  "decor": [ ]
 }
 ```
-- `mechanism` 选内置渲染器：`typewriter`（圆键帽+连杆）/ `glass`（默认键帽换色）。主题包只带数据不带代码；新形状/新动效仍需发版加渲染器。
-- palette 键：body/cap/glyph/metal/rod/holeRod/wall/delete，夜间变体加 `Dark` 后缀，缺失时夜间沿用白天值，未给的键用内置配色。`holeRod` 是机构铆钉/枢轴销的亮钢色。打字机机身白天浅灰、夜间深炭灰（2026-12-31 用户真机判「夜间模式不能是白底」，推翻此前浅机身口径），读包的 `body`/`bodyDark`，包缺 `bodyDark` 时夜间回退内置深炭灰、绝不沿用浅色 `body`；夜间黑帽+铬圈、候选条深底浅字，删除键白天亮红、夜间深红。机构金属钢灰（1.0.142 中间档，2026-12-31 晚用户判白天连杆+顶洞太黑再提亮）：白天杆基色0.52（漫反射渲染约0.68对机身0.91，不重蹈0.71洗白）、顶洞0.26（渲染约0.34，仍读作洞）、槽缘0.38；夜间一律不动。link色读包metal（包值#9A9C9E已高于内置白天底0.52，推包/内置都生效），杆/板/键杆色内置硬编码不读包rod。高光带+深边带carry拉丝感。
-- `params` 几何参数（数字，0–100，缺失用内置预览值）：`rodWidth`/`hairpinStart`/`hairpinSpacing` 已废弃不读（旧包带了忽略）、`topInset`58/`bottomInset`12（2026-12-31 按键整体下移12pt：顶46→58、底预留24→12，键高不变触摸同步，顶杆/孔洞/GH铰链锚定原位杆身拉长，空格双铰链小尺寸0.7、键帽整体放大4pt）、`rowSpacing`8、`capGrow`0/`capShrink`2、`capHeight`36、`shadowOffsetY`4/`shadowRadius`6/`shadowOpacity`32/`shadowOpacityDark`45（键帽投影偏移/模糊半径 pt、不透明度百分比，按下按比例收影）、`wallOffset`1.8（键帽侧壁厚度）。新形状仍需发版。
 
-## 打字机连杆引擎（2026-12-31，用户亲定加引擎）
+完整球头草案见 `docs/examples/selectric.json`（未上服务器；单测 `testSelectricDraft_expressible` 保证格式可表达）。
 
-- `mechanism: typewriter` 的机构是真 3D：自写 Metal 场景（`Keyboard/TypewriterMetal.swift`，实例化单位几何+Blinn 光照）在键帽下层，结构为连杆梳齿版（2026-12-31 用户改定换回，1.0.140 判「有点意思」、1.0.142 定版口径；每键机构新方案已推翻）：17 根竖直扁条在 W–O 带、顶部竖槽孔 11.5×28（2026-12-31 整体上移 1/3 高约 9.3pt、右移 1/4 宽后回一半约 1.45pt；杆头横向跟孔居中、纵向不跟随上移，降回上移前高度，孔比杆头高留余量）、公共横轴藏空格排后、每键键杆+拉杆连最近扁条、各键拉杆全走铰链拐点分段直杆（直下+横连、无斜拐弯，2026-12-31用户定；Q/P、A/L 横段在排间隙内可见，横段高度capBottom+5使下沉全程留在可见间隙内不滑进下一排键帽后（+7时Q联动读作消失，2026-12-31修）；全局审斜杆同日：按下横连两端同高保持水平；全键审计同日晚：底排123/逗号/句号/模式/换行与shift/删除全部建杆驱动最近扁条（底排attach钳pivot-24即三四排间隙），每键按下都有可见顶杆下压，Z/M仍无可见键杆但驱动绑定扁条）、空格双铰链组（2026-12-31 按键下移后放大回全尺寸、钩脚贴键盘下边缘；空格按下双铰链驱动其上方最近两根顶杆下沉弹回）；大写/删除键键杆拉杆走排间隙横段（2026-12-31全键审计补齐，此前无杆）；Z/M 亦无可见键杆拉杆（2026-12-31 去掉 Z-123/M-换行之间那堆垂杆斜拉，按下仍驱动绑定扁条）；扁条为两段直杆、GH 横排处 Q/A 同款铰链（前后耳片+销轴朝前+铆帽，2026-12-31 用户改定，撤旧侧耳横销样式）连接，上段按下绕铰链多转一档；按下扁条压入槽（press-in）+下沉3.5pt、压入角0.038rad（4pt/0.055穿模、2pt/0.028昼夜都看不见Q/P顶杆不动，2026-12-31定中间档，槽孔平面在压入弧之后不穿模；白天Q/P顶杆不动根因是昼光把杆面洗到约0.71灰贴近0.91浅底+槽孔圆盘在绘制序上盖住下沉杆头，夜间0.81对炭底0.12高对比才看得见，2026-12-31修：昼光降ambient/key使杆面约0.58中钢灰、槽孔平面后移至杆头压入面之后杆头下沉可见、槽缘/影alpha走材质表随昼夜切换刷新），按下 0.09s、松手 0.28s 弹簧弹回（跟手口径：首帧同步、targetTimestamp 求值、跑满面板刷新率）。机构永不画到键帽前面，键帽/字形/触控几何不变，落叶/飘雪仍禁。槽孔/槽缘/影条在后平面（z=-12/-12.5/-18）按透视逆因子补偿 x 与尺寸，17 孔逐个与顶杆同源 stripCenters 屏幕居中对齐（此前同 x 建模被透视拉向中心、带边偏约3.5pt，2026-12-31修）；顶杆影条按物理投影运动（用户2026-12-31定：不是加深）：固定光源同渲染器 key light 方向（向光 (-70,110,460)），影端点由杆头压入深度与后平面 z=-18 距离投影（偏移右 70/460·drop、下 110/460·drop），按下影头向杆收近、影条倾斜变长，alpha 不变、松手随杆弹回；2D 回退静态影条取同一光源静止投影偏移（右2.7/下4.3），不随按下。两侧顶杆下压横向偏移（2026-12-31用户判往一边跑）根因是杆头压入z后透视收缩把屏上x拉向中心（带边约3.1pt、中间约0），修法是扁条绕脚倾斜补偿+键杆/拉杆/铰链中心x同口径补偿，下压屏上纯竖直、横向位移归零（影条物理投影运动保留）。按下状态自愈：release被面板切换/隐藏/重建吞掉时，下一次按下先释放残留再重新按下（twRepressHeal计数），引用计数不卡死（P偶发顶杆不动、字母正常，2026-12-31修）。槽孔/槽缘圆盘走 discAA 抗锯齿带（2026-12-31 修白天毛边：24 段圆盘拉椭圆+无 MSAA 锯齿，shader 边缘 smoothstep alpha 带约 0.5pt，Swift 回退源码与 .metal 同步）。
-- 内存：SceneKit 原型真机探针实测增量 +27–32MB（2026-12-31 日志：37.3→69.7MB、37.5→64.5MB，mallocInUse 只涨约 2MB，涨的是框架/GPU/IOSurface），超 >20MB 门，已整套换自写轻量 Metal；1.0.140 真机探针增量仍 +22.8MB（37.0→59.8，iosurface 12.4MB、ca 6.7MB，拆除回 37.1 无泄漏），1.0.141 砍表面类：去掉 depth 纹理改实例 z 画家排序、单实例缓冲+单帧在飞、双 drawable、无 MSAA、无 shadow map；contentsScale 曾降 1.5 省表面，用户真机判主题元素全糊，1.0.142 恢复 2.0（drawableSize 显式钉死 bounds×2），增量预计回升约 3MB；1.0.142 真机探针复测 +23.0/+22.8MB（拆除回落无泄漏），构成审计：drawable 表面约 4–5MB、缓冲 <0.1MB、余约 18MB 为 Metal 固定开销（device/queue/pipeline/驱动+运行时 shader 源码编译前端）。1.0.143 起 shader 预编译（Keyboard/ThemeShaders.metal→扩展包 default.metallib，CI 校验存在，运行时源码编译只作回退）、命令队列封顶 2 缓冲，探针同口径复测对比 +23 基线。圣诞共用同一渲染器同受益。场景仅打字机主题激活时懒建，静止停渲染（动画期间才 CADisplayLink），PerfLog 探针 `typewriter3dBuildStart` / `typewriter3dFirstFrame` / `typewriter3dTeardown` 同名同口径复测。切走主题、内存警告/压力（`trimMemory(full:true)`）完整拆除并抑制重建 60 秒；隐藏拆树场景随之销毁；avail≤56MB、冷却期或 Metal/shader 初始化失败回退 2D 静态绘制（同一连杆梳齿版简化：扁条/槽孔/键杆/拉杆/空格双铰链），参数口径与 3D 一致。
-- 主题包仍只带数据：palette/params 照常驱动 3D 材质颜色与几何参数，包格式不变。
-- 渲染器与场景宿主已抽共享件 `Keyboard/MetalScene.swift`（实例化单位几何+Blinn 管线+静止停渲染；`ThemeSceneHost` 统一懒建/avail 与冷却门/签名重建/探针三点/拆除+60 秒抑制/暂停/键框收集与布局指纹），打字机与圣诞只提供几何+tick+按下响应，不平行再写一套。
+### 兼容规则（旧包/旧 App）
 
-## 圣诞真 3D（2026-12-31，用户拍板）
+- `mechanism` 保留给旧版 App：已有主题的新包仍写旧值（`typewriter`/`glass`），旧版忽略未知 `format/cap/scene` 字段，照旧读 palette/params/decor 渲染，不崩不半渲染。**全新主题写 `mechanism: "scene"`**，旧版安装校验直接拒绝（安全忽略），1.0.164 起可读。
+- 旧包（无 `scene`）在新版上自动合成等价场景：`mechanism: typewriter` → bandStrips+keyLinks+spaceGroups（under 层）；decor 含 snow/bulb → snowPiles+frostShards+bulbGlow+flurry（overDayUnderNight 层，decor 参数原样进元素）。视觉与旧版一致。
+- 未知元素种类/层/键帽形状、颜色非法、参数越界（-1000..1000）、元素 >32、材质 >32 的包安装时拒绝，坏包不替换好包。
 
-- decor 含 `snow`/`bulb` 的主题（圣诞内置包或同元素推送包）在全键盘+九宫格字母面板上由真 3D 接管雪/灯：场景层序昼夜翻转（不吃触摸）：白天在键帽之上、夜间沉到键栈之下只带光晕/泛光透玻璃，彩灯两段式（用户2026-12-31定：彩灯放外面、按下灯亮但灯光在下面；灯泡/灯座/亮芯与随机元素在液态玻璃上层清晰锐利，只有泛光/光晕在玻璃下透光；整场景沉键下把灯泡+元素糊成色块判废；白天判还行、层序不动。键面 iOS 液态玻璃 UIGlassEffect clear 非交互、alpha0.9，键面底色 alpha 夜间0.18/白天0.22，雪在玻璃上、按下不洗粉；打字机仍无玻璃），字母留在键面之上、随机圣诞元素（雪花/糖果杖/铃铛/星星/姜饼/彩球/偶尔小树，每键种子固定位置大小角度略随机、半透明、避开字母中心与右上角灯位，昼夜都铺（夜间玻璃上清晰、白天原层序在雪下露得出不被全盖）；每键一棵硬树判废，用户2026-12-31定）融在玻璃内；彩灯位置统一全键右上角内侧（右9pt上12pt，灯泡/亮芯/光晕/光心同锚；空格/模式键3灯按宽平分1/6·1/2·5/6、换行2灯去中间留左右1/6·5/6原位、123只留右上角1颗（按下切面板灯不会亮）、颜色各异、按下同键灯同亮，用户2026-12-31定），白天大片积雪平铺键顶（用户2026-12-31定：大片的、平铺在按键顶部、积雪感觉，小垛小丘判废；每键一片覆盖键宽85–95%、厚约4–7pt，边缘不规则摊开垂边，顶纯白、侧极淡蓝、底影极淡无环；融化感走引擎 wetSnow 着色（2026-12-31 用户定：有引擎就用引擎）：漫反射钳制近白不灰、湿润镜面高光强（雪 specular1.4/指数72、融滴1.6/96）、菲涅尔淡蓝半透明边缘、稀疏微闪随时间漂移，雪盖极缓摊塌呼吸（高微降约5.5%/基底摊宽约3%、周期5.5–9s每键种子相位，白天场景30fps常跑、按下提满帧），每雪键一颗融滴循环（形成—垂挂拉长变细—脱落下落13pt淡出—休止，周期4.5–8s），按下塌陷外摊、松手堆回中段带融态沉降（高再沉约8%/摊宽约6%）；2D 回退静态融滴+湿高光近似；收单键内，2D 回退同大片平铺，种子稳定、density/thickness 仍由包参数驱动）、按下 30 颗粒雪碎溅开+雪垛明显塌到约三成、松手约 1.4 秒平滑重新积起；夜间每键一颗约 8pt 灯泡（2D 灯体+灯座+灯丝亮芯在玻璃上层，轮廓清楚；静止暗色不发光、常驻光晕 alpha 0，认得出是灯泡不是暗点；3D 只供玻璃下光晕/泛光），按下亮芯全亮、整球透该色光、光结构为内敛发射的点光源（用户2026-12-31定版：光确实从按下键往外发射/溢出，但内敛收束，不是均匀雾洗满键盘）：泛光盘光心在灯泡下方6pt、半径约键高0.58倍（宽键封顶30pt），幂衰减（pointGlow shader，pow(1-d,2.1)）源头最亮、向外快速干净衰减、在键顶上缘之前归零（第一排不再被顶部切平，用户2026-12-31定：不扩场景、收光本身）；任何状态无键缘圈/椭圆边（edgeGlow 已整根删，用户2026-12-31判废）；峰值 alpha 约 0.96（光在玻璃下、夜间太弱再提一档且克制不晃眼，用户2026-12-31定；上升/衰减 smoothstep 平滑、无闪烁脉冲）、源色向白混55%不偏绿，字母可读，灯泡本身几乎不放大；光晕仅按下出现（半径7.5→11pt、alpha 0→0.48）；灯泡 unlit 防光照+键面+玻璃三重吃亮（2026-12-31真机灯不亮修）。只有点按的键亮灯（灯泡/亮芯/光晕只随本键），邻键只朝向光源一侧受光（光心偏向源侧、半径0.72倍、源键颜色、一键距强度约0.32、两键距约0.19、背光侧暗、远处近零），邻键灯泡保持暗玻璃不亮，多键同按溢洒叠加钳制在 0.52，静止键面暗玻璃、灯泡暗形不亮（2026-12-31 用户定版：按键是玻璃的、光透过玻璃；此前降饱和中间档点按太暗）。`leaves`（随机圣诞元素）/`catHat`/`expandIcon`/四键糖果图案继续 2D decor；白天约15%冻裂键（同2D种子口径）改真3D碎片层（2027-01-01用户定）：12块带厚度冰玻璃碎片贴键面、缝隙分明，按下向外崩开翻滚重力下落淡出0.55s，松手0.8s拼合淡入长回，夜间无裂纹不变，3D不可用时2D枝状裂纹兜底；3D 激活时覆盖到的键抑制 2D 雪/泛光防双画（灯体/元素仍 2D 玻璃上、按下只跑灯体变色动画）且按下不跑 2D 溅开/音乐盒副本（触摸路径同步重活致不跟手，2026-12-31修；渲染信号量不阻塞主线程、忙则跳帧），数字/符号面板保留 2D。探针 `christmas3dBuildStart`/`christmas3dFirstFrame`/`christmas3dTeardown`，目标增量 <8MB；切主题/内存压力拆除+60 秒冷却，avail≤56MB 或 Metal 失败回退 2D decor 全量。
-- 飘落效果同走真 3D（2026-12-31 用户定版）：落叶效果全部样式（雪花/枫叶/银杏/樱花/柳叶/混合）统一为圣诞雪花那套三层深度飘落（远小实、近大半透明，速度/摆幅按层区分，每片绕水平轴翻转、亮度随翻转明暗、正弦横飘、纯时间函数循环复用），所有主题（普通/圣诞/其他）、昼夜都飘，圣诞的雪即标准、不再圣诞一套普通一套；唯打字机主题落叶效果整体不生效（原限制保留）。样式决定颜色（沿用各样式色板、混合逐片随机样式色）与性格：雪花约118片白+蓝灰阴影面（夜间暖白微亮）、樱花64片慢飘、枫叶/银杏/柳叶各48片更快更大摆幅更宽、混合72片逐片随机；形状为软盘+翻转近似，不做叶片几何。图层：非圣诞场景恒在键帽上方昼夜都飘，圣诞白天在上、夜间随场景沉键后透玻璃（夜间按键音乐盒落雪仍关、彩灯口径不变）。渲染器持续跑30fps（圣诞夜间保60供彩灯跟手、按下提满帧），展开层遮挡/切出字母面板暂停。3D 真挂上时 2D 飘落层停防双份；3D 不可用/回退/数字符号面板时 2D 层以原样式兜底，不许没飘落；落叶开关关则 3D/2D 全停、场景拆除（圣诞主题本身不受影响）。实例数硬预算：静态 decor+飘落片+溅开粒子池 ≤768，静态极端时飘落片自适应减少；非圣诞只建飘落片，不建积雪/彩灯/粒子池。按下溅射粒子向上速度按距场景顶部余量封顶（第一排不平切、近顶 alpha 淡出兜底，其他排照常）；按下音乐盒落雪（2026-12-31 用户定）：键内扬起一蓬小雪花缓飘摇摆落回键底淡出（1.2–1.8s，收键内不切顶不外溢）；白天无雪键全量+元素轻弹跳，有雪键溅开塌陷后带飘落，夜间无按键落雪。2D 回退同效果（碎片层复用）。
+### palette / params
 
-## 流程
-1. App 主题页打开时拉 manifest（绕本地缓存），列出 theme-pack 卡片（一行两个，预览图缩小），卡片下有明确按钮：未装「下载」、有新版「更新到 x」、最新「已是最新」、清单没拉到「检查更新（重试）」（用户 2026-12-30 亲定，不自动下载）。点卡片只切换已装主题，未装的提示先点下载。内置复古打字机卡片必须挂远程条目——2026-12-30 真机推 v4 没变化，根源就是该卡 entry 为 nil、远程行又被过滤。墨绿打字机未经用户批准推送，已于 2026-12-30 从服务器 manifest 撤下，不得再推未经批准的主题。
-2. 点下载/更新按钮：下载 JSON → 验 sha256 → 解码校验（id 与条目一致、mechanism 已知、颜色合法）→ 原子写入 App Group `themes/<id>.json`（下载不自动切换，点卡片使用；更新当前主题重新弹出键盘生效）。
-3. 键盘弹出时按 kb_theme 读已装文件套配色；文件缺失/损坏回退内置配色，不留无样式键盘。内置打字机带修订号（ThemeStore.builtInTypewriterVersion），已装包比内置旧时键盘忽略旧包、用内置配色（2026-12-30 真机白帽盖黑帽根源），主题页仍显示可更新；新推包版本不低于内置才生效。外观缓存签名含主题文件 size+mtime，同 id 重推也生效。
-4. 主题开启时背景图不覆盖主题底色。
+- palette：`#RRGGBB` 或 `#RRGGBBAA`，夜间变体加 `Dark` 后缀，缺失时夜间沿用白天值。常用键 body/cap/capPressed/glyph/metal/metalLight/rod/rivet/rodHighlight/rodEdge/ringShade/ringEdge/wall/delete/deletePressed/slot/slotRim，场景材质可引用任意键。
+- params：全局几何/光照数值，缺失用内置默认值，`<name>Dark` 为夜间变体。元素 params 优先于包 params。栈布局：topInset/topInsetMin/bottomInset/bottomInsetMax/rowSpacing（under 层场景才生效）。
 
-## 推送新主题（后置，用户 2026-12-30：先改外观）
-1. 写主题 JSON 放服务器 `shuangpin/themes/<id>.json`。
-2. manifest 加 theme-pack 条目（sha256/bytes 对 JSON 文件本身）。
-3. 用户打开 App 主题页即见新卡片，点下载按钮安装、点卡片使用，全程不更新 App。
+### cap 键帽样式
 
-## 通用装饰层 decor（2026-12-30，通行方案）
-主题包可声明装饰元素，App 内通用解释器（ThemeDecorRenderer）渲染，以后做主题只推文件不发包：
-```json
-"decor": [
-  {"type": "snow", "params": {"density": 0.62, "thickness": 6, "mode": 0}, "colors": ["#FFFFFF"]},
-  {"type": "leaves", "params": {"density": 0.55, "size": 11, "mode": 1}, "colors": ["#267342"]},
-  {"type": "bulb", "params": {"mode": 1}},
-  {"type": "catHat"},
-  {"type": "expandIcon", "style": "christmas-tree"}
-]
-```
-- `snow` 每键积雪：density 为带雪键占比，量/位置按键位种子稳定随机、稀疏不整齐，colors[0] 为雪色（默认白）；`leaves` 为随机圣诞元素（雪花/糖果杖/铃铛/星星/姜饼/彩球/偶尔小树，昼夜都铺、夜间玻璃上清晰/白天原层序、避右上角灯位；夜间每键至多一个且总数减半、无雪花图案（权重摊给其余元素），彩灯与白天不变，用户2026-12-31/2027-01-01定）。`bulb` 每键一颗彩灯（按键位种子在全色相范围内稳定随机取色、高饱和明亮，平时暗；旧包即使带 colors 也不再按色板轮换），按下亮起带光晕。`catHat` 小猫戴圣诞帽（随头部倾斜/下沉）。`expandIcon` 展开图标样式（目前 christmas-tree），点按仍是展开候选。
-- `params.mode` 控制日夜显隐：0 只日间、1 只夜间、2 日夜都显；缺失时用元素默认（snow 日间、leaves/bulb 夜间），旧包渲染不变。mode 非 0/1/2 的包安装时拒绝。
-- 未知 type、非法颜色、params 越界的包安装时拒绝；旧包无 decor 字段照常兼容。
-- 圣诞主题为内置包（ThemeStore.builtInPack，mechanism glass + 上述 decor），主题页直接可选；服务器推更高版本 christmas 包可覆盖内置，旧于内置的包被忽略（同打字机修订号门）。
-- mechanism 仍选基础渲染器（typewriter 连杆 / glass 基础键帽），decor 叠加其上；九宫格键同样走每键装饰绘制。
+| shape | 形态 |
+|---|---|
+| `round` | 圆/胶囊键帽 + 金属圈 + 凹面渐变（打字机） |
+| `square` | 方键帽 + 金属圈，`capCorner` 圆角（Selectric） |
+| `glass` | 系统液态玻璃，palette 换色（圣诞/默认） |
 
+cap params：capCorner、capInsetX/Y（square）、serif（衬线字形）、deleteCapsule；几何共用包 params 的 capGrow/capShrink/capHeight/capHeightExtra/capsuleWidthRatio/capsuleInsetX/ringInset/faceInset/faceGrad*/wallOffset/shadow*/pressScale/pressDrop/pressDuration/release*。触控几何永不随主题变。
 
+### scene 场景
 
-## 参数化全表（2027-01-01 改造）
+- `layer`：`under` 键帽之下 / `over` 键帽之上 / `overDayUnderNight` 白天在上、夜间沉到玻璃之下透光。
+- `probe`：内存探针计数名前缀（日志连续性，如 typewriter3d/christmas3d）。
+- scene params：ambientDay/Night、keyDay/Night（光照，包 params 同名可覆盖）、fpsDay/fpsNight、ceiling（实例上限，默认 1280，圣诞 768；超限整帧不画，生成器按预算分配飘落/粒子）、falling（0 = 本主题禁用落叶飘落效果）、suppress2D（1 = 场景覆盖的键抑制 2D 雪/泛光防双画）。
+- 内存规则不变：懒建、静止停渲染、切主题/内存压力拆除 + 60 秒抑制、avail ≤56MB 或 Metal 失败回退 2D（under 层走场景节点树的静态 2D 投影，over 层走 2D decor）。
 
-视觉数值全部进包，代码默认值=现行值，无包视觉不变。格式：palette 支持 #RRGGBBAA，params 范围 -1000..1000，decor 类型 snow/leaves/bulb/catHat/expandIcon/frost/motif。内置打字机包 version 2027.01.01.1 为地板，旧服务器包不得覆盖；更新推送包仍可覆盖。
+### materials 材质表
 
-- 打字机 params：光照 ambientDay/Night、keyDay/Night；孔 slotHalfWidth/rimHalfWidth/rimExtra/slotExtraHeight/slotEndRatio/slotZ/slotRimZ/stripTopY/slotTopY/bandOffset/hingeDrop；杆 stripWidth/stripThickness/headScaleX/Y/Z/headDrop/bandHi*/bandEdge*；铰链 ear*/pin*/rivetCap*/shaft*/collar*；茎连杆 stem*/link*（2D/3D 同名共读）；空格组 space*（spacePlateW/H 为有效 pt，3D 自除 spaceGroupScale，其余 space*Raw 语义为 group-local 原始值）；键帽 capGrow/capShrink/capHeight/ringInset/faceInset/faceGrad*/press*；材质 spec/exponent 每材质一组（strip/link/plate/rivet/highlight/edge/slot/slotRim/shadow + Night 变体）。
-- 打字机 palette：body/cap/capPressed/glyph/metal/metalLight/rod/rivet/rodHighlight/rodEdge/rodEdge3D/ringShade/ringEdge/wall/delete/deletePressed/slot/slotRim（各带 Dark 变体）。
-- 圣诞 params：光照同名各带一份；glassCapAlpha/christmasGlassAlpha/frostDensity/nightDensityRatio/flakeAlpha/leafAlpha。
-- 圣诞 palette：snow/particle/melt/snowShade/flake/frost/flakeShade + body/cap/glyph/capPressed。
-- 圣诞 decor：snow（density/thickness/雪堆形态 side*/crown*/contact*/drip*/settle*/burst*）、frost（density/shards/shardAlpha/尺寸/速度/gravity/fadeTime/regrowTime，2D/3D 共读 density）、bulb（halo*/glow*/spill*/wash* 及 2D opacity 类）、motif（个数/权重 weight*/尺寸/alpha）、leaves（density/size/nightDensityRatio）。
-- 未参数化（机制/性能）：实例预算、fps、z 序、随机形态路径（frostPath 枝角、motif 图形、猫帽图标）、TypewriterLeverMath 按压时长/转角与 shadowPlaneZ。
+每项：`name`（元素按名引用）、`color`（palette 键，夜间读 Dark 变体）、`fallback`/`fallbackDark`（palette 缺键时的字面色）、`spec`/`specNight`、`exponent`/`exponentNight`（Blinn 高光）。包 params 的 `<name>Spec`/`<name>SpecNight`/`<name>Exp`/`<name>ExpNight` 可覆盖表值（旧推送旋钮保留）。
+
+### elements 元素生成器
+
+通用字段：`type`、`mode`（0 只白天 / 1 只夜间 / 2 昼夜，缺失用元素默认）、`params`、`colors`、`style`、`material`、`glyphs`、`children`。
+
+复合生成器（布局 + 按键动作由解释器按参数生成）：
+
+| type | 做什么 | 关键 params |
+|---|---|---|
+| `bandStrips` | 顶排带内 N 根竖直扁条 + 胶囊槽孔 + 公共横轴 + 铰链 + 物理投影影条；按下最近一根绕轴压入槽 | count、stripTopY/slotTopY/bandOffset/hingeDrop、slotHalfWidth/rimHalfWidth/slotExtraHeight/slotEndRatio、stripWidth/stripThickness/headScale*/bandHi*/bandEdge*、ear*/pin*/rivetCap*/shaft*/collar* |
+| `keyLinks` | 每键键杆 + 中间连杆（直下-铰链-横连）连最近扁条，边缘/底排/Z·M 角色按几何判定 | stem*/link*、edgeAttachPivotInset |
+| `spaceGroups` | 空格下双铰链组，按下下沉摆动并驱动中间顶杆 | space*（spacePlateW/H 为有效 pt，其余 group-local） |
+| `snowPiles` | 每键种子积雪（侧体+冠+接触影+融滴），呼吸摊塌，按下塌陷+碎溅、松手重积 | density/thickness、side*/crown*/contact*/drip*、settle*/recoveryTime/squash、burstParticles/burstAlpha |
+| `frostShards` | 种子概率冻裂碎片层，按下崩开翻滚重力淡出、松手拼合 | density（只读元素）、shards/shardAlpha/尺寸/速度/gravity/fadeTime/regrowTime |
+| `bulbGlow` | 每键彩灯光晕+整键点光源泛光（种子色相、暗玻璃静止），邻键朝源侧受光溢洒 | bulbInset/halo*/glow*/spill*/washMix、glowDuration |
+| `flurry` | 按下键内飘雪（白天；无雪键全量、有雪键轻量） | flurryBareCount/flurrySnowCount |
+| `falling` | 飘落效果（App 开关控制、样式由用户设置；scene params falling=0 的主题禁用） | — |
+| `typeball` | 球头：球体+字符盘+横杆，按键转/倾到对应字符朝前并撞击回弹 | radius/x/y/dz、cols、glyphRadius、tiltRange/spinRange、strikeBack/strikeDrop、pressDuration/releaseDuration、rail*；字符在 `glyphs` |
+
+原始组合（新主题自由拼装）：
+
+| type | 做什么 | 关键 params |
+|---|---|---|
+| `primitive` | 单个图元（style: box/disc/sphere/cylinder），material 按名引用 | repeat（0 全场一次 x/y 为场景比例；1 每键 x/y 为键内比例；2 带内 count 个、y 为 pt）、dx/dy/dz、w/h/d 或 wFrac/hFrac（键宽高比例）、rotX/rotZ、alpha、shade（0 lit/1 unlit/2 glow/3 pointGlow/4 discAA/5 wetSnow）、probability/seedSalt/jitterX/jitterY/scaleJitter（种子稳定随机）、pressSink/pressBack/pressTiltX/pressTiltZ/pressScale/pressFade/pressAny/pressDuration/releaseDuration（按键动作） |
+| `group` | 锚点 + children 图元组，repeat/probability/press 骑在组上 | 同 primitive，children 的 dx/dy/dz 相对锚点 |
+
+### decor 2D 装饰（保留）
+
+键面 2D 元素继续走 decor 声明：snow/leaves/bulb/catHat/expandIcon/frost/motif（参数见圣诞包）。3D 场景激活时覆盖键的 2D 雪/泛光被抑制，灯体/随机元素仍 2D 在玻璃之上；数字/符号面板保留 2D。
+
+## 现行两主题的声明
+
+- 打字机（2027.01.02.1）：cap round（serif+deleteCapsule），scene under，材质 9 项（strip/link/plate/rivet/highlight/edge/slot/slotRim/shadow），元素 bandStrips+keyLinks+spaceGroups，falling=0。几何数值全在包 params（孔宽 12、顶杆高 4 等推送值保留）。
+- 圣诞（2027.01.02.1）：cap glass，scene overDayUnderNight（ceiling 768、suppress2D、fps 30/60），材质 7 项（snow/particle/melt/snowShade/flake/frost/flakeShade），元素 snowPiles+frostShards+bulbGlow+flurry（参数与 decor 同步），decor 照旧供 2D。
+- 内置包与服务器包同构（内置为地板，服务器更高版本覆盖）。
+
+## 推送新主题流程
+
+1. 写主题 JSON（参考 `docs/examples/selectric.json`），放服务器 `shuangpin/themes/<id>.json`，chmod 644。
+2. manifest 加 theme-pack 条目（sha256/bytes 对 JSON 文件本身，previewBody/previewCap 给卡片预览色）。
+3. 用户主题页下拉刷新 → 点下载 → 点卡片使用。全程不更新 App。
+4. 改样式：改 JSON 升 version，更新 manifest sha256/bytes，用户点更新。纯样式不发包。

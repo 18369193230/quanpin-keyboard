@@ -674,6 +674,7 @@ final class ThemeUnderlayView: UIView {
     private var fallbackEngine: ThemeSceneEngine?
     private var fallbackSignature = 0
     private var host: ThemeSceneHost?
+    private var hostProbe = ""
     weak var stackTopConstraint: NSLayoutConstraint?
     weak var stackBottomConstraint: NSLayoutConstraint?
     weak var keyStack: UIStackView?
@@ -767,11 +768,12 @@ final class ThemeUnderlayView: UIView {
               bounds.width > 100, bounds.height > 100,
               keyList.count > 10
         else { return }
-        if host == nil {
+        if host == nil
+            || hostProbe != (scene.probe ?? "theme3d") {
+            teardownEngine(probe: false, cooldown: 0)
+            hostProbe = scene.probe ?? "theme3d"
             host = ThemeSceneHost(
-                probePrefix: scene.probe
-                    ?? "theme3d",
-                onTop: false)
+                probePrefix: hostProbe, onTop: false)
         }
         guard let host else { return }
         host.ensure(

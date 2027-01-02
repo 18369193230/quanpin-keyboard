@@ -225,4 +225,184 @@ final class ThemeTests: XCTestCase {
         XCTAssertEqual(entries.map(\.id),
                        ["typewriter", "typewriter-blue"])
     }
+
+    // MARK: - Generic rendering layer (format 2)
+
+    func testScenePack_decodeAndValidate() throws {
+        let json = """
+        {"id":"neon","name":"霓虹","version":"1",
+         "mechanism":"scene","format":2,
+         "palette":{"body":"#101018","cap":"#1A1A26"},
+         "cap":{"shape":"square",
+                "params":{"capCorner":8,"serif":0}},
+         "scene":{"layer":"over","probe":"neon3d",
+          "params":{"ceiling":768},
+          "materials":[{"name":"glow",
+                        "color":"cap",
+                        "fallback":"#00FFFF",
+                        "spec":0.5,"exponent":30}],
+          "elements":[
+            {"type":"primitive","style":"disc",
+             "material":"glow","mode":1,
+             "params":{"repeat":1,"x":0.5,"y":0.2,
+                       "w":6,"h":6,"pressFade":0.6}},
+            {"type":"group",
+             "params":{"repeat":1,"probability":0.5},
+             "children":[
+               {"type":"primitive","style":"sphere",
+                "material":"glow",
+                "params":{"w":3,"h":3}}]}]}}
+        """
+        let pack = try JSONDecoder().decode(
+            ThemePack.self, from: Data(json.utf8))
+        XCTAssertTrue(pack.isValid)
+        XCTAssertEqual(pack.effectiveCap.shape, "square")
+        XCTAssertEqual(pack.effectiveScene?.layer, "over")
+        XCTAssertEqual(
+            pack.effectiveScene?.elements.count, 2)
+        // Unknown element / layer / cap shape
+        // are rejected at install.
+        for (from, to) in [
+            ("\"primitive\"", "\"confetti\""),
+            ("\"over\"", "\"sideways\""),
+            ("\"square\"", "\"hexagon\""),
+            ("\"format\":2", "\"format\":9"),
+        ] {
+            let bad = try JSONDecoder().decode(
+                ThemePack.self,
+                from: Data(json.replacingOccurrences(
+                    of: from, with: to).utf8))
+            XCTAssertFalse(bad.isValid, from)
+        }
+    }
+
+    func testLegacyPack_synthesisesScene() throws {
+        // Pre-format-2 packs render on the
+        // generic layer via synthesis.
+        let tw = try JSONDecoder().decode(
+            ThemePack.self, from: Data("""
+            {"id":"typewriter","name":"打字机",
+             "version":"2027.01.01.7",
+             "mechanism":"typewriter","palette":{}}
+            """.utf8))
+        XCTAssertEqual(tw.effectiveCap.shape, "round")
+        XCTAssertEqual(tw.effectiveScene?.layer, "under")
+        XCTAssertEqual(
+            tw.effectiveScene?.elements.map(\.type),
+            ["bandStrips", "keyLinks", "spaceGroups"])
+        XCTAssertEqual(
+            tw.effectiveScene?.param("falling", 1), 0)
+
+        let xm = try JSONDecoder().decode(
+            ThemePack.self, from: Data("""
+            {"id":"christmas","name":"圣诞",
+             "version":"2027.01.01.2",
+             "mechanism":"glass","palette":{},
+             "decor":[
+               {"type":"snow",
+                "params":{"density":0.62,"mode":0}},
+               {"type":"bulb",
+                "params":{"mode":1}}]}
+            """.utf8))
+        XCTAssertEqual(xm.effectiveCap.shape, "glass")
+        XCTAssertEqual(xm.effectiveScene?.layer,
+                       "overDayUnderNight")
+        // Decor params ride into the elements.
+        XCTAssertEqual(
+            xm.effectiveScene?
+                .element("snowPiles")?
+                .param("density", 0), 0.62)
+        XCTAssertEqual(
+            xm.effectiveScene?.param("ceiling", 0),
+            768)
+        // Plain glass pack: no scene.
+        let plain = try JSONDecoder().decode(
+            ThemePack.self, from: Data("""
+            {"id":"plain","name":"素","version":"1",
+             "mechanism":"glass","palette":{}}
+            """.utf8))
+        XCTAssertNil(plain.effectiveScene)
+    }
+
+    func testBuiltInPacks_carryScene() {
+        for id in ["typewriter", "christmas"] {
+            let pack = ThemeStore.builtInPack(id: id)
+            XCTAssertEqual(pack?.format, 2, id)
+            XCTAssertNotNil(pack?.scene, id)
+            XCTAssertTrue(pack?.isValid ?? false, id)
+            XCTAssertFalse(
+                pack?.scene?.materials?.isEmpty
+                    ?? true, id)
+        }
+        XCTAssertEqual(
+            ThemeStore.builtInPack(id: "typewriter")?
+                .effectiveCap.shape, "round")
+    }
+
+    /// The IBM Selectric typeball draft pack
+    /// (docs/examples/selectric.json) must be
+    /// expressible in format 2 with no code
+    /// change: square caps + typeball element
+    /// carrying its glyphs.
+    func testSelectricDraft_expressible() throws {
+        let json = """
+        {"id":"selectric","name":"球型打字机",
+         "version":"2027.01.02.0",
+         "mechanism":"scene","format":2,
+         "palette":{"body":"#E8E2D4",
+                    "bodyDark":"#23211C",
+                    "cap":"#F4EFE2","capDark":"#2E2B24",
+                    "glyph":"#22201A",
+                    "glyphDark":"#E8DFC8",
+                    "ball":"#1C1C1E","rail":"#9A9C9E"},
+         "params":{"topInset":64,"topInsetMin":64,
+                   "bottomInset":12,
+                   "bottomInsetMax":12,
+                   "rowSpacing":8},
+         "cap":{"shape":"square",
+                "params":{"capCorner":6,"serif":1,
+                          "deleteCapsule":0}},
+         "scene":{"layer":"under",
+                  "probe":"selectric3d",
+          "params":{"falling":0,
+                    "ambientDay":0.5,"keyDay":0.9,
+                    "ambientNight":0.3,
+                    "keyNight":1.1},
+          "materials":[
+            {"name":"ball","color":"ball",
+             "fallback":"#1C1C1E","spec":0.7,
+             "exponent":60},
+            {"name":"rail","color":"rail",
+             "fallback":"#9A9C9E","spec":0.8,
+             "exponent":70},
+            {"name":"glyph",
+             "fallback":"#E8DFC8","spec":0,
+             "exponent":1}],
+          "elements":[
+            {"type":"typeball","material":"ball",
+             "glyphs":["1","2","3","4","5","6",
+                       "7","8","9","0",
+                       "Q","W","E","R","T","Y",
+                       "U","I","O","P",
+                       "A","S","D","F","G","H",
+                       "J","K","L",
+                       "Z","X","C","V","B","N","M"],
+             "params":{"radius":26,"x":0.5,"y":34,
+                       "cols":11,"tiltRange":0.9,
+                       "spinRange":1.6,
+                       "strikeBack":5,
+                       "strikeDrop":2,
+                       "pressDuration":0.12,
+                       "releaseDuration":0.3}}]}}
+        """
+        let pack = try JSONDecoder().decode(
+            ThemePack.self, from: Data(json.utf8))
+        XCTAssertTrue(pack.isValid)
+        XCTAssertEqual(pack.effectiveCap.shape,
+                       "square")
+        let ball = pack.effectiveScene?
+            .element("typeball")
+        XCTAssertEqual(ball?.glyphs?.count, 36)
+        XCTAssertEqual(ball?.param("radius", 0), 26)
+    }
 }

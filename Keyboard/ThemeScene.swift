@@ -1651,9 +1651,15 @@ final class ThemeSceneEngine {
         anchor.style = "box"
         buildPrimitive(anchor)
         let anchors = Array(primNodes[before...])
-        for prim in anchors {
+        for (offset, prim) in anchors.enumerated() {
             prim.node.geo = nil
             prim.node.alpha = 0
+            // Anchor carries position only;
+            // its primitive scale must not
+            // multiply the children.
+            prim.node.scale = SIMD3(1, 1, 1)
+            primNodes[before + offset].baseScale =
+                SIMD3(1, 1, 1)
             for child in element.children ?? [] {
                 buildPrimitive(
                     child, parent: prim.node,
@@ -1803,6 +1809,15 @@ final class ThemeSceneEngine {
             let base = prim.base
             let baseScale = prim.baseScale
             let baseAlpha = prim.baseAlpha
+            let sink = Float(ep(e, "pressSink", 0))
+            let back = Float(ep(e, "pressBack", 0))
+            let tiltX = Float(ep(e, "pressTiltX", 0))
+            let tiltZ = Float(ep(e, "pressTiltZ", 0))
+            let scaleAmt = Float(ep(
+                e, "pressScale", 0))
+            let fadeAmt = Float(ep(e, "pressFade", 0))
+            let rotX = Float(ep(e, "rotX", 0))
+            let rotZ = Float(ep(e, "rotZ", 0))
             animate(
                 tag: "prim\(ObjectIdentifier(node))",
                 from: pressed ? 0 : 1,
@@ -1814,20 +1829,13 @@ final class ThemeSceneEngine {
             ) { k in
                 let f = Float(k)
                 node.pos = SIMD3(
-                    base.x,
-                    base.y - Float(ep(
-                        e, "pressSink", 0)) * f,
-                    base.z - Float(ep(
-                        e, "pressBack", 0)) * f)
-                node.eulerX = Float(ep(e, "rotX", 0))
-                    + Float(ep(e, "pressTiltX", 0)) * f
-                node.eulerZ = Float(ep(e, "rotZ", 0))
-                    + Float(ep(e, "pressTiltZ", 0)) * f
-                let s = 1 + Float(ep(
-                    e, "pressScale", 0)) * f
-                node.scale = baseScale * s
-                node.alpha = baseAlpha
-                    + Float(ep(e, "pressFade", 0)) * f
+                    base.x, base.y - sink * f,
+                    base.z - back * f)
+                node.eulerX = rotX + tiltX * f
+                node.eulerZ = rotZ + tiltZ * f
+                node.scale = baseScale
+                    * (1 + scaleAmt * f)
+                node.alpha = baseAlpha + fadeAmt * f
             }
         }
     }
@@ -2548,6 +2556,7 @@ final class ThemeSceneEngine {
 /// name check.
 final class ThemeOverlayView: UIView {
     private var host: ThemeSceneHost?
+    private var hostProbe = ""
     private var engine: ThemeSceneEngine?
     private var keyFrames:
         [ObjectIdentifier: CGRect] = [:]
@@ -2657,11 +2666,12 @@ final class ThemeOverlayView: UIView {
               !themed || keyFrames.count > 8
         else { return }
         let spec = sceneSpec()
-        if host == nil {
+        if host == nil
+            || hostProbe != (spec.probe ?? "theme3d") {
+            teardownEngine(probe: false, cooldown: 0)
+            hostProbe = spec.probe ?? "theme3d"
             host = ThemeSceneHost(
-                probePrefix: spec.probe
-                    ?? "theme3d",
-                onTop: true)
+                probePrefix: hostProbe, onTop: true)
         }
         guard let host else { return }
         let fps = Int(spec.param(
