@@ -1,6 +1,41 @@
 import Darwin
 import UIKit
 
+/// Scrollable symbol/punctuation column whose
+/// key height follows the panel's row height:
+/// the column spans three rows, so each key
+/// cell is (height - 2*spacing)/3 and its cap
+/// aligns with the neighbouring rows' caps
+/// (2027-01-03; fixed 44pt keys drifted against
+/// the row caps).
+final class SymbolScrollColumn: UIScrollView {
+    var rowSpacing: CGFloat = 6
+    var columnWidth: CGFloat = 68
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.height > 0 else { return }
+        let keyHeight = (bounds.height
+            - rowSpacing * 2) / 3
+        let keys = subviews.compactMap {
+            $0 as? KeyButton
+        }
+        for (index, key) in keys.enumerated() {
+            key.frame = CGRect(
+                x: 0,
+                y: CGFloat(index)
+                    * (keyHeight + rowSpacing),
+                width: columnWidth,
+                height: keyHeight)
+        }
+        contentSize = CGSize(
+            width: columnWidth,
+            height: CGFloat(keys.count)
+                * (keyHeight + rowSpacing)
+                - rowSpacing)
+    }
+}
+
 extension KeyboardViewController {
     // MARK: - Content / panels
 
@@ -1523,7 +1558,7 @@ extension KeyboardViewController {
             return key
         }
         let punctScroll = makeSymbolScrollColumn(
-            keys: punctKeys, width: 68)
+            keys: punctKeys, width: 68, rowSpacing: 10)
         ninePunctScroll = punctScroll
         let numbers = sideKey("123") { [weak self] in
             guard let self else { return }
@@ -1654,11 +1689,13 @@ extension KeyboardViewController {
     /// the nine-grid punctuation column. Keys fire
     /// on touch-up only and taps are suppressed
     /// while scrolling, so a swipe never inserts.
-    /// The fourth key peeks past the fold, which
-    /// signals the column scrolls.
+    /// Key height follows the row height so caps
+    /// align with the neighbouring rows.
     private func makeSymbolScrollColumn(
-        keys: [KeyButton], width: CGFloat) -> UIScrollView {
-        let scroll = UIScrollView()
+        keys: [KeyButton], width: CGFloat,
+        rowSpacing: CGFloat = 6) -> UIScrollView {
+        let scroll = SymbolScrollColumn()
+        scroll.rowSpacing = rowSpacing
         scroll.showsVerticalScrollIndicator = false
         scroll.showsHorizontalScrollIndicator = false
         scroll.canCancelContentTouches = true
@@ -1675,9 +1712,7 @@ extension KeyboardViewController {
         pan.cancelsTouchesInView = true
         pan.delegate = self
         scroll.addGestureRecognizer(pan)
-        let keyHeight: CGFloat = 44
-        let spacing: CGFloat = 6
-        for (index, key) in keys.enumerated() {
+        for key in keys {
             key.firesOnTouchDown = false
             key.onUndoTouchDown = nil
             let tap = key.onTap
@@ -1692,16 +1727,9 @@ extension KeyboardViewController {
             key.onDragEnded = nil
             key.onDragArmed = nil
             key.layer.cornerRadius = 6
-            key.frame = CGRect(
-                x: 0,
-                y: CGFloat(index) * (keyHeight + spacing),
-                width: width, height: keyHeight)
             scroll.addSubview(key)
         }
-        scroll.contentSize = CGSize(
-            width: width,
-            height: CGFloat(keys.count)
-                * (keyHeight + spacing) - spacing)
+        scroll.columnWidth = width
         return scroll
     }
 
