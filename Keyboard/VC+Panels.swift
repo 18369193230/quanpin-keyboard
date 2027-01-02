@@ -188,6 +188,13 @@ extension KeyboardViewController {
             || (newPanel != .letters && newPanel != .numbers) {
             ArenaRelief.boundary()
         }
+        // Wide-key capsule boost follows the panel
+        // (cached trees relayout on show).
+        KeyStyle.capsuleBoost =
+            (newPanel == .numbers
+             || (newPanel == .letters
+                 && lettersLayoutKey == "nine"))
+            ? 8 : 0
         let built: UIView
         switch newPanel {
         case .letters:
@@ -257,6 +264,13 @@ extension KeyboardViewController {
         // already releases its glass surfaces while the
         // cached tree makes the next 123 tap instant.)
         built.isHidden = false
+        // Capsule boost may have flipped with the
+        // panel; cached keys need a cap relayout.
+        func markLayout(_ view: UIView) {
+            view.setNeedsLayout()
+            view.subviews.forEach(markLayout)
+        }
+        markLayout(built)
         if built.superview == nil {
             built.translatesAutoresizingMaskIntoConstraints = false
             contentView.addSubview(built)
@@ -1343,8 +1357,10 @@ extension KeyboardViewController {
 
     private func buildLetters() -> UIView {
         if lettersLayoutKey == "nine" {
+            KeyStyle.capsuleBoost = 8
             return buildNineGrid()
         }
+        KeyStyle.capsuleBoost = 0
         let row1Letters = Array("QWERTYUIOP").map { String($0) }
         let row1Alternates = Array("1234567890").map { String($0) }
         let row1 = rowStack(zip(row1Letters, row1Alternates).map { letterKey($0.0, alternate: $0.1) })
@@ -1739,6 +1755,7 @@ extension KeyboardViewController {
     /// 符号/0/. in the middle, gray delete/空格/emoji/换行 on the
     /// right. The punctuation bar lives in the top bar (setupTopBar).
     private func buildNumbers() -> UIView {
+        KeyStyle.capsuleBoost = 8
         func padKey(_ title: String, function: Bool = false,
                     alternate: String? = nil, fontSize: CGFloat? = nil,
                     action: @escaping () -> Void) -> KeyButton {

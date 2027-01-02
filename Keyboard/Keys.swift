@@ -43,6 +43,11 @@ enum KeyStyle {
     /// key, real 3D linkage). Touch geometry
     /// never changes with theme.
     static var theme = "default"
+    /// Extra capsule cap height on the nine-grid
+    /// / number-pad panels (wide keys, large row
+    /// pitch); 0 on the letter keyboard so wide
+    /// keys stay level with the round caps.
+    static var capsuleBoost: CGFloat = 0
     /// Downloaded theme pack for the current id,
     /// loaded by the controller on appear. Palette
     /// entries override the built-in colours below;
@@ -642,9 +647,14 @@ final class ThemeCapLayer: CAShapeLayer {
             - KeyStyle.param("capShrink", 2)
         let capExtra = KeyStyle.param(
             "capHeightExtra", 2)
+        // Wide capsule caps (nine-grid keys) run
+        // taller than capHeight: at 40 in a ~65pt
+        // row pitch the inter-row gap read too
+        // large (2027-01-03).
         let height = min(
             bounds.height + capExtra,
-            KeyStyle.param("capHeight", 40))
+            KeyStyle.param("capHeight", 40)
+                + KeyStyle.capsuleBoost)
         var rect: CGRect
         var tallRect = false
         let square = KeyStyle.capSpec.shape
@@ -670,7 +680,8 @@ final class ThemeCapLayer: CAShapeLayer {
             let rowH = (bounds.height - 10) / 2
             let rowCapH = min(
                 rowH + capExtra,
-                KeyStyle.param("capHeight", 40))
+                KeyStyle.param("capHeight", 40)
+                    + KeyStyle.capsuleBoost)
             let insetY = (rowH - rowCapH) / 2
             rect = CGRect(
                 x: KeyStyle.capParam("capInsetX", 1),
