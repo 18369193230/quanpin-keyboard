@@ -218,6 +218,7 @@ final class MetalSceneRenderer: NSObject {
     private var glyphRows = 1
     private var matColor: [Int: SIMD4<Float>] = [:]
     private var matParams: [Int: SIMD4<Float>] = [:]
+    private var matExtra: [Int: SIMD4<Float>] = [:]
     private var frameTime: CFTimeInterval = 0
 
     /// `onTop` picks the layer slot in the host:
@@ -380,6 +381,7 @@ final class MetalSceneRenderer: NSObject {
         depthState = nil
         matColor = [:]
         matParams = [:]
+        matExtra = [:]
         isViable = false
     }
 
@@ -404,7 +406,8 @@ final class MetalSceneRenderer: NSObject {
     func setMaterial(
         _ id: Int, color: SIMD4<Float>,
         specular: Float, exponent: Float,
-        metal: Float = 0
+        metal: Float = 0, grain: Float = 0,
+        relief: Float = 0, grooves: Float = 0
     ) {
         matColor[id] = color
         // z carries metalness until collect
@@ -412,6 +415,8 @@ final class MetalSceneRenderer: NSObject {
         // is overwritten with the shade).
         matParams[id] = SIMD4(
             specular, exponent, metal, 0)
+        matExtra[id] = SIMD4(
+            metal, grain, relief, grooves)
     }
 
     /// Glyph atlas for shade .glyph nodes:
@@ -422,7 +427,10 @@ final class MetalSceneRenderer: NSObject {
     /// node's shadePhase. 64px cells, at
     /// most 128 glyphs -> <=512x512 RGBA
     /// (~1MB worst case, ~0.25MB typical).
-    func setGlyphAtlas(_ characters: [String]) {
+    func setGlyphAtlas(
+        _ characters: [String],
+        mirrored: Bool = false
+    ) {
         guard let device, !characters.isEmpty
         else { return }
         let cell = 64
@@ -439,6 +447,7 @@ final class MetalSceneRenderer: NSObject {
         let image = UIGraphicsImageRenderer(
             size: CGSize(width: w, height: h),
             format: fmt).image { _ in
+            let ctx = UIGraphicsGetCurrentContext()
             let font = UIFont(
                 name: "Georgia-Bold", size: 42)
                 ?? UIFont.boldSystemFont(ofSize: 42)
@@ -458,8 +467,25 @@ final class MetalSceneRenderer: NSObject {
                     .strokeColor: UIColor.white,
                     .strokeWidth: -6,
                 ]
-                (ch as NSString).draw(
-                    in: rect, withAttributes: attrs)
+                if mirrored, let ctx {
+                    // Raised type slugs are
+                    // mirror-reversed (they
+                    // print onto paper).
+                    ctx.saveGState()
+                    ctx.translateBy(
+                        x: rect.midX, y: 0)
+                    ctx.scaleBy(x: -1, y: 1)
+                    ctx.translateBy(
+                        x: -rect.midX, y: 0)
+                    (ch as NSString).draw(
+                        in: rect,
+                        withAttributes: attrs)
+                    ctx.restoreGState()
+                } else {
+                    (ch as NSString).draw(
+                        in: rect,
+                        withAttributes: attrs)
+                }
             }
         }
         guard let cg = image.cgImage else { return }
@@ -614,7 +640,8 @@ final class MetalSceneRenderer: NSObject {
             flat.append((geo, Instance(
                 model: world, color: color,
                 params: params,
-                extra: SIMD4(metal, 0, 0, 0))))
+                extra: matExtra[node.mat]
+                    ?? SIMD4(metal, 0, 0, 0))))
         }
         for child in node.children {
             collectInstances(child, parent: world,
@@ -1008,7 +1035,7 @@ final class MetalSceneRenderer: NSObject {
         float3 localPos;
         float4 color;
         float4 params;
-        float metal;
+        float4 extra;
     };
 
     vertex VertexOut twVertex(
@@ -1031,15 +1058,14 @@ final class MetalSceneRenderer: NSObject {
         out.normal = normalize(nm * in.normal);
         out.color = inst.color;
         out.params = inst.params;
-        out.metal = inst.extra.x;
+        out.extra = inst.extra;
         return out;
     }
 
     fragment float4 twFragment(
         VertexOut in [[stage_in]],
         constant Uniforms &u [[buffer(2)]],
-        texture2d<float> glyphTex
-            [[texture(0)]])
+        texture2d<float> glyphTex [[texture(0)]])
     {
         float alpha = in.color.a;
         if (in.params.z > 5.5) {
@@ -1069,14 +1095,35 @@ final class MetalSceneRenderer: NSObject {
                 in.localPos.x * 0.5 + 0.5,
                 0.5 - in.localPos.y * 0.5))
                 / float2(cols, rows);
-            float a = alpha
-                * glyphTex.sample(s, uv).a;
+            float a0 = glyphTex.sample(s, uv).a;
             float3 n = normalize(in.normal);
-            float face = 0.55 + 0.45 * max(
-                dot(n, normalize(
-                    u.lightDir.xyz)), 0.0);
-            return float4(
-                in.color.rgb * face * a, a);
+            float face = 0.62 + 0.38 * max(
+                dot(n, normalize(u.lightDir.xyz)),
+                0.0);
+            // Raised slug relief: atlas-alpha
+            // gradient bevel (bright upper-left
+            // edge, shadow lower-right) so the
+            // character reads as embossed metal,
+            // not a dark printed letter.
+            float2 duv = float2(
+                0.045 / cols, 0.045 / rows);
+            float bevel = (
+                glyphTex.sample(
+                    s, uv - duv).a
+                - glyphTex.sample(
+                    s, uv + duv).a)
+                * in.extra.z;
+            float shadowA = glyphTex.sample(
+                s, uv - duv * 1.6).a
+                * 0.38 * min(in.extra.z, 1.0);
+            float a = alpha * max(a0, shadowA);
+            float3 glyphRgb = in.color.rgb
+                * clamp(face + bevel, 0.25, 1.35);
+            float3 rgb = mix(
+                in.color.rgb * 0.32, glyphRgb,
+                a0 / max(a / max(alpha, 0.001),
+                         0.001));
+            return float4(rgb * a, a);
         }
         if (in.params.z > 4.5) {
             // Wet melting snow: diffuse clamped
@@ -1176,7 +1223,7 @@ final class MetalSceneRenderer: NSObject {
                   in.params.y);
         float3 rgb = in.color.rgb * diffuse
             + spec;
-        if (in.metal > 0.001) {
+        if (in.extra.x > 0.001) {
             // Generic metal: analytic environment
             // reflection (dark floor, bright sky,
             // horizon band) tinted by base colour,
@@ -1184,19 +1231,45 @@ final class MetalSceneRenderer: NSObject {
             // 0..1. Diffuse-only silver read as
             // plastic grey on device
             // (2027-01-02).
+            // Satin chrome-plated plastic, not a
+            // mirror: warm floor bounce (never
+            // the black lower hemisphere the
+            // device showed), soft sky, faint
+            // horizon, fine grain + meridian
+            // seams from pack material params.
             float3 r = reflect(-v, n);
             float band = smoothstep(
-                -0.85, 0.95, r.y);
+                -1.0, 1.0, r.y);
             float horizon = pow(
-                1.0 - abs(r.y), 6.0) * 0.55;
+                1.0 - abs(r.y), 4.0) * 0.16;
             float3 env = mix(
-                float3(0.10, 0.11, 0.13),
-                float3(1.15, 1.16, 1.18), band)
+                float3(0.46, 0.43, 0.38),
+                float3(1.10, 1.07, 1.00), band)
                 + horizon;
+            float3 lp = in.localPos;
+            float grainN = fract(sin(dot(
+                floor(lp * 22.0),
+                float3(12.9898, 78.233, 37.719)))
+                * 43758.5453);
+            float mottle = 0.5 + 0.5 * sin(
+                lp.x * 9.0 + sin(lp.y * 7.0) * 2.0
+                + sin(lp.z * 8.0) * 2.0);
+            float tex = 1.0 + in.extra.y
+                * ((grainN - 0.5) * 0.55
+                   + (mottle - 0.5) * 0.45);
+            float seam = 0.0;
+            if (in.extra.w > 0.5
+                    && length(lp) > 0.7) {
+                float lon = atan2(lp.x, lp.z);
+                seam = smoothstep(0.10, 0.0, abs(
+                    sin(lon * in.extra.w * 0.5)))
+                    * 0.13;
+            }
             float3 metalRgb = in.color.rgb * env
-                + spec * 1.2;
+                * tex * (1.0 - seam)
+                + spec * 0.85;
             rgb = mix(rgb, metalRgb,
-                      clamp(in.metal, 0.0, 1.0));
+                      clamp(in.extra.x, 0.0, 1.0));
         }
         return float4(rgb * alpha, alpha);
     }

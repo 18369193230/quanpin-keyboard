@@ -268,6 +268,17 @@ struct ThemeMaterial: Codable, Equatable {
     /// pack-controlled; absent = 0).
     var metal: Double? = nil
     var metalNight: Double? = nil
+    /// Satin grain / glyph relief / meridian
+    /// grooves (generic surface texture,
+    /// pack-controlled; absent = 0). Real
+    /// chrome-plated type elements are warm
+    /// satin nickel with raised slugs, not
+    /// mirror chrome (device 2027-01-02).
+    var grain: Double? = nil
+    var grainNight: Double? = nil
+    var relief: Double? = nil
+    var reliefNight: Double? = nil
+    var grooves: Double? = nil
 
     var isValid: Bool {
         ThemeStore.isValidMaterialName(name)
@@ -277,7 +288,9 @@ struct ThemeMaterial: Codable, Equatable {
                     ThemePack.rgb($0) != nil
                 }
             && [spec, specNight, exponent,
-                exponentNight, metal, metalNight]
+                exponentNight, metal, metalNight,
+                grain, grainNight, relief,
+                reliefNight, grooves]
                 .compactMap { $0 }
                 .allSatisfy(ThemePack.paramValid)
     }

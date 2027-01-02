@@ -158,12 +158,15 @@ final class ThemeSceneEngine {
     private func setMaterial(
         _ id: Int, color: SIMD4<Float>,
         specular: Float, exponent: Float,
-        metal: Float = 0
+        metal: Float = 0, grain: Float = 0,
+        relief: Float = 0, grooves: Float = 0
     ) {
         matColors[id] = color
         renderer?.setMaterial(
             id, color: color, specular: specular,
-            exponent: exponent, metal: metal)
+            exponent: exponent, metal: metal,
+            grain: grain, relief: relief,
+            grooves: grooves)
     }
 
     /// Material id by name; unknown names get
@@ -237,7 +240,21 @@ final class ThemeSceneEngine {
                         ? (m.metalNight
                             ?? m.metal ?? 0)
                         : (m.metal ?? 0),
-                    0), 1)))
+                    0), 1)),
+                grain: Float(min(max(
+                    night
+                        ? (m.grainNight
+                            ?? m.grain ?? 0)
+                        : (m.grain ?? 0),
+                    0), 1)),
+                relief: Float(min(max(
+                    night
+                        ? (m.reliefNight
+                            ?? m.relief ?? 0)
+                        : (m.relief ?? 0),
+                    0), 2)),
+                grooves: Float(min(max(
+                    m.grooves ?? 0, 0), 64)))
         }
         // Shadow alpha push knobs (legacy
         // names) ride the shadow material.
@@ -1697,7 +1714,58 @@ final class ThemeSceneEngine {
         let sphere = ball.add(MetalNode(
             geo: .sphere,
             mat: mat(element.material ?? "ball")))
-        sphere.scale = SIMD3(radius, radius, radius)
+        // Real element is a truncated sphere:
+        // flattened top under a black cap,
+        // scalloped tooth rim at the bottom,
+        // not a billiard ball.
+        let squash = Float(ep(
+            element, "squash", 1))
+        sphere.scale = SIMD3(
+            radius, radius * squash, radius)
+        if ep(element, "cap", 0) > 0 {
+            let cap = ball.add(MetalNode(
+                geo: .sphere, mat: mat("ballCap")))
+            cap.pos = SIMD3(
+                0, radius * squash
+                    * Float(ep(
+                        element, "capYFrac", 0.8)),
+                0)
+            cap.scale = SIMD3(
+                radius * Float(ep(
+                    element, "capRadiusFrac", 0.72)),
+                radius * Float(ep(
+                    element, "capHeightFrac", 0.3)),
+                radius * Float(ep(
+                    element, "capRadiusFrac", 0.72)))
+            let lever = ball.add(MetalNode(
+                geo: .box, mat: mat("ballCap")))
+            lever.pos = SIMD3(
+                radius * 0.34,
+                radius * squash * 0.98, 0)
+            lever.scale = SIMD3(
+                radius * 0.16, radius * 0.14,
+                radius * 0.62)
+        }
+        let teeth = Int(ep(element, "teeth", 0))
+        if teeth > 0 {
+            for i in 0..<teeth {
+                let lon = Double(i)
+                    / Double(teeth) * 2 * Double.pi
+                let tooth = ball.add(MetalNode(
+                    geo: .box,
+                    mat: mat(element.material
+                        ?? "ball")))
+                tooth.pos = SIMD3(
+                    Float(sin(lon)) * radius * 0.6,
+                    -radius * squash * 0.9,
+                    Float(cos(lon)) * radius * 0.6)
+                tooth.eulerY = Float(lon)
+                tooth.eulerX = 0.45
+                tooth.scale = SIMD3(
+                    radius * 0.09, radius * 0.16,
+                    radius * 0.09)
+            }
+        }
         // Carriage rail + stem under the ball.
         let rail = root.add(MetalNode(
             geo: .cylinder, mat: mat("rail")))
@@ -1710,7 +1778,10 @@ final class ThemeSceneEngine {
                 * CGFloat(ep(element, "railWFrac", 0.8))),
             Float(ep(element, "railRadius", 2)))
         let glyphs = element.glyphs ?? []
-        renderer?.setGlyphAtlas(glyphs)
+        renderer?.setGlyphAtlas(
+            glyphs,
+            mirrored: ep(
+                element, "glyphMirror", 0) > 0)
         let cols = max(Int(ep(element, "cols", 11)), 1)
         let glyphR = Float(ep(element, "glyphRadius", 2.6))
         // Glyphs evenly over the whole sphere:
@@ -1731,7 +1802,7 @@ final class ThemeSceneEngine {
                 element, "glyphLift", 0.7)
             disc.pos = SIMD3(
                 Float(sin(lon) * cos(lat) * r),
-                Float(sin(lat) * r),
+                Float(sin(lat) * r) * squash,
                 Float(cos(lon) * cos(lat) * r))
             // Tangent, facing outward along the
             // meridian. nodeMatrix composes
@@ -1741,7 +1812,8 @@ final class ThemeSceneEngine {
             // user 2027-01-02).
             disc.eulerY = Float(lon)
             disc.eulerX = Float(lat)
-            disc.scale = SIMD3(glyphR, glyphR, 1)
+            disc.scale = SIMD3(
+                glyphR, glyphR * 1.18, 1)
             disc.shade = .glyph
             disc.shadePhase = Float(i)
         }

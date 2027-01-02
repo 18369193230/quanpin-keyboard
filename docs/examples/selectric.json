@@ -1,1 +1,292 @@
-{"id": "selectric", "name": "球型打字机", "version": "2027.01.02.4", "subtitle": "IBM Selectric 球头 · 方键帽", "mechanism": "scene", "format": 2, "palette": {"body": "#E8E2D4", "bodyDark": "#23211C", "cap": "#F4EFE2", "capDark": "#2E2B24", "capPressed": "#E0D8C2", "capPressedDark": "#1C1A15", "glyph": "#22201A", "glyphDark": "#E8DFC8", "metal": "#B9BCBF", "metalDark": "#858890", "metalLight": "#E0E3E6", "metalLightDark": "#EBEDF0", "ringShade": "#8A8578", "ringShadeDark": "#3A372E", "ringEdge": "#55524A", "ringEdgeDark": "#171612", "wall": "#3A372E", "delete": "#B03A2E", "deleteDark": "#7E241C", "ball": "#B8BBBF", "ballDark": "#8E9196", "rail": "#9A9C9E", "railDark": "#6E7073"}, "params": {"topInset": 70, "topInsetMin": 70, "bottomInset": 12, "bottomInsetMax": 12, "rowSpacing": 8}, "cap": {"shape": "square", "params": {"capCorner": 6, "serif": 1, "deleteCapsule": 0}}, "scene": {"layer": "under", "probe": "selectric3d", "params": {"falling": 0, "ambientDay": 0.5, "keyDay": 0.9, "ambientNight": 0.3, "keyNight": 1.1}, "materials": [{"name": "ball", "color": "ball", "fallback": "#B8BBBF", "fallbackDark": "#8E9196", "spec": 1.0, "specNight": 1.0, "exponent": 90, "exponentNight": 90, "metal": 1.0, "metalNight": 1.0}, {"name": "rail", "color": "rail", "fallback": "#9A9C9E", "fallbackDark": "#6E7073", "spec": 0.8, "exponent": 70, "metal": 0.9, "metalNight": 0.9}, {"name": "glyph", "fallback": "#22201A", "spec": 0, "exponent": 1, "fallbackDark": "#1A1916"}, {"name": "carriage", "fallback": "#D8D0BC", "fallbackDark": "#2A2721", "spec": 0.25, "exponent": 30}, {"name": "mount", "color": "metal", "fallback": "#8F9296", "fallbackDark": "#6E7073", "spec": 0.85, "exponent": 80, "metal": 0.9, "metalNight": 0.9}], "elements": [{"type": "primitive", "style": "box", "material": "carriage", "params": {"x": 0.5, "y": 0, "dy": 33, "dz": -16, "w": 0, "wFrac": 0.97, "h": 60, "d": 6}}, {"type": "primitive", "style": "box", "material": "mount", "params": {"x": 0.04, "y": 0, "dy": 33, "dz": -8, "w": 15, "h": 24, "d": 9}}, {"type": "primitive", "style": "box", "material": "mount", "params": {"x": 0.96, "y": 0, "dy": 33, "dz": -8, "w": 15, "h": 24, "d": 9}}, {"type": "primitive", "style": "cylinder", "material": "mount", "params": {"x": 0.5, "y": 0, "dy": 58, "dz": -4, "w": 3.2, "h": 15, "d": 3.2}}, {"type": "primitive", "style": "box", "material": "mount", "params": {"x": 0.5, "y": 0, "dy": 66, "dz": -4, "w": 72, "h": 7, "d": 9}}, {"type": "typeball", "material": "ball", "glyphs": ["!", "@", "#", "$", "%", "^", "&", "*", "(", ")", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "A", "S", "D", "F", "G", "H", "J", "K", "L", "", "", "Z", "X", "C", "V", "B", "N", "M", "", "", "-", "=", "[", "]", ";", "'", ",", ".", "/", "\\"], "params": {"radius": 30, "x": 0.5, "y": 33, "cols": 10, "glyphRadius": 3.8, "tiltRange": 2.9, "strikeBack": 5, "strikeDrop": 2, "pressDuration": 0.16, "releaseDuration": 0.18, "railRadius": 2.6, "railWFrac": 0.92, "railZ": -8, "glyphLift": 0.7}}]}}
+{
+ "id": "selectric",
+ "name": "球型打字机",
+ "version": "2027.01.02.8",
+ "subtitle": "IBM Selectric 球头 · 方键帽",
+ "mechanism": "scene",
+ "format": 2,
+ "palette": {
+  "body": "#E3DAC8",
+  "bodyDark": "#23211C",
+  "cap": "#F4EFE2",
+  "capDark": "#2E2B24",
+  "capPressed": "#E0D8C2",
+  "capPressedDark": "#1C1A15",
+  "glyph": "#22201A",
+  "glyphDark": "#E8DFC8",
+  "metal": "#A79E8F",
+  "metalDark": "#6E6A60",
+  "metalLight": "#E0E3E6",
+  "metalLightDark": "#EBEDF0",
+  "ringShade": "#8A8578",
+  "ringShadeDark": "#3A372E",
+  "ringEdge": "#55524A",
+  "ringEdgeDark": "#171612",
+  "wall": "#3A372E",
+  "delete": "#B03A2E",
+  "deleteDark": "#7E241C",
+  "ball": "#B9B0A0",
+  "ballDark": "#8E877A",
+  "rail": "#8E887B",
+  "railDark": "#5F5B52"
+ },
+ "params": {
+  "topInset": 70,
+  "topInsetMin": 70,
+  "bottomInset": 12,
+  "bottomInsetMax": 12,
+  "rowSpacing": 8
+ },
+ "cap": {
+  "shape": "square",
+  "params": {
+   "capCorner": 6,
+   "serif": 1,
+   "deleteCapsule": 0
+  }
+ },
+ "scene": {
+  "layer": "under",
+  "probe": "selectric3d",
+  "params": {
+   "falling": 0,
+   "ambientDay": 0.42,
+   "keyDay": 0.55,
+   "ambientNight": 0.34,
+   "keyNight": 0.8
+  },
+  "materials": [
+   {
+    "name": "ball",
+    "color": "ball",
+    "fallback": "#B9B0A0",
+    "fallbackDark": "#8E877A",
+    "spec": 0.45,
+    "specNight": 0.5,
+    "exponent": 42,
+    "exponentNight": 48,
+    "metal": 0.85,
+    "metalNight": 0.85,
+    "grain": 0.22,
+    "grainNight": 0.18,
+    "grooves": 10
+   },
+   {
+    "name": "rail",
+    "color": "rail",
+    "fallback": "#8E887B",
+    "fallbackDark": "#5F5B52",
+    "spec": 0.55,
+    "exponent": 48,
+    "metal": 0.7,
+    "metalNight": 0.7,
+    "grain": 0.12
+   },
+   {
+    "name": "glyph",
+    "fallback": "#C6BDA9",
+    "spec": 0.4,
+    "exponent": 36,
+    "fallbackDark": "#9B9484",
+    "metal": 0.7,
+    "metalNight": 0.7,
+    "grain": 0.2,
+    "relief": 1.1,
+    "reliefNight": 1.0
+   },
+   {
+    "name": "carriage",
+    "fallback": "#CFC4AC",
+    "fallbackDark": "#2E2A23",
+    "spec": 0.18,
+    "exponent": 24,
+    "grain": 0.08
+   },
+   {
+    "name": "mount",
+    "color": "metal",
+    "fallback": "#989181",
+    "fallbackDark": "#6E6A60",
+    "spec": 0.55,
+    "exponent": 48,
+    "metal": 0.7,
+    "metalNight": 0.7,
+    "grain": 0.12
+   },
+   {
+    "name": "ballCap",
+    "fallback": "#141311",
+    "fallbackDark": "#0D0C0B",
+    "spec": 0.65,
+    "specNight": 0.7,
+    "exponent": 64,
+    "exponentNight": 72,
+    "metal": 0.25,
+    "metalNight": 0.25,
+    "grain": 0.1
+   }
+  ],
+  "elements": [
+   {
+    "type": "primitive",
+    "style": "box",
+    "material": "carriage",
+    "params": {
+     "x": 0.5,
+     "y": 0,
+     "dy": 33,
+     "dz": -16,
+     "w": 0,
+     "wFrac": 0.97,
+     "h": 60,
+     "d": 6
+    }
+   },
+   {
+    "type": "primitive",
+    "style": "box",
+    "material": "mount",
+    "params": {
+     "x": 0.04,
+     "y": 0,
+     "dy": 33,
+     "dz": -8,
+     "w": 15,
+     "h": 24,
+     "d": 9
+    }
+   },
+   {
+    "type": "primitive",
+    "style": "box",
+    "material": "mount",
+    "params": {
+     "x": 0.96,
+     "y": 0,
+     "dy": 33,
+     "dz": -8,
+     "w": 15,
+     "h": 24,
+     "d": 9
+    }
+   },
+   {
+    "type": "primitive",
+    "style": "cylinder",
+    "material": "mount",
+    "params": {
+     "x": 0.5,
+     "y": 0,
+     "dy": 58,
+     "dz": -4,
+     "w": 3.2,
+     "h": 15,
+     "d": 3.2
+    }
+   },
+   {
+    "type": "primitive",
+    "style": "box",
+    "material": "mount",
+    "params": {
+     "x": 0.5,
+     "y": 0,
+     "dy": 66,
+     "dz": -4,
+     "w": 72,
+     "h": 7,
+     "d": 9
+    }
+   },
+   {
+    "type": "typeball",
+    "material": "ball",
+    "glyphs": [
+     "!",
+     "@",
+     "#",
+     "$",
+     "%",
+     "^",
+     "&",
+     "*",
+     "(",
+     ")",
+     "1",
+     "2",
+     "3",
+     "4",
+     "5",
+     "6",
+     "7",
+     "8",
+     "9",
+     "0",
+     "Q",
+     "W",
+     "E",
+     "R",
+     "T",
+     "Y",
+     "U",
+     "I",
+     "O",
+     "P",
+     "A",
+     "S",
+     "D",
+     "F",
+     "G",
+     "H",
+     "J",
+     "K",
+     "L",
+     "",
+     "",
+     "Z",
+     "X",
+     "C",
+     "V",
+     "B",
+     "N",
+     "M",
+     "",
+     "",
+     "-",
+     "=",
+     "[",
+     "]",
+     ";",
+     "'",
+     ",",
+     ".",
+     "/",
+     "\\"
+    ],
+    "params": {
+     "radius": 31,
+     "x": 0.5,
+     "y": 33,
+     "cols": 10,
+     "glyphRadius": 4.5,
+     "tiltRange": 2.9,
+     "strikeBack": 5,
+     "strikeDrop": 2,
+     "pressDuration": 0.16,
+     "releaseDuration": 0.18,
+     "railRadius": 2.6,
+     "railWFrac": 0.92,
+     "railZ": -8,
+     "glyphLift": 1.0,
+     "glyphMirror": 1,
+     "squash": 0.88,
+     "cap": 1,
+     "capYFrac": 0.72,
+     "capRadiusFrac": 0.68,
+     "capHeightFrac": 0.24,
+     "teeth": 22
+    }
+   }
+  ]
+ }
+}

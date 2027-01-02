@@ -370,14 +370,16 @@ final class ThemeTests: XCTestCase {
                     "keyNight":1.1},
           "materials":[
             {"name":"ball","color":"ball",
-             "fallback":"#B8BBBF","spec":0.7,"metal":1,
-             "exponent":60},
+             "fallback":"#B9B0A0","spec":0.45,
+             "metal":0.85,"grain":0.35,
+             "grooves":10,"exponent":42},
             {"name":"rail","color":"rail",
              "fallback":"#9A9C9E","spec":0.8,
              "exponent":70},
             {"name":"glyph",
-             "fallback":"#E8DFC8","spec":0,
-             "exponent":1}],
+             "fallback":"#C6BDA9","spec":0.4,
+             "metal":0.7,"relief":1.1,
+             "exponent":36}],
           "elements":[
             {"type":"typeball","material":"ball",
              "glyphs":["1","2","3","4","5","6",
@@ -419,7 +421,15 @@ final class ThemeTests: XCTestCase {
         XCTAssertEqual(
             pack.effectiveScene?.materials?
                 .first { $0.name == "ball" }?.metal,
-            1)
+            0.85)
+        XCTAssertEqual(
+            pack.effectiveScene?.materials?
+                .first { $0.name == "ball" }?.grain,
+            0.35)
+        XCTAssertEqual(
+            pack.effectiveScene?.materials?
+                .first { $0.name == "glyph" }?.relief,
+            1.1)
         XCTAssertEqual(ball?.param("spinRange", -1),
                        -1)
     }
