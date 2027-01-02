@@ -438,6 +438,15 @@ enum KeyStyle {
 /// dense like a real typewriter; touch geometry is
 /// still the whole cell.
 final class ThemeCapLayer: CAShapeLayer {
+    /// Coloured glow halo behind the cap
+    /// (generic, pack-controlled: cap
+    /// params capGlow = resting opacity,
+    /// capGlowPressed = pressed opacity,
+    /// capGlowRadius; palette "capGlow"
+    /// colour, night via capGlowDark).
+    /// Absent/0 = no glow, other themes
+    /// unchanged.
+    private let glow = CAShapeLayer()
     private let wall = CAShapeLayer()
     private let ring = CAShapeLayer()
     private let face = CAShapeLayer()
@@ -452,6 +461,9 @@ final class ThemeCapLayer: CAShapeLayer {
         shadowColor = UIColor.black.cgColor
         applyShadow(animated: false)
         wall.fillColor = KeyStyle.wallColor.cgColor
+        glow.shadowOffset = .zero
+        glow.shadowOpacity = 0
+        addSublayer(glow)
         addSublayer(wall)
         ring.fillColor = UIColor.white.cgColor
         face.fillColor = UIColor.white.cgColor
@@ -544,6 +556,31 @@ final class ThemeCapLayer: CAShapeLayer {
     func setPressed(_ pressed: Bool) {
         pressedState = pressed
         applyShadow(animated: true)
+        applyGlow(animated: true)
+    }
+
+    func applyGlow(animated: Bool) {
+        let rest = KeyStyle.capParam("capGlow", 0)
+        let pressed = KeyStyle.capParam(
+            "capGlowPressed", rest)
+        let opacity = pressedState ? pressed : rest
+        CATransaction.begin()
+        if animated {
+            CATransaction.setAnimationDuration(
+                pressedState ? 0.07 : 0.12)
+        } else {
+            CATransaction.setDisableActions(true)
+        }
+        glow.shadowColor = KeyStyle.themed(
+            "capGlow",
+            UIColor(red: 1, green: 0.85,
+                    blue: 0.63, alpha: 1)).cgColor
+        glow.fillColor = glow.shadowColor
+        glow.shadowRadius = KeyStyle.capParam(
+            "capGlowRadius", 10)
+        glow.shadowOpacity = Float(
+            min(max(opacity, 0), 1))
+        CATransaction.commit()
     }
 
     /// Re-read the day/night palette (init colours go
@@ -575,7 +612,8 @@ final class ThemeCapLayer: CAShapeLayer {
 
     @discardableResult
     func layout(in bounds: CGRect,
-                forceCapsule: Bool = false) -> CGRect {
+                forceCapsule: Bool = false,
+                dx: CGFloat = 0) -> CGRect {
         refreshColors()
         frame = bounds
         // Preview density (measured 2026-12-30):
@@ -624,6 +662,9 @@ final class ThemeCapLayer: CAShapeLayer {
                 width: bounds.width + insetX * 2,
                 height: height)
         }
+        // Row stagger shifts the drawn cap
+        // only; the cell (touch) stays put.
+        let rect = rect.offsetBy(dx: dx, dy: 0)
         capRect = rect
         // Round caps are capsules (radius =
         // half height); square caps take the
@@ -631,6 +672,11 @@ final class ThemeCapLayer: CAShapeLayer {
         let radius = square
             ? KeyStyle.capParam("capCorner", 6)
             : rect.height / 2
+        glow.frame = bounds
+        glow.path = UIBezierPath(
+            roundedRect: rect,
+            cornerRadius: radius).cgPath
+        applyGlow(animated: false)
         wall.frame = bounds
         wall.path = UIBezierPath(
             roundedRect: rect.offsetBy(
@@ -1028,6 +1074,11 @@ final class KeyButton: UIControl {
     /// Long-press options (e.g. H / ) / h): hold, slide, release to pick.
     var longPressOptions: [String] = []
     var onPickOption: ((String) -> Void)?
+    /// Letter row index for theme row
+    /// stagger (visual cap offset only;
+    /// touch cell never moves). 0 = top
+    /// row / non-letter panels.
+    var staggerRow = 0
 
     var keyBackground: UIColor = .white {
         didSet { if !isHighlightedKey { backgroundColor = restingBackground } }
@@ -1278,19 +1329,24 @@ final class KeyButton: UIControl {
         decor.layout(bounds)
         refreshDecor()
         glassView?.layer.cornerRadius = 11
-        let capRect = cap.layout(in: bounds)
+        let dx = themed
+            ? CGFloat(KeyStyle.capSpec
+                .staggerOffset(row: staggerRow))
+            : 0
+        let capRect = cap.layout(in: bounds, dx: dx)
         cap.isHidden = !themed || chromeHidden
         if themed {
             // Alt / hint tuck inside the round cap,
-            // letter centred between them.
+            // letter centred between them. Labels
+            // ride the stagger offset with the cap.
             altLabel.frame = CGRect(
-                x: 0, y: capRect.minY + 1,
+                x: dx, y: capRect.minY + 1,
                 width: bounds.width, height: 11)
             hintLabel.frame = CGRect(
-                x: 0, y: capRect.maxY - 12,
+                x: dx, y: capRect.maxY - 12,
                 width: bounds.width, height: 11)
             mainLabel.frame = CGRect(
-                x: 0, y: bounds.midY - 13,
+                x: dx, y: bounds.midY - 13,
                 width: bounds.width, height: 26)
             return
         }

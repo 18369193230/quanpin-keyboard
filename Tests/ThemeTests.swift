@@ -28,6 +28,25 @@ final class ThemeTests: XCTestCase {
             Settings.normalizedTheme("Neon"), "default")
     }
 
+    func testCapStagger_cumulativeAndClamped() {
+        let cap = ThemeCapSpec(
+            shape: "square",
+            params: ["rowStagger": 4.5,
+                     "capGlow": 0])
+        XCTAssertEqual(cap.staggerOffset(row: 0), 0)
+        XCTAssertEqual(cap.staggerOffset(row: 1), 4.5)
+        XCTAssertEqual(cap.staggerOffset(row: 2), 9)
+        // Half-key steps clamp: visual centre
+        // must stay inside its touch cell.
+        let wild = ThemeCapSpec(
+            shape: "square",
+            params: ["rowStagger": 19])
+        XCTAssertEqual(wild.staggerOffset(row: 2), 12)
+        XCTAssertEqual(
+            ThemeCapSpec(shape: "round", params: nil)
+                .staggerOffset(row: 2), 0)
+    }
+
     func testThemePack_decodeAndValidate() throws {
         let json = """
         {"id":"typewriter-blue","name":"蓝",

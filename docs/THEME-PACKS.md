@@ -62,7 +62,7 @@ App 里只有一个通用解释器（`Keyboard/ThemeScene.swift`）+ 共享 Meta
 | `square` | 方键帽 + 金属圈，`capCorner` 圆角（Selectric） |
 | `glass` | 系统液态玻璃，palette 换色（圣诞/默认） |
 
-cap params：capCorner、capInsetX/Y（square）、serif（衬线字形）、deleteCapsule；几何共用包 params 的 capGrow/capShrink/capHeight/capHeightExtra/capsuleWidthRatio/capsuleInsetX/ringInset/faceInset/faceGrad*/wallOffset/shadow*/pressScale/pressDrop/pressDuration/release*。触控几何永不随主题变。
+cap params：capCorner、capInsetX/Y（square）、serif（衬线字形）、deleteCapsule、rowStagger（每行键帽视觉横移 pt、累进、钳 ±12，只移键帽与字、触控不动）、capGlow/capGlowPressed/capGlowRadius（键帽光晕不透明度/按下不透明度/半径，颜色 palette `capGlow`/`capGlowDark`，0=关）；几何共用包 params 的 capGrow/capShrink/capHeight/capHeightExtra/capsuleWidthRatio/capsuleInsetX/ringInset/faceInset/faceGrad*/wallOffset/shadow*/pressScale/pressDrop/pressDuration/release*。触控几何永不随主题变。
 
 ### scene 场景
 

@@ -265,6 +265,9 @@ struct ThemeDecor: Codable, Equatable {
 /// palette), params tune it (capGrow,
 /// capHeight, ringInset, faceInset,
 /// capCorner, serif, deleteCapsule,
+/// rowStagger (visual-only per-row cap
+/// offset in pt, cumulative rightward;
+/// touch geometry never moves),
 /// pressScale...; missing = built-in
 /// defaults, <name>Dark = night variant).
 struct ThemeCapSpec: Codable, Equatable {
@@ -284,6 +287,20 @@ struct ThemeCapSpec: Codable, Equatable {
               ThemePack.paramValid(v)
         else { return fallback }
         return v
+    }
+    /// Visual cap offset for a letter row:
+    /// rowStagger pt per row, cumulative
+    /// (row 0 = 0, row 1 = +step, row 2 =
+    /// +2*step), clamped to +-12pt. Half a
+    /// key (~19pt) would put the visual
+    /// centre on the touch boundary and
+    /// mis-touch; 12pt keeps the centre
+    /// well inside its own cell. Touch
+    /// geometry never moves with this.
+    func staggerOffset(row: Int) -> Double {
+        let step = param("rowStagger", 0)
+        return min(max(step * Double(row),
+                       -12), 12)
     }
 }
 

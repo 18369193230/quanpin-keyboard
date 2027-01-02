@@ -1458,9 +1458,13 @@ extension KeyboardViewController {
         leftSpacer.widthAnchor.constraint(equalToConstant: 18).isActive = true
         let rightSpacer = UIView()
         rightSpacer.widthAnchor.constraint(equalToConstant: 18).isActive = true
+        // Row stagger (theme cap param) is
+        // visual only; rows tag their keys.
+        let row2KeysList = zip(row2Letters, row2Alternates)
+            .map { letterKey($0.0, alternate: $0.1) }
+        row2KeysList.forEach { $0.staggerRow = 1 }
         let row2 = rowStack([leftSpacer]
-            + zip(row2Letters, row2Alternates).map { letterKey($0.0, alternate: $0.1) }
-            + [rightSpacer])
+            + row2KeysList + [rightSpacer])
         // Letter keys share width equally between the spacers.
         let row2Keys = row2.arrangedSubviews.dropFirst().dropLast()
         if let first = row2Keys.first {
@@ -1505,9 +1509,15 @@ extension KeyboardViewController {
         let row3Alternates = ["@", "#", "¥", "、", "？", "！", "…"]
         let deleteKey = makeDeleteKey()
         deleteKey.widthAnchor.constraint(equalToConstant: 52).isActive = true
+        // Delete stays unstaggered: it sits
+        // on the right screen edge, offset
+        // would clip its cap.
+        shift.staggerRow = 2
+        let row3KeysList = zip(row3Letters, row3Alternates)
+            .map { letterKey($0.0, alternate: $0.1) }
+        row3KeysList.forEach { $0.staggerRow = 2 }
         let row3 = rowStack([shift]
-            + zip(row3Letters, row3Alternates).map { letterKey($0.0, alternate: $0.1) }
-            + [deleteKey])
+            + row3KeysList + [deleteKey])
         let row3Keys = row3.arrangedSubviews.dropFirst().dropLast()
         if let first = row3Keys.first {
             row3Keys.dropFirst().forEach {
