@@ -231,40 +231,19 @@ extension KeyboardViewController {
                     order[slot] = head[source].text
                 }
             }
+            var byText: [String: Candidate] = [:]
+            for c in head
+            where byText[c.text] == nil {
+                byText[c.text] = c
+            }
             // Pins hold first place (2026-12-20 user
             // decision: a word taught by repeated picks
-            // is what space commits), keeping their
-            // relative reranked order as one block.
-            // Coverage discipline: a partial-coverage
-            // pin never jumps over the best
-            // full-coverage exact / clean candidate --
-            // typing a whole phrase must not surface a
-            // single char first.
-            let bestFullAt = order.firstIndex { text in
-                head.first(where: { $0.text == text })
-                    .map {
-                        $0.consumed == snapshot.count
-                    } ?? false
-            }
-            // Move as one block in reranked order.
-            let movable = order.filter {
-                pinned.contains($0)
-            }
-            if !movable.isEmpty {
-                let partial = movable.contains { word in
-                    (head.first(where: { $0.text == word })?
-                        .consumed ?? snapshot.count)
-                        < snapshot.count
-                }
-                let bestFull = bestFullAt.map { order[$0] }
-                order.removeAll { movable.contains($0) }
-                var target = 0
-                if partial, let bestFull,
-                   let at = order.firstIndex(of: bestFull) {
-                    target = at + 1
-                }
-                order.insert(contentsOf: movable,
-                             at: min(target, order.count))
+            // is what space commits), as one block;
+            // see pinBlockOrder for the coverage rule.
+            order = LibimeBridge.pinBlockOrder(
+                order, pinned: pinned,
+                bufferCount: snapshot.count) {
+                byText[$0]?.consumed
             }
             // Final-order coverage discipline (see
             // CoverageDiscipline): rerank slot
@@ -273,11 +252,6 @@ extension KeyboardViewController {
             // still surface single chars over the whole
             // phrase; the applied order passes the same
             // guarantee as the engine list.
-            var byText: [String: Candidate] = [:]
-            for c in head
-            where byText[c.text] == nil {
-                byText[c.text] = c
-            }
             order = CandidatePipeline.finalize(
                 order, bufferCount: snapshot.count) {
                 byText[$0]
@@ -725,24 +699,47 @@ extension KeyboardViewController {
               head.contains(where: {
                   $0.consumed == snapshot.count
               }) else { return }
-        let before = String((textDocumentProxy
-            .documentContextBeforeInput ?? "").suffix(2000))
-        let after = String((textDocumentProxy
-            .documentContextAfterInput ?? "").prefix(2000))
-        let pinyin = composingPreview()
         let generation = llmGeneration
         cloudRerankTask = Task { [weak self] in
             // Pause trigger: only fire once typing
             // has settled, never per keystroke.
             try? await Task.sleep(nanoseconds: 350_000_000)
-            guard !Task.isCancelled, let self,
-                  self.buffer == snapshot,
-                  !self.shouldDeferStripRefresh
+            guard !Task.isCancelled, let self
+            else { return }
+            // Host context and preview are read only
+            // now, once typing settled and the task
+            // survived: documentContext is a
+            // synchronous XPC round trip to the host,
+            // and reading it (twice) plus
+            // composingPreview before the sleep put
+            // that cost on every keystroke the 350ms
+            // debounce then threw away. Both reads
+            // belong on the main thread
+            // (textDocumentProxy, candidates).
+            let context = await MainActor.run {
+                () -> (before: String, after: String,
+                       pinyin: String)? in
+                guard self.buffer == snapshot,
+                      !self.shouldDeferStripRefresh,
+                      !self.candidateExpanded,
+                      self.pendingTouchDownCount == 0
+                else { return nil }
+                return (
+                    String((self.textDocumentProxy
+                        .documentContextBeforeInput ?? "")
+                        .suffix(2000)),
+                    String((self.textDocumentProxy
+                        .documentContextAfterInput ?? "")
+                        .prefix(2000)),
+                    self.composingPreview())
+            }
+            guard !Task.isCancelled, let context
             else { return }
             guard let order = try? await LLMClient
                 .rerankCandidates(
-                    before: before, after: after,
-                    pinyin: pinyin,
+                    before: context.before,
+                    after: context.after,
+                    pinyin: context.pinyin,
                     candidates: head.map(\.text),
                     config: config) else { return }
             await MainActor.run {
@@ -953,14 +950,28 @@ extension KeyboardViewController {
         candidatesBuffer = nil
         LibimeBridge.shared.recordPersonal(candidate.text, committed: true)
         lastCommittedWord = candidate.text
-        // Nine-grid picks accumulate syllables, not
-        // digits: the whole-word learn at the end
-        // parses composingPickCode as pinyin, and
-        // digits would teach it nothing.
-        composingPickCode += isNineGrid
-            ? candidate.intendedCode
-                .replacingOccurrences(of: " ", with: "")
-            : pickedCode
+        // Multi-pick accumulation keeps syllable
+        // boundaries: the whole-word learn below
+        // takes intendedCode as space-separated
+        // syllables, so quanpin picks join their
+        // intended codes with a space (xi + an
+        // taught as "xian" made 西安 a one-syllable
+        // word; nine-grid stripping the spaces had
+        // the same defect, and digits would teach
+        // nothing, so a nine-grid pick with no
+        // reading contributes no segment).
+        // Shuangpin is untouched: there the code is
+        // the raw code-pair key learnPhrase looks
+        // up by, and the shell resolves raw codes
+        // for the libime learn.
+        composingPickCode = LibimeBridge.appendPickCode(
+            composingPickCode,
+            segment: isQuanpin
+                ? (candidate.intendedCode.isEmpty
+                    ? (isNineGrid ? "" : pickedCode)
+                    : candidate.intendedCode)
+                : pickedCode,
+            spaced: isQuanpin)
         composingPickText += candidate.text
         composingPickCount += 1
         buffer = String(buffer.dropFirst(candidate.consumed))

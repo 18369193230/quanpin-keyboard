@@ -209,6 +209,16 @@ enum KeyStyle {
     /// panel's registration in its deinit. Covers
     /// every KeyButton/DeleteKey highlight change,
     /// space and bottom row included.
+    /// Registration contract (audited
+    /// 2027-01-02): register in init with a
+    /// [weak self] handler, remove in deinit.
+    /// Both registrants (ThemeUnderlayView
+    /// here, ThemeOverlayView in
+    /// ThemeScene.swift) pair up exactly that
+    /// way, so no stale entry can outlive its
+    /// owner; the owner arrives as a bare
+    /// ObjectIdentifier, so there is no object
+    /// reference here to hold weakly instead.
     private static var pressObservers:
         [ObjectIdentifier: (UIView, Bool) -> Void] = [:]
     static func addPressObserver(
@@ -675,6 +685,23 @@ final class ThemeUnderlayView: UIView {
     private var fallbackSignature = 0
     private var host: ThemeSceneHost?
     private var hostProbe = ""
+    /// collectFrames cache gate: frames are
+    /// re-collected only when this view's
+    /// frame or superview moved, or refresh()
+    /// marked them dirty (pack params can
+    /// shift keys without moving this view).
+    /// Key titles changing in place (shift
+    /// case) do not move frames; the press
+    /// path reads the live title instead.
+    private var collectDirty = true
+    private var collectedFrame: CGRect?
+    private weak var collectedSuperview: UIView?
+    /// Last layout signature/bounds that
+    /// already queued a redraw, so a repeat
+    /// layoutSubviews with nothing moved
+    /// does not redraw the body gradient.
+    private var drawnSignature: Int?
+    private var drawnBounds: CGRect?
     weak var stackTopConstraint: NSLayoutConstraint?
     weak var stackBottomConstraint: NSLayoutConstraint?
     weak var keyStack: UIStackView?
@@ -745,6 +772,11 @@ final class ThemeUnderlayView: UIView {
             return
         }
         engine?.registerMaterials()
+        // Pack params may have moved the keys
+        // without moving this view; the next
+        // draw/layout re-collects their frames
+        // and rebuilds on signature change.
+        collectDirty = true
         setNeedsDisplay()
         ensureEngine()
     }
@@ -753,8 +785,19 @@ final class ThemeUnderlayView: UIView {
         super.layoutSubviews()
         guard scene != nil else { return }
         collectFrames()
-        ensureEngine()
-        setNeedsDisplay()
+        let sig = layoutSignature()
+        ensureEngine(signature: sig)
+        // Redraw only when the layout
+        // signature or bounds actually moved;
+        // contentMode .redraw already covers
+        // bounds changes, this covers key
+        // frames moving under a fixed frame.
+        if sig != drawnSignature
+            || bounds != drawnBounds {
+            drawnSignature = sig
+            drawnBounds = bounds
+            setNeedsDisplay()
+        }
     }
 
     private func layout() -> ThemeSceneLayout {
@@ -763,7 +806,9 @@ final class ThemeUnderlayView: UIView {
                          spaceFrame: spaceFrame)
     }
 
-    private func ensureEngine() {
+    private func ensureEngine(
+        signature: Int? = nil
+    ) {
         guard let scene,
               bounds.width > 100, bounds.height > 100,
               keyList.count > 10
@@ -777,7 +822,8 @@ final class ThemeUnderlayView: UIView {
         }
         guard let host else { return }
         host.ensure(
-            host: self, signature: layoutSignature(),
+            host: self,
+            signature: signature ?? layoutSignature(),
             build: { [weak self] renderer in
                 guard let self else { return }
                 engine = ThemeSceneEngine(
@@ -832,22 +878,40 @@ final class ThemeUnderlayView: UIView {
         guard scene != nil else { return }
         let id = ObjectIdentifier(key)
         if !keyList.contains(where: { $0.id == id }) {
-            collectFrames()
+            collectFrames(force: true)
         }
         guard let entry = keyList.first(
             where: { $0.id == id }) else { return }
         if let engine, !engine.hasKey(id) {
-            collectFrames()
+            collectFrames(force: true)
             host?.invalidateSignature()
         }
         ensureEngine()
         engine?.setPressed(
             id: id, frame: entry.frame,
-            title: entry.title, pressed: pressed)
+            // Live title: shift case flips do
+            // not move frames, so the cached
+            // collect may carry the old case.
+            title: (key as? KeyButton)?.titleText
+                ?? "delete",
+            pressed: pressed)
     }
 
-    private func collectFrames() {
+    /// Re-collect key frames only when they
+    /// can have moved: this view's frame or
+    /// superview changed, refresh() marked
+    /// them dirty, or the caller forces it
+    /// (press path found its key map stale).
+    /// A failed collect (keys not laid out
+    /// yet) stays dirty and retries.
+    private func collectFrames(force: Bool = false) {
         guard let container = superview else { return }
+        if !force, !collectDirty,
+           collectedFrame == frame,
+           collectedSuperview === container,
+           keyList.count > 10 {
+            return
+        }
         let found = ThemeSceneHost.keyFrames(
             in: container, excluding: self,
             convertTo: self)
@@ -861,6 +925,9 @@ final class ThemeUnderlayView: UIView {
         spaceFrame = found.map(\.frame)
             .filter { $0.width > 100 }
             .max { $0.width < $1.width }
+        collectDirty = false
+        collectedFrame = frame
+        collectedSuperview = container
     }
 
     override func draw(_ rect: CGRect) {
@@ -897,9 +964,15 @@ final class ThemeUnderlayView: UIView {
                     options: [])
             }
         }
+        // Cached frames unless refresh() or a
+        // frame/superview move dirtied them;
+        // one signature computation serves
+        // both the engine check and the 2D
+        // fallback cache below.
         collectFrames()
+        let sig = layoutSignature()
         if host?.renderer == nil
-            || layoutSignature() != host?.signature {
+            || sig != host?.signature {
             scheduleEnsureEngine()
         }
         // 3D scene active: it draws everything.
@@ -907,7 +980,6 @@ final class ThemeUnderlayView: UIView {
         else { return }
         // Static 2D projection of the declared
         // scene (cached per layout signature).
-        let sig = layoutSignature()
         if fallbackEngine == nil
             || sig != fallbackSignature {
             fallbackSignature = sig
@@ -1332,6 +1404,13 @@ final class KeyButton: UIControl {
         resetTransientState()
     }
 
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        // Key membership changed: BulbWave's
+        // cached key table is stale.
+        BulbWave.invalidateKeyCache()
+    }
+
     /// Same cleanup as leaving the window, for a cached panel
     /// that is hidden instead of removed mid-press.
     func resetTransientState() {
@@ -1679,6 +1758,12 @@ final class DeleteKey: UIControl {
     private var paragraphDeleted = false
     private var deletedCount = 0
     private var repeatTimer: Timer?
+    /// Repeat lifecycle flag: a timer closure
+    /// already queued on the runloop can run
+    /// after touchesMoved/Ended/Cancelled
+    /// invalidated it, and must not reschedule
+    /// a repeat the finger already cancelled.
+    private var isRepeating = false
     private var repeatCount = 0
     private var isHighlightedKey = false
     private weak var activeTouch: UITouch?
@@ -1851,7 +1936,10 @@ final class DeleteKey: UIControl {
     private func scheduleRepeat(delay: TimeInterval) {
         repeatTimer?.invalidate()
         repeatTimer = Timer.scheduledTimer(withTimeInterval: delay, repeats: false) { [weak self] _ in
-            guard let self else { return }
+            // Cancelled after this closure was
+            // queued: do not delete or reschedule.
+            guard let self, self.isRepeating
+            else { return }
             // A nil unit (app hides document context) still
             // deleted a character; stopping here froze the
             // repeat mid-hold. Always reschedule.
@@ -1885,6 +1973,7 @@ final class DeleteKey: UIControl {
         if performDelete() {
             deletedCount = 1
         }
+        isRepeating = true
         scheduleRepeat(delay: 0.45)
     }
 
@@ -1893,6 +1982,7 @@ final class DeleteKey: UIControl {
         let y = activeTouch.location(in: superview).y
         // Swipe up deletes the whole paragraph; swipe back down undoes.
         if y - anchorY < -40, !paragraphDeleted {
+            isRepeating = false
             repeatTimer?.invalidate()
             if let unit = onDeleteParagraph?() {
                 stack.append(unit)
@@ -1908,6 +1998,7 @@ final class DeleteKey: UIControl {
         if paragraphDeleted { return }
         let x = activeTouch.location(in: superview).x
         if abs(x - touchOriginX) > 24 {
+            isRepeating = false
             repeatTimer?.invalidate()
             repeatTimer = nil
         }
@@ -1924,6 +2015,7 @@ final class DeleteKey: UIControl {
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
         self.activeTouch = nil
+        isRepeating = false
         repeatTimer?.invalidate()
         setHighlighted(false)
         onTouchEnded?()
@@ -1931,6 +2023,7 @@ final class DeleteKey: UIControl {
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
         self.activeTouch = nil
+        isRepeating = false
         repeatTimer?.invalidate()
         setHighlighted(false)
         onTouchEnded?()
@@ -1943,8 +2036,14 @@ final class DeleteKey: UIControl {
         }
     }
 
+    override func didMoveToSuperview() {
+        super.didMoveToSuperview()
+        BulbWave.invalidateKeyCache()
+    }
+
     /// Same cleanup as leaving the window (cached panel hidden).
     func resetTransientState() {
+        isRepeating = false
         repeatTimer?.invalidate()
         repeatTimer = nil
         activeTouch = nil
@@ -1957,9 +2056,27 @@ final class DeleteKey: UIControl {
 /// light spills through the glass onto
 /// neighbours with distance falloff in the
 /// source colour, neighbour bulbs stay at
-/// rest. Walks the live key tree; no
-/// registry to keep in sync.
+/// rest. The key table is cached as weak
+/// refs and rebuilt only when key
+/// membership changes (keys report
+/// didMoveToSuperview); centres are
+/// converted live per press, so geometry
+/// never goes stale, and only neighbours
+/// inside spill range get an animation.
 enum BulbWave {
+    private final class WeakKey {
+        weak var view: UIView?
+        init(_ view: UIView) { self.view = view }
+    }
+    private static var cachedRoot: WeakKey?
+    private static var cachedKeys: [WeakKey] = []
+    private static var cachedGeneration = -1
+    private static var generation = 0
+
+    static func invalidateKeyCache() {
+        generation += 1
+    }
+
     static func fire(from source: UIView) {
         guard KeyStyle.darkMode,
               KeyStyle.decor("bulb") != nil
@@ -1985,29 +2102,86 @@ enum BulbWave {
                 y: CGFloat(bulb?.param(
                     "centerY", 12) ?? 12)),
             to: root)
-        var keys: [UIView] = []
-        func walk(_ view: UIView) {
-            if view is KeyButton
-                || view is DeleteKey {
-                keys.append(view)
+        // Rebuild the table only when key
+        // membership changed, the root moved,
+        // a cached key died, or the pressed
+        // key is not in it (panel rebuilt).
+        var cacheValid = cachedRoot?.view === root
+            && cachedGeneration == generation
+        if cacheValid {
+            var sourceCached = false
+            for box in cachedKeys {
+                guard let view = box.view else {
+                    cacheValid = false
+                    break
+                }
+                if view === source {
+                    sourceCached = true
+                }
             }
-            for sub in view.subviews { walk(sub) }
+            cacheValid = cacheValid && sourceCached
         }
-        walk(root)
-        for key in keys {
+        if !cacheValid {
+            var keys: [UIView] = []
+            func walk(_ view: UIView) {
+                if view is KeyButton
+                    || view is DeleteKey {
+                    keys.append(view)
+                }
+                for sub in view.subviews {
+                    walk(sub)
+                }
+            }
+            walk(root)
+            cachedKeys = keys.map(WeakKey.init)
+            cachedRoot = WeakKey(root)
+            cachedGeneration = generation
+        }
+        let colors = (source as? KeyButton)?
+            .bulbGlowColors
+            ?? (source as? DeleteKey)?
+                .bulbGlowColors
+        for box in cachedKeys {
+            guard let key = box.view else {
+                continue
+            }
+            let own = key === source
+            if !own {
+                // Hidden panels and keys no
+                // longer under this root cannot
+                // show spill; skip their
+                // convert and animation.
+                var node: UIView? = key
+                var visible = true
+                while let current = node,
+                      current !== root {
+                    if current.isHidden {
+                        visible = false
+                        break
+                    }
+                    node = current.superview
+                }
+                guard visible, node === root
+                else { continue }
+            }
             let centre = key.convert(
                 CGPoint(x: key.bounds.midX,
                         y: key.bounds.midY),
                 to: root)
             let dist = hypot(centre.x - origin.x,
                              centre.y - origin.y)
+            // Spill alpha is
+            // 0.96 * 0.52 * exp(-dist / 80):
+            // past 320pt it is under 0.01, so
+            // far keys get no animation
+            // instead of an invisible one.
+            if !own, dist > 320 { continue }
             // Only the pressed key lights its
             // bulb; neighbours receive spilled
             // light in the source colour with
             // natural falloff, their bulbs stay
             // at rest (user 2026-12-31). Same
             // spill math as the 3D scene.
-            let own = key === source
             let delay = own
                 ? 0
                 : ChristmasMath.spillDelay(
@@ -2019,10 +2193,6 @@ enum BulbWave {
                     level: ChristmasMath
                         .spillStrength(
                             distance: Double(dist))))
-            let colors = (source as? KeyButton)?
-                .bulbGlowColors
-                ?? (source as? DeleteKey)?
-                    .bulbGlowColors
             // Direction from this key to the
             // source bulb: neighbours catch
             // light on the facing side only.
@@ -2576,7 +2746,8 @@ struct KeyDecorLayers {
             for (slot, layer) in
                 bulbLayers.enumerated()
             where !layer.isHidden
-                && slot < bulbDarkColors.count {
+                && slot < bulbDarkColors.count
+                && slot < bulbLitColors.count {
                 let dark = bulbDarkColors[slot]
                 let litC = bulbLitColors[slot]
                 for keyPath in ["fillColor",
@@ -3765,18 +3936,36 @@ enum ThemeDecorRenderer {
     /// the pack declares the christmas-tree
     /// expand icon, so other themes keep the
     /// untouched SF Symbol.
+    /// Drawn once per kind and cached, like
+    /// expandIconImage's cachedTreeIcon;
+    /// a theme or pack-version change drops
+    /// the cache. The style guard runs
+    /// before the cache read, so other
+    /// themes still get nil.
+    private static var cachedToolbarIcons:
+        [Int: UIImage] = [:]
+    private static var cachedToolbarTheme = ""
     static func toolbarIconImage(
         kind: Int
     ) -> UIImage? {
         guard KeyStyle.decor("expandIcon")?.style
                 == "christmas-tree"
         else { return nil }
+        let theme = KeyStyle.theme + "|"
+            + (KeyStyle.palette?.version ?? "")
+        if theme != cachedToolbarTheme {
+            cachedToolbarTheme = theme
+            cachedToolbarIcons = [:]
+        }
+        if let cached = cachedToolbarIcons[kind] {
+            return cached
+        }
         let size = CGSize(width: 15, height: 15)
         let red = UIColor(red: 0.78, green: 0.16,
                           blue: 0.20, alpha: 1)
         let gold = UIColor(red: 0.94, green: 0.72,
                            blue: 0.24, alpha: 1)
-        return UIGraphicsImageRenderer(
+        let image = UIGraphicsImageRenderer(
             size: size).image { ctx in
             // Paths below are drawn on a 30pt
             // canvas; render at half scale.
@@ -3912,5 +4101,7 @@ enum ThemeDecorRenderer {
                     height: 7)).fill()
             }
         }.withRenderingMode(.alwaysOriginal)
+        cachedToolbarIcons[kind] = image
+        return image
     }
 }

@@ -264,6 +264,27 @@ final class ShuangpinTests: XCTestCase {
             decoded.boundaries.map { $0.1 }, [0, 2, 4])
     }
 
+    func testDecode_umlautAndYFinal_normalized() {
+        // ü syllables (n/l only) fold to v for
+        // the engine; display keeps ü.
+        XCTAssertEqual(
+            PinyinDisplay.decode("lv").pinyin, "lv")
+        XCTAssertEqual(
+            PinyinDisplay.decode("nt").pinyin, "nve")
+        XCTAssertEqual(
+            PinyinDisplay.fullPinyin(for: "lv"), "lü")
+        // y final: uai after g/k/h/zh/ch/sh,
+        // ing elsewhere.
+        XCTAssertEqual(
+            PinyinDisplay.decode("gy").pinyin, "guai")
+        XCTAssertEqual(
+            PinyinDisplay.decode("iy").pinyin, "chuai")
+        XCTAssertEqual(
+            PinyinDisplay.decode("jy").pinyin, "jing")
+        XCTAssertEqual(
+            PinyinDisplay.decode("my").pinyin, "ming")
+    }
+
     func testDecode_danglingInitial_keptAsLetters() {
         XCTAssertEqual(
             PinyinDisplay.decode("nih").pinyin, "nih")

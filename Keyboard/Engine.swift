@@ -123,6 +123,14 @@ final class Engine {
         case lastLearned, userPhrases, userPhraseTimes
         case bigrams, contextCounts, contextCountTimes
     }
+    /// Composite prune key: hashing the pair
+    /// directly instead of allocating a
+    /// "first\u{1}second" string per leaf
+    /// (18000 of them in the bigram prune).
+    private struct PairKey: Hashable {
+        let first: String
+        let second: String
+    }
     private var dirtyTables: Set<LearningTable> = []
     private var userCounts: [String: Int] = [:] {
         didSet { dirtyTables.insert(.userCounts) }
@@ -410,12 +418,24 @@ final class Engine {
                 }
             }
         }
+        // Drop the folded long keys: keeping
+        // them re-ran this fold on every cold
+        // start and persisted dead rows
+        // forever. Learning double-writes the
+        // tail row, so association survives on
+        // it; deletion is marked dirty even
+        // when the fold added no new leaf.
+        if foldSrc > 0 {
+            bigrams = bigrams.filter {
+                $0.key.count <= 2
+            }
+        }
         PerfLog.recordCounters([
             ("bgKeysAfterFold", bigrams.count),
             ("bgFoldSrc", foldSrc),
             ("bgFoldNewKey", foldNewKey),
             ("bgFoldNewLeaf", foldNewLeaf)])
-        if bigramLoad.needsPersist || foldNewLeaf > 0 {
+        if bigramLoad.needsPersist || foldSrc > 0 {
             dirtyTables.insert(.bigrams)
         }
         // No dictionary substrate build any more:
@@ -955,6 +975,18 @@ final class Engine {
         }
     }
 
+    /// Decay factor for a learned phrase by
+    /// last-pick age; shared by ranking and
+    /// the prune scans so they cannot drift.
+    private func phraseFactor(
+        lastPicked: Double
+    ) -> Double {
+        if lastPicked == 0 { return 0.6 }
+        let ageDays = (boostNow - lastPicked) / 86400
+        return ageDays < 7 ? 1.0
+            : (ageDays < 30 ? 0.6 : 0.3)
+    }
+
     /// Learned phrases for `code`, best first. Ranking is decayed
     /// count (same 7d / 30d age brackets as userBoost), then most
     /// recently picked, then text so the order is deterministic.
@@ -971,11 +1003,9 @@ final class Engine {
         let times = userPhraseTimes[code] ?? [:]
         return phrases.map { text, count in
             let last = times[text] ?? 0
-            let ageDays = (boostNow - last) / 86400
-            let factor = last == 0 ? 0.6
-                : (ageDays < 7 ? 1.0 : (ageDays < 30 ? 0.6 : 0.3))
             return (text: text,
-                    effective: Double(count) * factor,
+                    effective: Double(count)
+                        * phraseFactor(lastPicked: last),
                     lastPicked: last)
         }.sorted {
             if $0.effective != $1.effective {
@@ -986,6 +1016,45 @@ final class Engine {
             }
             return $0.text < $1.text
         }
+    }
+
+    /// Best phrase score for `code` by linear
+    /// scan: exactly rankedPhrases(for:).first
+    /// (effective, then lastPicked, then
+    /// smallest text) without sorting the row.
+    /// The >3000-code prune runs this per code
+    /// on the pick path; 3000 nested sorts
+    /// there blocked selection.
+    private func bestPhrase(
+        for code: String
+    ) -> (effective: Double, lastPicked: Double) {
+        guard let phrases = userPhrases[code]
+        else { return (0, 0) }
+        let times = userPhraseTimes[code] ?? [:]
+        var best: (text: String, effective: Double,
+                   lastPicked: Double)?
+        for (text, count) in phrases {
+            let last = times[text] ?? 0
+            let effective = Double(count)
+                * phraseFactor(lastPicked: last)
+            if let current = best {
+                if effective < current.effective {
+                    continue
+                }
+                if effective == current.effective {
+                    if last < current.lastPicked {
+                        continue
+                    }
+                    if last == current.lastPicked,
+                       text > current.text {
+                        continue
+                    }
+                }
+            }
+            best = (text, effective, last)
+        }
+        return (best?.effective ?? 0,
+                best?.lastPicked ?? 0)
     }
 
     /// Association admission gate for cloud/LLM
@@ -1093,7 +1162,9 @@ final class Engine {
                 if $0.2 != $1.2 { return $0.2 > $1.2 }
                 if $0.0 != $1.0 { return $0.0 < $1.0 }
                 return $0.1 < $1.1
-            }.prefix(18000).map { $0.0 + "\u{1}" + $0.1 })
+            }.prefix(18000).map {
+                PairKey(first: $0.0, second: $0.1)
+            })
             for previous in Array(bigrams.keys) {
                 // Snapshot before subscript-assign: reading
                 // bigrams[previous] on the RHS of a subscript
@@ -1102,7 +1173,9 @@ final class Engine {
                 // trap at runtime, 1.1.24 crash).
                 if let row = bigrams[previous] {
                     bigrams[previous] = row.filter {
-                        keep.contains(previous + "\u{1}" + $0.key)
+                        keep.contains(PairKey(
+                            first: previous,
+                            second: $0.key))
                     }
                 }
                 if bigrams[previous]?.isEmpty == true {
@@ -1665,9 +1738,9 @@ final class Engine {
             // a fresh count-1 phrase is not pruned on arrival.
             let keep = Set(userPhrases.keys
                 .map { code -> (String, Double, Double) in
-                    let best = rankedPhrases(for: code).first
-                    return (code, best?.effective ?? 0,
-                            best?.lastPicked ?? 0)
+                    let best = bestPhrase(for: code)
+                    return (code, best.effective,
+                            best.lastPicked)
                 }
                 .sorted {
                     if $0.1 != $1.1 { return $0.1 > $1.1 }
@@ -1694,27 +1767,38 @@ final class Engine {
             boostNow = Date().timeIntervalSince1970
             var leaves: [(String, String, Double, Double)] = []
             leaves.reserveCapacity(phraseLeaves)
-            for code in userPhrases.keys {
-                for phrase in rankedPhrases(for: code) {
-                    leaves.append((code, phrase.text,
-                                   phrase.effective,
-                                   phrase.lastPicked))
+            // Same effective/lastPicked values
+            // rankedPhrases computed, without
+            // sorting every row first.
+            for (code, row) in userPhrases {
+                let times = userPhraseTimes[code] ?? [:]
+                for (text, count) in row {
+                    let last = times[text] ?? 0
+                    leaves.append(
+                        (code, text,
+                         Double(count) * phraseFactor(
+                            lastPicked: last),
+                         last))
                 }
             }
             let keep = Set(leaves.sorted {
                 if $0.2 != $1.2 { return $0.2 > $1.2 }
                 if $0.3 != $1.3 { return $0.3 > $1.3 }
                 return $0.1 < $1.1
-            }.prefix(9000).map { $0.0 + "\u{1}" + $0.1 })
+            }.prefix(9000).map {
+                PairKey(first: $0.0, second: $0.1)
+            })
             for code in Array(userPhrases.keys) {
                 if let row = userPhrases[code] {
                     userPhrases[code] = row.filter {
-                        keep.contains(code + "\u{1}" + $0.key)
+                        keep.contains(PairKey(
+                            first: code, second: $0.key))
                     }
                 }
                 if let row = userPhraseTimes[code] {
                     userPhraseTimes[code] = row.filter {
-                        keep.contains(code + "\u{1}" + $0.key)
+                        keep.contains(PairKey(
+                            first: code, second: $0.key))
                     }
                 }
                 if userPhrases[code]?.isEmpty == true {
@@ -1790,9 +1874,14 @@ enum PinyinDisplay {
         var boundaries = [(0, 0)]
         var index = 0
         while index + 1 < chars.count {
-            pinyin += decodePair(chars[index],
-                                 chars[index + 1])
-                .replacingOccurrences(of: "ü", with: "v")
+            let syllable = decodePair(
+                chars[index], chars[index + 1])
+            // Only n/l syllables carry ü; skip
+            // the Foundation replace otherwise.
+            pinyin += syllable.contains("ü")
+                ? syllable.replacingOccurrences(
+                    of: "ü", with: "v")
+                : syllable
             index += 2
             boundaries.append((pinyin.count, index))
         }
@@ -1893,7 +1982,12 @@ enum PinyinDisplay {
         case "r": final = "uan"
         case "t": final = (first == "n" || first == "l") ? "üe" : "ue"
         case "y":
-            final = ["g", "k", "h", "zh", "ch", "sh"].contains(initial) ? "uai" : "ing"
+            switch initial {
+            case "g", "k", "h", "zh", "ch", "sh":
+                final = "uai"
+            default:
+                final = "ing"
+            }
         case "u": final = "u"
         case "i": final = "i"
         case "o":

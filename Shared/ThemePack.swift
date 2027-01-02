@@ -139,8 +139,11 @@ struct ThemePack: Codable, Equatable {
     /// (user 2027-01-02). Normalize generically:
     /// fullwidth ASCII folds to halfwidth, CJK
     /// punctuation maps to its ASCII counterpart.
-    static func glyphKey(_ title: String) -> String {
-        let cjk: [Unicode.Scalar: Character] = [
+    /// Static: glyphKey runs on the press
+    /// path, rebuilding this table per call
+    /// was pure heap churn.
+    private static let cjkPunctuation:
+        [Unicode.Scalar: Character] = [
             "\u{3002}": ".", "\u{3001}": ",",
             "\u{300C}": "\"", "\u{300D}": "\"",
             "\u{300E}": "'", "\u{300F}": "'",
@@ -152,9 +155,10 @@ struct ThemePack: Codable, Equatable {
             "\u{2019}": "'", "\u{201C}": "\"",
             "\u{201D}": "\"", "\u{3000}": " ",
         ]
+    static func glyphKey(_ title: String) -> String {
         var out = ""
         for scalar in title.unicodeScalars {
-            if let mapped = cjk[scalar] {
+            if let mapped = cjkPunctuation[scalar] {
                 out.append(mapped)
             } else if (0xFF01...0xFF5E)
                 .contains(scalar.value),

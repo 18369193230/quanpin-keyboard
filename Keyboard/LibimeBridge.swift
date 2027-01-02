@@ -495,21 +495,98 @@ final class LibimeBridge {
         return text.isEmpty ? buffer : text
     }
 
+    // pinBlockOrder / appendPickCode are pure
+    // rerank/pick helpers; they live here
+    // because this file is compiled into the
+    // host app target, so the unit tests can
+    // see them (KeyboardViewController is
+    // extension-only), same as ninePattern.
+
+    /// Move pinned texts as one block, keeping their
+    /// relative reranked order inside each coverage
+    /// tier. Coverage discipline: a partial-coverage
+    /// pin never jumps over the best full-coverage
+    /// candidate -- typing a whole phrase must not
+    /// surface a single char first. The block goes
+    /// right after the best full-coverage candidate
+    /// when that candidate is not itself pinned;
+    /// when it is pinned (so the block already
+    /// holds the best full candidate) the block
+    /// leads, full-coverage pins first -- searching
+    /// for the anchor after removing the block
+    /// found nothing and dropped the whole block,
+    /// partial pin included, at index 0. Unknown
+    /// consumed counts as not full but not
+    /// partial, as before.
+    static func pinBlockOrder(
+        _ order: [String], pinned: [String],
+        bufferCount: Int,
+        consumed: (String) -> Int?
+    ) -> [String] {
+        let movable = order.filter {
+            pinned.contains($0)
+        }
+        guard !movable.isEmpty else { return order }
+        let fullPins = movable.filter {
+            consumed($0) == bufferCount
+        }
+        let block = fullPins + movable.filter {
+            consumed($0) != bufferCount
+        }
+        var rest = order
+        rest.removeAll { pinned.contains($0) }
+        let hasPartial = movable.contains {
+            (consumed($0) ?? bufferCount) < bufferCount
+        }
+        let bestFull = order.first {
+            consumed($0) == bufferCount
+        }
+        var target = 0
+        if hasPartial, let bestFull,
+           !pinned.contains(bestFull),
+           let at = rest.firstIndex(of: bestFull) {
+            target = at + 1
+        }
+        rest.insert(contentsOf: block,
+                    at: min(target, rest.count))
+        return rest
+    }
+
+    /// Append one pick's segment to the accumulated
+    /// multi-pick code: space-separated when the
+    /// segment is syllables (quanpin / nine-grid
+    /// intendedCode), plain concatenation for
+    /// shuangpin code pairs. An empty segment
+    /// (nine-grid pick with no reading) adds
+    /// nothing, not even a separator.
+    static func appendPickCode(
+        _ existing: String, segment: String,
+        spaced: Bool
+    ) -> String {
+        if segment.isEmpty { return existing }
+        if existing.isEmpty || !spaced {
+            return existing + segment
+        }
+        return existing + " " + segment
+    }
+
     /// Expand sidebar entries: one per syllable of
     /// the preview segmentation, cumulative consumed.
     /// Digit pattern of one syllable on the
     /// nine-grid keypad (2=abc ... 9=wxyz).
+    private static let nineDigitMap: [UInt8] =
+        Array("22233344455566677778889999".utf8)
+
     static func ninePattern(_ syllable: String)
         -> String {
-        let keys = Array("22233344455566677778889999")
-        var out = ""
-        for chr in syllable {
-            guard let ascii = chr.asciiValue,
-                  ascii >= 97, ascii <= 122
+        var out: [UInt8] = []
+        out.reserveCapacity(syllable.utf8.count)
+        for byte in syllable.utf8 {
+            guard byte >= 97, byte <= 122
             else { return "" }
-            out.append(keys[Int(ascii - 97)])
+            out.append(nineDigitMap[Int(byte - 97)])
         }
-        return out
+        return String(decoding: out, as: UTF8.self)
     }
 
     /// Expand sidebar entries for a nine-grid
@@ -558,6 +635,21 @@ final class LibimeBridge {
         intendedCodes: [String]
     ) -> [[String]] {
         let chars = Array(buffer)
+        // Split and pattern each code once, up
+        // front: the boundary loop used to re-split
+        // every code and recompute the same
+        // syllable's pattern once per boundary.
+        // Only syllables up to the last boundary
+        // are ever read.
+        let parsed = intendedCodes.map { code in
+            code.split(separator: " ")
+                .prefix(boundaries.count)
+                .map { part -> (String, String) in
+                    let syllable = String(part)
+                    return (syllable,
+                            ninePattern(syllable))
+                }
+        }
         return boundaries.enumerated().map { index, boundary in
             let start = index == 0
                 ? 0 : boundaries[index - 1].consumed
@@ -566,12 +658,10 @@ final class LibimeBridge {
                                   chars.count)])
                 .replacingOccurrences(of: "'", with: "")
             var out = [boundary.title]
-            for code in intendedCodes {
-                let syllables = code.split(separator: " ")
-                    .map(String.init)
+            for syllables in parsed {
                 guard syllables.count > index else { continue }
-                let syllable = syllables[index]
-                guard ninePattern(syllable) == segment,
+                let (syllable, pattern) = syllables[index]
+                guard pattern == segment,
                       !out.contains(syllable)
                 else { continue }
                 out.append(syllable)

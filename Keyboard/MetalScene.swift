@@ -192,6 +192,20 @@ final class MetalSceneRenderer: NSObject {
     private var indexBuffers: [MetalGeo: MTLBuffer] = [:]
     private var indexCounts: [MetalGeo: Int] = [:]
     private var instanceBuffer: MTLBuffer?
+    /// Per-frame instance scratch, reused
+    /// across frames (capacity retained):
+    /// collect fills these, render sorts
+    /// only the lightweight index array and
+    /// copies instances straight into the
+    /// GPU buffer. No per-frame flat /
+    /// ordered / slice arrays of 112B
+    /// Instance values at 120Hz.
+    private var flatGeos: [MetalGeo] = []
+    private var flatInstances: [Instance] = []
+    private var flatZ: [Float] = []
+    private var orderIndices: [Int] = []
+    private var drawRuns:
+        [(MetalGeo, Int, Int)] = []
     /// Instance ceiling per frame. Raised
     /// 768->1280 (user 2027-01-01: linkage
     /// vanished): capsule slots added 68
@@ -372,6 +386,11 @@ final class MetalSceneRenderer: NSObject {
         vertexBuffers = [:]
         indexBuffers = [:]
         instanceBuffer = nil
+        flatGeos = []
+        flatInstances = []
+        flatZ = []
+        orderIndices = []
+        drawRuns = []
         pipeline = nil
         queue = nil
         device = nil
@@ -489,30 +508,71 @@ final class MetalSceneRenderer: NSObject {
             }
         }
         guard let cg = image.cgImage else { return }
+        // Upload straight from the cgImage
+        // when its layout is a plain 32bpp
+        // premultiplied RGBA/BGRA buffer
+        // (the usual renderer output): skips
+        // the extra pixels array + redraw
+        // copy. Any other layout falls back
+        // to the CGContext conversion below.
+        var directData: CFData?
+        var directFormat: MTLPixelFormat?
+        let order = cg.bitmapInfo
+            .intersection(.byteOrderMask)
+        if cg.width == w, cg.height == h,
+           cg.bitsPerPixel == 32,
+           cg.bitsPerComponent == 8,
+           cg.bytesPerRow >= w * 4,
+           cg.colorSpace?.model == .rgb,
+           let data = cg.dataProvider?.data,
+           CFDataGetLength(data)
+               >= cg.bytesPerRow * h {
+            if cg.alphaInfo == .premultipliedLast,
+               order == .byteOrder32Big
+                   || order == .byteOrderDefault {
+                directFormat = .rgba8Unorm
+            } else if cg.alphaInfo
+                          == .premultipliedFirst,
+                      order == .byteOrder32Little {
+                directFormat = .bgra8Unorm
+            }
+            if directFormat != nil {
+                directData = data
+            }
+        }
         let desc = MTLTextureDescriptor
             .texture2DDescriptor(
-                pixelFormat: .rgba8Unorm,
+                pixelFormat: directFormat
+                    ?? .rgba8Unorm,
                 width: w, height: h,
                 mipmapped: false)
         desc.usage = .shaderRead
         guard let tex = device.makeTexture(
             descriptor: desc) else { return }
-        var pixels = [UInt8](
-            repeating: 0, count: w * h * 4)
-        guard let ctx = CGContext(
-            data: &pixels, width: w, height: h,
-            bitsPerComponent: 8,
-            bytesPerRow: w * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGImageAlphaInfo
-                .premultipliedLast.rawValue)
-        else { return }
-        ctx.draw(cg, in: CGRect(
-            x: 0, y: 0, width: w, height: h))
-        tex.replace(
-            region: MTLRegionMake2D(0, 0, w, h),
-            mipmapLevel: 0, withBytes: pixels,
-            bytesPerRow: w * 4)
+        if let directData,
+           let ptr = CFDataGetBytePtr(directData) {
+            tex.replace(
+                region: MTLRegionMake2D(0, 0, w, h),
+                mipmapLevel: 0, withBytes: ptr,
+                bytesPerRow: cg.bytesPerRow)
+        } else {
+            var pixels = [UInt8](
+                repeating: 0, count: w * h * 4)
+            guard let ctx = CGContext(
+                data: &pixels, width: w, height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: w * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGImageAlphaInfo
+                    .premultipliedLast.rawValue)
+            else { return }
+            ctx.draw(cg, in: CGRect(
+                x: 0, y: 0, width: w, height: h))
+            tex.replace(
+                region: MTLRegionMake2D(0, 0, w, h),
+                mipmapLevel: 0, withBytes: pixels,
+                bytesPerRow: w * 4)
+        }
         glyphTexture = tex
     }
 
@@ -622,8 +682,7 @@ final class MetalSceneRenderer: NSObject {
     }
 
     private func collectInstances(
-        _ node: MetalNode, parent: simd_float4x4,
-        into flat: inout [(MetalGeo, Instance)]
+        _ node: MetalNode, parent: simd_float4x4
     ) {
         let world = simd_mul(parent, nodeMatrix(node))
         if let geo = node.geo {
@@ -637,15 +696,16 @@ final class MetalSceneRenderer: NSObject {
             params.w = node.shade == .glyph
                 ? node.shadePhase
                 : Float(frameTime) + node.shadePhase
-            flat.append((geo, Instance(
+            flatGeos.append(geo)
+            flatZ.append(world.columns.3.z)
+            flatInstances.append(Instance(
                 model: world, color: color,
                 params: params,
                 extra: matExtra[node.mat]
-                    ?? SIMD4(metal, 0, 0, 0))))
+                    ?? SIMD4(metal, 0, 0, 0)))
         }
         for child in node.children {
-            collectInstances(child, parent: world,
-                             into: &flat)
+            collectInstances(child, parent: world)
         }
     }
 
@@ -689,15 +749,17 @@ final class MetalSceneRenderer: NSObject {
 
     private func render() {
         guard isViable, let queue,
-              let pipeline, let instanceBuffer,
-              let drawable = metalLayer.nextDrawable()
+              let pipeline, let instanceBuffer
         else { return }
-        var flat: [(MetalGeo, Instance)] = []
+        flatGeos.removeAll(keepingCapacity: true)
+        flatInstances.removeAll(
+            keepingCapacity: true)
+        flatZ.removeAll(keepingCapacity: true)
         collectInstances(
             root,
-            parent: matrix_identity_float4x4,
-            into: &flat)
-        guard flat.count <= Self.maxInstances
+            parent: matrix_identity_float4x4)
+        guard flatInstances.count
+                <= Self.maxInstances
         else { return }
         // Painter sort back-to-front by world z
         // (stable within a plane: build order is
@@ -706,12 +768,20 @@ final class MetalSceneRenderer: NSObject {
         // behind, strips mid, highlight bands
         // front; glow/halo behind bulbs -- so
         // this replaces the depth texture.
-        let ordered = flat.enumerated().sorted {
-            let za = $0.element.1.model.columns.3.z
-            let zb = $1.element.1.model.columns.3.z
-            if za != zb { return za < zb }
-            return $0.offset < $1.offset
-        }.map { $0.element }
+        // Only the index array moves; the
+        // 112B instances stay put until the
+        // single copy into the GPU buffer.
+        orderIndices.removeAll(
+            keepingCapacity: true)
+        orderIndices.append(
+            contentsOf: flatInstances.indices)
+        let zs = flatZ
+        orderIndices.sort {
+            if zs[$0] != zs[$1] {
+                return zs[$0] < zs[$1]
+            }
+            return $0 < $1
+        }
 
         // Never block the touch/main path
         // waiting for the GPU: skip this
@@ -720,29 +790,46 @@ final class MetalSceneRenderer: NSObject {
         guard frameSemaphore.wait(
             timeout: .now()) == .success
         else { return }
+        // Drawable only after the semaphore:
+        // a skipped frame must not consume
+        // one from the small drawable pool.
+        // Every return past the wait signals
+        // back, except the committed frame
+        // whose completion handler signals.
+        guard let drawable =
+                metalLayer.nextDrawable()
+        else {
+            frameSemaphore.signal()
+            return
+        }
         var offset = 0
-        var draws: [(MetalGeo, Int, Int)] = []
+        drawRuns.removeAll(keepingCapacity: true)
         var runStart = 0
-        while runStart < ordered.count {
-            let geo = ordered[runStart].0
+        let stride = MemoryLayout<Instance>.stride
+        while runStart < orderIndices.count {
+            let geo = flatGeos[orderIndices[runStart]]
             var runEnd = runStart + 1
-            while runEnd < ordered.count,
-                  ordered[runEnd].0 == geo {
+            while runEnd < orderIndices.count,
+                  flatGeos[orderIndices[runEnd]]
+                      == geo {
                 runEnd += 1
             }
-            let instances = ordered[runStart..<runEnd]
-                .map { $0.1 }
-            let bytes = instances.count * 112
-            instances.withUnsafeBytes { raw in
-                instanceBuffer.contents()
+            flatInstances.withUnsafeBufferPointer {
+                buf in
+                var dst = instanceBuffer.contents()
                     .advanced(by: offset)
-                    .copyMemory(
-                        from: raw.baseAddress!,
-                        byteCount: bytes)
+                for pos in runStart..<runEnd {
+                    dst.copyMemory(
+                        from: buf.baseAddress!
+                            .advanced(
+                                by: orderIndices[pos]),
+                        byteCount: stride)
+                    dst = dst.advanced(by: stride)
+                }
             }
-            draws.append(
-                (geo, offset, instances.count))
-            offset += bytes
+            drawRuns.append(
+                (geo, offset, runEnd - runStart))
+            offset += (runEnd - runStart) * stride
             runStart = runEnd
         }
 
@@ -810,7 +897,7 @@ final class MetalSceneRenderer: NSObject {
                 .stride, index: 2)
         enc.setFragmentTexture(
             glyphTexture, index: 0)
-        for (geo, byteOffset, count) in draws {
+        for (geo, byteOffset, count) in drawRuns {
             guard let vb = vertexBuffers[geo],
                   let ib = indexBuffers[geo],
                   let indexCount = indexCounts[geo]

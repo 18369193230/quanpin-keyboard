@@ -109,3 +109,116 @@ final class SerialThreadExecutorTests: XCTestCase {
         wait(for: [done], timeout: 5)
     }
 }
+
+/// Pin-block coverage discipline in rerank order:
+/// a partial-coverage pin must never surface ahead
+/// of the best full-coverage candidate, including
+/// when that candidate is itself pinned.
+final class PinBlockOrderTests: XCTestCase {
+    private func order(
+        _ texts: [String], pinned: [String],
+        consumed: [String: Int], bufferCount: Int = 4
+    ) -> [String] {
+        LibimeBridge.pinBlockOrder(
+            texts, pinned: pinned,
+            bufferCount: bufferCount) { consumed[$0] }
+    }
+
+    func testBestFullPinned_partialPinNotFirst() {
+        // The defect: best full （全词） is pinned, so
+        // removing the block removed the anchor and
+        // the partial pin landed at index 0.
+        let out = order(
+            ["单", "全词", "其他", "乙"],
+            pinned: ["单", "全词"],
+            consumed: ["单": 2, "全词": 4,
+                       "其他": 4, "乙": 2])
+        XCTAssertEqual(out, ["全词", "单", "其他", "乙"])
+    }
+
+    func testBestFullNotPinned_blockAfterAnchor() {
+        // Unchanged placement; inside the block the
+        // full pin now precedes the partial pin.
+        let out = order(
+            ["全词", "单", "全钉", "乙"],
+            pinned: ["单", "全钉"],
+            consumed: ["全词": 4, "单": 2,
+                       "全钉": 4, "乙": 2])
+        XCTAssertEqual(out, ["全词", "全钉", "单", "乙"])
+    }
+
+    func testPartialPinOnly_afterBestFull() {
+        let out = order(
+            ["单", "全词", "乙"],
+            pinned: ["单"],
+            consumed: ["单": 2, "全词": 4, "乙": 2])
+        XCTAssertEqual(out, ["全词", "单", "乙"])
+    }
+
+    func testFullPinOnly_holdsFirstPlace() {
+        let out = order(
+            ["甲词", "乙词", "丙词"],
+            pinned: ["乙词"],
+            consumed: ["甲词": 4, "乙词": 4, "丙词": 4])
+        XCTAssertEqual(out, ["乙词", "甲词", "丙词"])
+    }
+
+    func testNoFullCandidate_partialPinLeads() {
+        let out = order(
+            ["甲", "单"],
+            pinned: ["单"],
+            consumed: ["甲": 2, "单": 2])
+        XCTAssertEqual(out, ["单", "甲"])
+    }
+
+    func testNoPins_orderUntouched() {
+        let out = order(
+            ["甲", "全词"],
+            pinned: [],
+            consumed: ["甲": 2, "全词": 4])
+        XCTAssertEqual(out, ["甲", "全词"])
+    }
+}
+
+/// Multi-pick code accumulation: quanpin segments
+/// keep their syllable boundary, shuangpin code
+/// pairs concatenate exactly as before.
+final class AppendPickCodeTests: XCTestCase {
+    func testQuanpinSegments_spaceSeparated() {
+        var code = LibimeBridge
+            .appendPickCode("", segment: "xi",
+                            spaced: true)
+        code = LibimeBridge
+            .appendPickCode(code, segment: "an",
+                            spaced: true)
+        XCTAssertEqual(code, "xi an")
+    }
+
+    func testNineGridMultiSyllableSegment_keepsSpaces() {
+        let code = LibimeBridge
+            .appendPickCode("ni hao", segment: "ma",
+                            spaced: true)
+        XCTAssertEqual(code, "ni hao ma")
+    }
+
+    func testShuangpinSegments_concatenated() {
+        var code = LibimeBridge
+            .appendPickCode("", segment: "bi",
+                            spaced: false)
+        code = LibimeBridge
+            .appendPickCode(code, segment: "bi",
+                            spaced: false)
+        XCTAssertEqual(code, "bibi")
+    }
+
+    func testEmptySegment_addsNothing() {
+        XCTAssertEqual(
+            LibimeBridge.appendPickCode(
+                "xi", segment: "", spaced: true),
+            "xi")
+        XCTAssertEqual(
+            LibimeBridge.appendPickCode(
+                "", segment: "", spaced: true),
+            "")
+    }
+}

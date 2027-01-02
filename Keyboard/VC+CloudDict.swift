@@ -176,25 +176,66 @@ extension KeyboardViewController {
             // counts as a failure.
             var segmentFailures = 0
             var lastError: Error?
-            for query in queries {
-                if Task.isCancelled { break }
-                guard let segmentRequest =
-                    makeRequest(query) else { continue }
-                do {
-                    let (data, response) = try await Self
-                        .cloudDictSession
-                        .data(for: segmentRequest)
-                    let status = (response
-                        as? HTTPURLResponse)?
-                        .statusCode ?? -1
-                    guard status == 200 else {
-                        throw URLError(.badServerResponse)
+            // Segment queries run concurrently (at
+            // most three): serial awaits stacked each
+            // segment's radio latency, so a slow first
+            // segment pushed the rest past the pause
+            // the words were for. Results are
+            // assembled back in query order, so
+            // fetched order, first-wins dedup below,
+            // failure count and lastError match the
+            // serial loop exactly. Cancellation
+            // propagates into the child requests; a
+            // cancelled segment is neither fetched
+            // nor a failure (the isCancelled check
+            // below owns that path, as before).
+            let requests = queries.enumerated()
+                .compactMap { index, query in
+                    makeRequest(query).map {
+                        (index, query, $0)
                     }
-                    let decoded = try JSONDecoder().decode(
-                        [CloudWord].self, from: data)
+                }
+            let results = await withTaskGroup(
+                of: (Int, String, [CloudWord]?,
+                     Error?).self
+            ) { group in
+                for (index, query, request) in requests {
+                    group.addTask {
+                        do {
+                            let (data, response) =
+                                try await Self
+                                .cloudDictSession
+                                .data(for: request)
+                            let status = (response
+                                as? HTTPURLResponse)?
+                                .statusCode ?? -1
+                            guard status == 200 else {
+                                throw URLError(
+                                    .badServerResponse)
+                            }
+                            let decoded = try JSONDecoder()
+                                .decode([CloudWord].self,
+                                        from: data)
+                            return (index, query,
+                                    decoded, nil)
+                        } catch {
+                            return (index, query, nil,
+                                    Task.isCancelled
+                                        ? nil : error)
+                        }
+                    }
+                }
+                var collected: [(Int, String,
+                                 [CloudWord]?, Error?)] = []
+                for await result in group {
+                    collected.append(result)
+                }
+                return collected.sorted { $0.0 < $1.0 }
+            }
+            for (_, query, decoded, error) in results {
+                if let decoded {
                     fetched += decoded.map { (query, $0) }
-                } catch {
-                    if Task.isCancelled { break }
+                } else if let error {
                     segmentFailures += 1
                     lastError = error
                 }

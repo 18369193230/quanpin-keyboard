@@ -93,6 +93,16 @@ final class ThemeSceneEngine {
     }
 
     func clearState() {
+        // Detach the whole node subtree, not
+        // just the side references below:
+        // root outlives this engine (it is
+        // the renderer's), so children left
+        // attached would keep every node
+        // alive and render on top of the
+        // next scene. fallbackRoot is the
+        // no-renderer twin; clear both.
+        renderer?.root.children.removeAll()
+        fallbackRoot.children.removeAll()
         anims = []
         strips = []
         stripShadows = []
@@ -2017,6 +2027,11 @@ final class ThemeSceneEngine {
              fromA: $0.node.alpha,
              fromS: $0.node.scale.y)
         }
+        // k >= 0.999 can fire on several
+        // frames (tick also re-applies the
+        // target on the finishing frame);
+        // prune dead rows only once.
+        var pruned = false
         animate(tag: "paperFeed", from: 0,
                 pressed: true,
                 duration: ep(
@@ -2050,18 +2065,19 @@ final class ThemeSceneEngine {
                            * Float(k))
                 }
             }
-            if k >= 0.999 {
-                let dead = rows.filter {
+            if k >= 0.999, !pruned {
+                pruned = true
+                let dead = Set(rows.filter {
                     $0.age > keep
-                }.map(\.node)
-                self.root.children.removeAll {
-                    child in dead.contains {
-                        $0 === child
+                }.map { ObjectIdentifier($0.node) })
+                if !dead.isEmpty {
+                    self.root.children.removeAll {
+                        dead.contains(
+                            ObjectIdentifier($0))
                     }
-                }
-                self.inkHistory.removeAll {
-                    entry in dead.contains {
-                        $0 === entry.node
+                    self.inkHistory.removeAll {
+                        dead.contains(
+                            ObjectIdentifier($0.node))
                     }
                 }
             }
@@ -2708,36 +2724,55 @@ final class ThemeSceneEngine {
                 var spillOrigin: CGPoint?
                 var spillBest = 0.0
                 for wave in waves {
-                    let dx = Double(
-                        entry.frame.midX - wave.origin.x)
-                    let dy = Double(
-                        entry.frame.midY - wave.origin.y)
-                    let dist = (dx * dx + dy * dy)
-                        .squareRoot()
                     if wave.source == id {
+                        // Own key: distance never
+                        // enters the math.
                         let u = (now - wave.start)
                             / glowDuration
                         if u <= 1 {
                             own = max(own, ChristmasMath
                                 .glowEnvelope(u))
                         }
-                    } else {
-                        let age = now - wave.start
-                            - ChristmasMath.spillDelay(
-                                distance: dist)
-                        if age < 0 { continue }
-                        let u = age / glowDuration
-                        if u > 1 { continue }
-                        let s = ChristmasMath
-                            .spillStrength(distance: dist)
-                            * ChristmasMath
-                                .glowEnvelope(u)
-                        spill += s
-                        if s > spillBest {
-                            spillBest = s
-                            spillWash = wave.wash
-                            spillOrigin = wave.origin
-                        }
+                        continue
+                    }
+                    // Squared-distance pre-screen,
+                    // exact equivalent of the two
+                    // time gates below (spillDelay
+                    // is distance/4000): a key the
+                    // wave has not reached yet
+                    // (age < 0) or has already
+                    // passed (u > 1) skips the
+                    // square root entirely.
+                    let dx = Double(
+                        entry.frame.midX - wave.origin.x)
+                    let dy = Double(
+                        entry.frame.midY - wave.origin.y)
+                    let distSq = dx * dx + dy * dy
+                    let elapsed = now - wave.start
+                    let reach = 4000 * elapsed
+                    if distSq > reach * reach {
+                        continue
+                    }
+                    let passed = 4000
+                        * (elapsed - glowDuration)
+                    if passed > 0,
+                       distSq < passed * passed {
+                        continue
+                    }
+                    let dist = distSq.squareRoot()
+                    let age = elapsed
+                        - ChristmasMath.spillDelay(
+                            distance: dist)
+                    let u = age / glowDuration
+                    let s = ChristmasMath
+                        .spillStrength(distance: dist)
+                        * ChristmasMath
+                            .glowEnvelope(u)
+                    spill += s
+                    if s > spillBest {
+                        spillBest = s
+                        spillWash = wave.wash
+                        spillOrigin = wave.origin
                     }
                 }
                 spill = min(spill, spillCap)
