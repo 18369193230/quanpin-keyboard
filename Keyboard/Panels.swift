@@ -1106,13 +1106,28 @@ final class SettingsPanelView: UIView {
         let heightTitle = UILabel()
         heightTitle.text = "键盘高度"
         heightTitle.font = .systemFont(ofSize: 16, weight: .medium)
+        // Percent of the default height (302pt
+        // = 100%), same read as the volume %.
+        let heightValue = UILabel()
+        heightValue.font = .systemFont(ofSize: 15)
+        heightValue.textColor = .secondaryLabel
+        heightValue.textAlignment = .right
+        func heightLabel(_ value: Float) {
+            heightValue.text =
+                "\(Int((Double(value) / 302 * 100).rounded()))%"
+        }
+        let heightRow = UIStackView(
+            arrangedSubviews: [heightTitle, heightValue])
+        heightRow.axis = .horizontal
         let heightSlider = UISlider()
         heightSlider.minimumValue = 260
         heightSlider.maximumValue = 360
         let savedHeight = Settings.keyboardHeight
         heightSlider.value = Float(savedHeight > 0 ? savedHeight : 302)
+        heightLabel(heightSlider.value)
         heightSlider.addAction(UIAction { [weak self] action in
             guard let slider = action.sender as? UISlider else { return }
+            heightLabel(slider.value)
             self?.onHeightChanged?(Double(slider.value))
         }, for: .valueChanged)
         heightSlider.addAction(UIAction { action in
@@ -1265,7 +1280,7 @@ final class SettingsPanelView: UIView {
             return outer
         }
         let stack = UIStackView(arrangedSubviews: [
-            group("外观与手感", [heightTitle, heightSlider,
+            group("外观与手感", [heightRow, heightSlider,
                                 titleRow, slider, soundRow,
                                 volumeRow]),
             group("性能", [perfButton]),
