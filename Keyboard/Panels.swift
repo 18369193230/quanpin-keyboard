@@ -1146,17 +1146,67 @@ final class SettingsPanelView: UIView {
         let soundTitle = UILabel()
         soundTitle.text = "按键声音"
         soundTitle.font = .systemFont(ofSize: 16, weight: .medium)
-        let soundSwitch = UISwitch()
-        soundSwitch.isOn = Settings.keySound
-        soundSwitch.addAction(UIAction { action in
-            guard let toggle = action.sender as? UISwitch
-            else { return }
-            Settings.keySound = toggle.isOn
-        }, for: .valueChanged)
+        // Tap cycles the independent sound
+        // choice; the label names the current
+        // one so no picker row is needed here.
+        let soundButton = UIButton(type: .system)
+        func soundLabel() -> String {
+            switch Settings.keySoundChoice {
+            case "typeball": return "球头咔哒"
+            case "typewriter": return "打字机敲击"
+            case "bell": return "圣诞铃铛"
+            case "off": return "关闭"
+            default: return "跟随主题"
+            }
+        }
+        soundButton.setTitle(
+            soundLabel(), for: .normal)
+        soundButton.titleLabel?.font =
+            .systemFont(ofSize: 16)
+        soundButton.addAction(UIAction { _ in
+            let choices = Settings.keySoundChoices
+            let next = choices[
+                ((choices.firstIndex(
+                    of: Settings.keySoundChoice)
+                    ?? 0) + 1) % choices.count]
+            Settings.keySoundChoice = next
+            soundButton.setTitle(
+                soundLabel(), for: .normal)
+        }, for: .touchUpInside)
         let soundRow = UIStackView(
-            arrangedSubviews: [soundTitle, soundSwitch])
+            arrangedSubviews: [soundTitle, soundButton])
         soundRow.axis = .horizontal
         soundRow.alignment = .center
+        let volumeTitle = UILabel()
+        volumeTitle.text = "按键音量"
+        volumeTitle.font =
+            .systemFont(ofSize: 16, weight: .medium)
+        let volumeSlider = UISlider()
+        volumeSlider.minimumValue = 0
+        volumeSlider.maximumValue = 1
+        volumeSlider.value =
+            Float(Settings.keySoundVolume)
+        // Persist + preview on release, like the
+        // haptic slider (no suite write per tick).
+        volumeSlider.addAction(UIAction { action in
+            guard let slider = action.sender as? UISlider
+            else { return }
+            Settings.keySoundVolume =
+                Double(slider.value)
+            ThemeSound.play(
+                spec: ThemeSoundSpec.resolved(
+                    choice: Settings.keySoundChoice,
+                    theme: KeyStyle.palette?.sound,
+                    volumeScale:
+                        Settings.keySoundVolume))
+        }, for: [.touchUpInside, .touchUpOutside,
+                 .touchCancel])
+        let volumeRow = UIStackView(
+            arrangedSubviews: [volumeTitle,
+                               volumeSlider])
+        volumeRow.axis = .horizontal
+        volumeRow.alignment = .center
+        volumeRow.spacing = 12
 
         let hint = UILabel()
         hint.text = "更新词库、云端/本地大模型、云端候选、落叶等设置在「自然双拼」App 里"
@@ -1216,7 +1266,8 @@ final class SettingsPanelView: UIView {
         }
         let stack = UIStackView(arrangedSubviews: [
             group("外观与手感", [heightTitle, heightSlider,
-                                titleRow, slider, soundRow]),
+                                titleRow, slider, soundRow,
+                                volumeRow]),
             group("性能", [perfButton]),
             hint
         ])

@@ -287,6 +287,39 @@ struct ThemeSoundSpec: Codable, Equatable {
     }
     /// Effective volume; absent = moderate.
     var level: Double { volume ?? 0.5 }
+
+    /// Resolve the user's sound choice against
+    /// the theme's declaration: a fixed type
+    /// plays under every theme at its built-in
+    /// volume (the levels the three packs
+    /// shipped with), "off" is silent, "theme"
+    /// follows the pack.
+    static func resolved(
+        choice: String, theme: ThemeSoundSpec?,
+        volumeScale: Double = 1
+    ) -> ThemeSoundSpec? {
+        let base: ThemeSoundSpec?
+        switch choice {
+        case "off": base = nil
+        case "typeball":
+            base = ThemeSoundSpec(
+                type: "typeball", volume: 0.6)
+        case "typewriter":
+            base = ThemeSoundSpec(
+                type: "typewriter", volume: 0.55)
+        case "bell":
+            base = ThemeSoundSpec(
+                type: "bell", volume: 0.4)
+        default: base = theme
+        }
+        guard let base else { return nil }
+        let level = base.level
+            * min(1, max(0, volumeScale))
+        return level > 0
+            ? ThemeSoundSpec(
+                type: base.type, volume: level)
+            : nil
+    }
 }
 
 /// Keycap style: shape picks the cap

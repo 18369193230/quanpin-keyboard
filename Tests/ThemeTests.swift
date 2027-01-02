@@ -17,13 +17,42 @@ final class ThemeTests: XCTestCase {
             "typewriter-blue")
     }
 
-    func testKeySound_toggle_roundTrips() {
-        let before = Settings.keySound
-        defer { Settings.keySound = before }
-        Settings.keySound = false
-        XCTAssertFalse(Settings.keySound)
-        Settings.keySound = true
-        XCTAssertTrue(Settings.keySound)
+    func testKeySoundChoice_roundTrips() {
+        let before = Settings.keySoundChoice
+        defer { Settings.keySoundChoice = before }
+        Settings.keySoundChoice = "bell"
+        XCTAssertEqual(Settings.keySoundChoice, "bell")
+        Settings.keySoundChoice = "bogus"
+        XCTAssertEqual(Settings.keySoundChoice, "theme")
+    }
+
+    func testKeySound_resolved_decoupled() {
+        let theme = ThemeSoundSpec(
+            type: "typeball", volume: 0.6)
+        XCTAssertEqual(
+            ThemeSoundSpec.resolved(
+                choice: "theme", theme: theme), theme)
+        XCTAssertNil(ThemeSoundSpec.resolved(
+            choice: "off", theme: theme))
+        // Fixed choice ignores the theme entirely.
+        XCTAssertEqual(
+            ThemeSoundSpec.resolved(
+                choice: "bell", theme: theme)?.type,
+            "bell")
+        XCTAssertEqual(
+            ThemeSoundSpec.resolved(
+                choice: "typewriter", theme: nil)?.type,
+            "typewriter")
+        // Volume scale multiplies the level;
+        // zero silences.
+        XCTAssertEqual(
+            ThemeSoundSpec.resolved(
+                choice: "theme", theme: theme,
+                volumeScale: 0.5)?.level ?? 0,
+            0.3, accuracy: 0.001)
+        XCTAssertNil(ThemeSoundSpec.resolved(
+            choice: "bell", theme: theme,
+            volumeScale: 0))
     }
 
     func testNormalizedTheme_malformed_default() {

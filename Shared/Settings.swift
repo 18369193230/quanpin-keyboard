@@ -99,6 +99,7 @@ enum Settings {
         "color_primary", "color_candidate", "color_key",
         "kb_bg_enabled", "kb_bg_dim",
         "personal_learning", "kb_theme", "key_sound",
+        "key_sound_choice", "key_sound_volume",
     ]
 
     /// Reload the cache from the suite. Cheap (six keys);
@@ -284,13 +285,47 @@ enum Settings {
         set { write(newValue, "haptic_intensity") }
     }
 
-    /// Theme key-press sound master switch. Default
-    /// on (packs that declare a sound play it, as
-    /// since 1.0.173); off silences every theme
-    /// without touching the pack's declaration.
-    static var keySound: Bool {
-        get { cached("key_sound") as? Bool ?? true }
-        set { write(newValue, "key_sound") }
+    /// Key-press sound, decoupled from the theme
+    /// (user 2027-01-02): "off", a fixed sample
+    /// type ("typeball" / "typewriter" / "bell")
+    /// that plays under every theme, or "theme"
+    /// to follow the pack's declaration. Default
+    /// "theme" so existing installs sound as
+    /// before until the user picks; the 1.0.174
+    /// on/off switch migrates: off stays off.
+    static let keySoundChoices = [
+        "theme", "typeball", "typewriter",
+        "bell", "off",
+    ]
+    static var keySoundChoice: String {
+        get {
+            if let choice = cached("key_sound_choice")
+                as? String,
+               keySoundChoices.contains(choice) {
+                return choice
+            }
+            return cached("key_sound") as? Bool == false
+                ? "off" : "theme"
+        }
+        set {
+            write(keySoundChoices.contains(newValue)
+                      ? newValue : "theme",
+                  "key_sound_choice")
+        }
+    }
+
+    /// Key-sound volume scale 0...1, applied on
+    /// top of the resolved sample's level (fixed
+    /// choice or theme declaration alike).
+    /// Default 1 = as shipped.
+    static var keySoundVolume: Double {
+        get {
+            min(1, max(0,
+                (cached("key_sound_volume") as? NSNumber)?
+                    .doubleValue ?? 1))
+        }
+        set { write(min(1, max(0, newValue)),
+                    "key_sound_volume") }
     }
 
     private static func writeOptional(_ value: String?,

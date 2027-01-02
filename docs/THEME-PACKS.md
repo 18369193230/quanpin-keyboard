@@ -67,7 +67,7 @@ cap params：capCorner、capInsetX/Y（square）、serif（衬线字形）、del
 
 ### sound 按键音
 
-`sound: {type, volume}`：type 选 App 内合成样本（`typeball` 球撞纸咔哒、`typewriter` 机械敲击、`bell` 轻铃铛；机械轴等新类型 App 加一次、以后换声走推送），volume 0–1（0/缺省字段=关，缺省 volume=0.5）。未知 type 合法但静音。播放走 ambient 会话：跟随静音开关、与其它音频混音、不抢会话；样本运行时一次合成、播放器池复用，每键零分配。
+`sound: {type, volume}`：type 选 App 内合成样本（`typeball` 球撞纸咔哒、`typewriter` 机械敲击、`bell` 轻铃铛；机械轴等新类型 App 加一次、以后换声走推送），volume 0–1（0/缺省字段=关，缺省 volume=0.5）。未知 type 合法但静音。声音与主题已解耦（2027-01-02）：用户在设置里选固定声音（球头咔哒/打字机敲击/圣诞铃铛/关闭）时包声明不生效，选「跟随主题」（默认）才用包的 sound。播放走 ambient 会话：跟随静音开关、与其它音频混音、不抢会话；样本运行时一次合成、播放器池复用，每键零分配。
 
 ### scene 场景
 
