@@ -1836,8 +1836,18 @@ final class ThemeSceneEngine {
                 * CGFloat(ep(element, "railWFrac", 0.8))),
             Float(ep(element, "railRadius", 2)))
         let glyphs = element.glyphs ?? []
+        // inkLowercase: ball slugs stay as
+        // declared (uppercase), printed ink
+        // uses lowercase variants appended
+        // after the ball glyphs in the atlas
+        // (user 2027-01-02).
+        let atlasGlyphs = ep(
+            element, "inkLowercase", 0) > 0
+            ? glyphs + glyphs.map {
+                $0.lowercased() }
+            : glyphs
         renderer?.setGlyphAtlas(
-            glyphs,
+            atlasGlyphs,
             mirrored: ep(
                 element, "glyphMirror", 0) > 0)
         let cols = max(Int(ep(element, "cols", 11)), 1)
@@ -1996,7 +2006,15 @@ final class ThemeSceneEngine {
             z)
         ink.scale = SIMD3(-r, r * 1.18, 1)
         ink.shade = .glyph
-        ink.shadePhase = Float(glyphIndex)
+        let glyphs = element.glyphs ?? []
+        let lower = ep(
+            element, "inkLowercase", 0) > 0
+            && glyphIndex < glyphs.count
+            && glyphs[glyphIndex].lowercased()
+                != glyphs[glyphIndex]
+        ink.shadePhase = Float(
+            glyphIndex
+                + (lower ? glyphs.count : 0))
         inkNodes[col] = ink
     }
 
