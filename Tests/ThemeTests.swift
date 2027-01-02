@@ -391,6 +391,10 @@ final class ThemeTests: XCTestCase {
                        "Z","X","C","V","B","N","M"],
              "params":{"radius":26,"x":0.5,"y":34,
                        "cols":10,"tiltRange":2.9,
+                       "travel":1,"travelLeft":0.14,
+                       "travelRight":0.86,
+                       "travelStep":13,"paperY":63,
+                       "inkRadius":5,
                        "strikeBack":5,
                        "strikeDrop":2,
                        "pressDuration":0.12,
@@ -416,6 +420,13 @@ final class ThemeTests: XCTestCase {
         // span; no spinRange wobble param.
         XCTAssertEqual(ball?.param("tiltRange", 0),
                        2.9)
+        // Carriage travel (2027-01-02): ball
+        // prints left->right on the paper
+        // strip, feeds + returns at the end.
+        XCTAssertEqual(ball?.param("travel", 0), 1)
+        XCTAssertEqual(
+            ball?.param("travelStep", 0), 13)
+        XCTAssertEqual(ball?.param("paperY", 0), 63)
         // Metal material (2027-01-02): pack
         // metalness drives env reflection.
         XCTAssertEqual(

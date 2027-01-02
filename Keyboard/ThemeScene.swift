@@ -116,6 +116,10 @@ final class ThemeSceneEngine {
         pressTime = [:]
         primNodes = []
         ballNode = nil
+        carriageNode = nil
+        carriageCol = 0
+        inkNodes = [:]
+        feedingInk = []
     }
 
     func hasKey(_ id: ObjectIdentifier) -> Bool {
@@ -1524,6 +1528,15 @@ final class ThemeSceneEngine {
     private var ballK: Double = 0
     private var ballFrom = (x: 0.0, y: 0.0, z: 0.0)
     private var ballTarget = (x: 0.0, y: 0.0, z: 0.0)
+    // Carriage/paper (user 2027-01-02: ball
+    // travels left->right printing onto the
+    // white strip; at the right end the strip
+    // is pulled up and the ball returns left).
+    private var carriageNode: MetalNode?
+    private var carriageCol = 0
+    private var carriageX: Float = 0
+    private var inkNodes: [Int: MetalNode] = [:]
+    private var feedingInk: [MetalNode] = []
 
     private func geoNamed(_ name: String?) -> MetalGeo {
         switch name {
@@ -1704,13 +1717,47 @@ final class ThemeSceneEngine {
         _ element: ThemeElement
     ) {
         let radius = Float(ep(element, "radius", 26))
-        let cx = layout.bounds.width
-            * CGFloat(ep(element, "x", 0.5))
+        let travel = ep(element, "travel", 0) > 0
+        let cx = layout.bounds.width * CGFloat(
+            travel
+                ? ep(element, "travelLeft", 0.14)
+                : ep(element, "x", 0.5))
         let cy = CGFloat(ep(element, "y", 34))
-        let ball = root.add(MetalNode())
-        ball.pos = SIMD3(wx(cx), wy(cy),
-                         Float(ep(element, "dz", 0)))
-        ballBase = ball.pos
+        // Carriage carries the ball (and its
+        // stem) along the rail; the ball node
+        // itself only rotates/strikes.
+        let carriage = root.add(MetalNode())
+        carriage.pos = SIMD3(
+            wx(cx), wy(cy),
+            Float(ep(element, "dz", 0)))
+        carriageNode = carriage
+        carriageCol = 0
+        carriageX = carriage.pos.x
+        ballBase = carriage.pos
+        let ball = carriage.add(MetalNode())
+        if travel {
+            buildPaper(element, cy: cy)
+            let stem = carriage.add(MetalNode(
+                geo: .cylinder, mat: mat("mount")))
+            stem.pos = SIMD3(
+                0, -Float(ep(
+                    element, "stemDrop", 25)),
+                Float(ep(element, "stemZ", -4)))
+            stem.scale = SIMD3(
+                Float(ep(element, "stemRadius", 3.2)),
+                Float(ep(element, "stemH", 15)),
+                Float(ep(element, "stemRadius", 3.2)))
+            let base = carriage.add(MetalNode(
+                geo: .box, mat: mat("mount")))
+            base.pos = SIMD3(
+                0, -Float(ep(
+                    element, "baseDrop", 33)),
+                Float(ep(element, "stemZ", -4)))
+            base.scale = SIMD3(
+                Float(ep(element, "baseW", 72)),
+                Float(ep(element, "baseH", 7)),
+                Float(ep(element, "baseD", 9)))
+        }
         let sphere = ball.add(MetalNode(
             geo: .sphere,
             mat: mat(element.material ?? "ball")))
@@ -1840,7 +1887,129 @@ final class ThemeSceneEngine {
         return (lon, lat)
     }
 
+    /// White paper strip under the ball
+    /// (material "paper"); printed glyphs
+    /// (material "ink") land on it per column.
+    private func buildPaper(
+        _ element: ThemeElement, cy: CGFloat
+    ) {
+        let paper = root.add(MetalNode(
+            geo: .box, mat: mat("paper")))
+        paper.pos = SIMD3(
+            0,
+            wy(CGFloat(ep(
+                element, "paperY", Double(cy) + 30))),
+            Float(ep(element, "paperZ", -14)))
+        paper.scale = SIMD3(
+            Float(layout.bounds.width * CGFloat(ep(
+                element, "paperWFrac", 0.97))),
+            Float(ep(element, "paperH", 11)),
+            Float(ep(element, "paperD", 2)))
+    }
+
+    private func carriageCols(
+        _ element: ThemeElement
+    ) -> Int {
+        let step = max(ep(element, "travelStep", 13), 1)
+        let span = Double(layout.bounds.width)
+            * (ep(element, "travelRight", 0.86)
+               - ep(element, "travelLeft", 0.14))
+        return max(Int(span / step) + 1, 1)
+    }
+
+    private func carriageTargetX(
+        _ element: ThemeElement, col: Int
+    ) -> Float {
+        wx(layout.bounds.width * CGFloat(
+            ep(element, "travelLeft", 0.14)))
+            + Float(Double(col)
+                    * ep(element, "travelStep", 13))
+    }
+
+    private func moveCarriage(
+        _ element: ThemeElement, col: Int,
+        duration: Double
+    ) {
+        carriageCol = col
+        let from = carriageX
+        let to = carriageTargetX(element, col: col)
+        animate(tag: "carriage", from: 0,
+                pressed: true,
+                duration: duration) { [weak self] k in
+            guard let self else { return }
+            self.carriageX = from
+                + (to - from) * Float(k)
+            self.applyBallStrike(element)
+        }
+    }
+
+    /// Print one glyph in ink at `col` on the
+    /// paper strip. The atlas is mirror-
+    /// reversed for the ball slugs, so the
+    /// ink disc flips x to read correctly.
+    private func printInk(
+        _ element: ThemeElement, col: Int,
+        glyphIndex: Int
+    ) {
+        if let old = inkNodes[col] {
+            root.children.removeAll { $0 === old }
+        }
+        let ink = root.add(MetalNode(
+            geo: .disc, mat: mat("ink")))
+        let r = Float(ep(element, "inkRadius", 5))
+        ink.pos = SIMD3(
+            carriageTargetX(element, col: col),
+            wy(CGFloat(ep(element, "paperY", 63))),
+            Float(ep(element, "paperZ", -14)) + 1.5)
+        ink.scale = SIMD3(-r, r * 1.18, 1)
+        ink.shade = .glyph
+        ink.shadePhase = Float(glyphIndex)
+        inkNodes[col] = ink
+    }
+
+    /// End of line: pull the strip up (ink
+    /// rises + fades), carriage returns left.
+    private func feedPaper(
+        _ element: ThemeElement
+    ) {
+        let old = Array(inkNodes.values)
+        inkNodes = [:]
+        feedingInk += old
+        let bases = old.map(\.pos)
+        let rise = Float(ep(
+            element, "paperFeedRise", 14))
+        animate(tag: "paperFeed", from: 0,
+                pressed: true,
+                duration: ep(
+                    element, "paperFeedDuration",
+                    0.45)) { [weak self] k in
+            guard let self else { return }
+            for (node, base) in zip(old, bases) {
+                node.pos.y = base.y + rise * Float(k)
+                node.alpha = Float(1 - k)
+            }
+            if k >= 0.999 {
+                self.root.children.removeAll {
+                    child in old.contains {
+                        $0 === child
+                    }
+                }
+                self.feedingInk.removeAll {
+                    node in old.contains {
+                        $0 === node
+                    }
+                }
+            }
+        }
+        moveCarriage(
+            element, col: 0,
+            duration: ep(
+                element, "carriageReturnDuration",
+                0.45))
+    }
+
     private func pressBall(title: String,
+                           frame: CGRect,
                            pressed: Bool) {
         guard let ball = ballNode,
               let element = ballElement else { return }
@@ -1893,6 +2062,11 @@ final class ThemeSceneEngine {
                 // like the real machine.
                 ballTarget = ballFrom
             }
+            if ep(element, "travel", 0) > 0 {
+                carriagePress(
+                    element, title: title,
+                    frame: frame)
+            }
             let from = ballFrom
             let target = ballTarget
             let strikeFrom = ballK
@@ -1932,12 +2106,64 @@ final class ThemeSceneEngine {
         }
     }
 
+    /// One keystroke of carriage travel:
+    /// glyph keys print + advance, space
+    /// advances blank, delete steps back and
+    /// erases, enter feeds the paper. Other
+    /// chrome keys (123/shift) stay put.
+    private func carriagePress(
+        _ element: ThemeElement, title: String,
+        frame: CGRect
+    ) {
+        let cols = carriageCols(element)
+        let glyphs = element.glyphs ?? []
+        if title == "delete" {
+            guard carriageCol > 0 else { return }
+            carriageCol -= 1
+            if let ink = inkNodes.removeValue(
+                forKey: carriageCol) {
+                root.children.removeAll {
+                    $0 === ink
+                }
+            }
+            moveCarriage(
+                element, col: carriageCol,
+                duration: ep(
+                    element, "travelDuration", 0.16))
+            return
+        }
+        if title == "换行" {
+            feedPaper(element)
+            return
+        }
+        let idx = glyphs.firstIndex {
+            !$0.isEmpty
+                && $0.uppercased()
+                    == title.uppercased()
+        }
+        guard idx != nil || frame.width > 110
+        else { return }
+        if let idx {
+            printInk(element, col: carriageCol,
+                     glyphIndex: idx)
+        }
+        if carriageCol >= cols - 1 {
+            feedPaper(element)
+        } else {
+            moveCarriage(
+                element, col: carriageCol + 1,
+                duration: ep(
+                    element, "travelDuration", 0.16))
+        }
+    }
+
     private func applyBallStrike(
         _ element: ThemeElement
     ) {
-        guard let ball = ballNode else { return }
-        ball.pos = SIMD3(
-            ballBase.x,
+        guard let carriage = carriageNode
+        else { return }
+        carriage.pos = SIMD3(
+            carriageX,
             ballBase.y - Float(
                 ep(element, "strikeDrop", 2) * ballK),
             ballBase.z - Float(
@@ -2166,7 +2392,8 @@ final class ThemeSceneEngine {
             renderer?.boostFrameRate(seconds: 1.9)
         }
         pressPrimitives(id: id, pressed: pressed)
-        pressBall(title: title, pressed: pressed)
+        pressBall(title: title, frame: frame,
+                  pressed: pressed)
         renderer?.requestFrame()
     }
 
