@@ -2122,7 +2122,8 @@ final class ThemeSceneEngine {
 
     private func pressBall(title: String,
                            frame: CGRect,
-                           pressed: Bool) {
+                           pressed: Bool,
+                           replace: Bool = false) {
         guard let ball = ballNode,
               let element = ballElement else { return }
         if pressed {
@@ -2171,9 +2172,26 @@ final class ThemeSceneEngine {
                 ballTarget = ballFrom
             }
             if ep(element, "travel", 0) > 0 {
-                carriagePress(
-                    element, title: title,
-                    frame: frame)
+                if replace {
+                    // Reprint over the glyph the
+                    // initial press laid down; the
+                    // carriage already advanced.
+                    // (Just-fed paper has col 0 and
+                    // the old glyph rolled up --
+                    // rotation only then.)
+                    if carriageCol > 0,
+                       let idx = glyphIndex(
+                           element, title: title) {
+                        printInk(
+                            element,
+                            col: carriageCol - 1,
+                            glyphIndex: idx)
+                    }
+                } else {
+                    carriagePress(
+                        element, title: title,
+                        frame: frame)
+                }
             }
             let from = ballFrom
             let target = ballTarget
@@ -2439,7 +2457,21 @@ final class ThemeSceneEngine {
 
     func setPressed(id: ObjectIdentifier,
                     frame: CGRect, title: String,
-                    pressed: Bool) {
+                    pressed: Bool,
+                    restrike: Bool = false) {
+        // Alternate/pick restrike: the initial
+        // press already drove strips/ball with
+        // the key face; only the ball re-strikes
+        // the inserted character, replacing the
+        // last printed glyph. Pressed-key state
+        // is untouched (the finger may still be
+        // down, or already lifted for a pick).
+        if restrike {
+            pressBall(title: title, frame: frame,
+                      pressed: true, replace: true)
+            renderer?.requestFrame()
+            return
+        }
         // Self-heal a lost release so a
         // swallowed release can never wedge a
         // strip/bulb (panel switch/hide).
@@ -3127,9 +3159,10 @@ final class ThemeOverlayView: UIView {
         backgroundColor = .clear
         KeyStyle.addPressObserver(
             owner: ObjectIdentifier(self)
-        ) { [weak self] key, pressed in
+        ) { [weak self] key, pressed, title in
             self?.setPressed(key: key,
-                             pressed: pressed)
+                             pressed: pressed,
+                             title: title)
         }
     }
 
@@ -3357,7 +3390,8 @@ final class ThemeOverlayView: UIView {
     }
 
     private func setPressed(key: UIView,
-                            pressed: Bool) {
+                            pressed: Bool,
+                            title: String? = nil) {
         guard themed else { return }
         let id = ObjectIdentifier(key)
         if keyFrames[id] == nil {
@@ -3374,7 +3408,8 @@ final class ThemeOverlayView: UIView {
         ensureEngine()
         engine?.setPressed(
             id: id, frame: frame,
-            title: keyTitles[id] ?? "delete",
-            pressed: pressed)
+            title: title ?? keyTitles[id] ?? "delete",
+            pressed: pressed,
+            restrike: title != nil)
     }
 }

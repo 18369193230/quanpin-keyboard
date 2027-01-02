@@ -220,10 +220,11 @@ enum KeyStyle {
     /// ObjectIdentifier, so there is no object
     /// reference here to hold weakly instead.
     private static var pressObservers:
-        [ObjectIdentifier: (UIView, Bool) -> Void] = [:]
+        [ObjectIdentifier:
+            (UIView, Bool, String?) -> Void] = [:]
     static func addPressObserver(
         owner: ObjectIdentifier,
-        handler: @escaping (UIView, Bool) -> Void
+        handler: @escaping (UIView, Bool, String?) -> Void
     ) {
         pressObservers[owner] = handler
     }
@@ -232,11 +233,18 @@ enum KeyStyle {
     ) {
         pressObservers[owner] = nil
     }
+    /// `title` overrides the key-face title for
+    /// a restrike: swipe-up alternate / long-
+    /// press pick inserts a different character
+    /// than the face the press announced, and
+    /// the theme (typeball) must strike the
+    /// character actually inserted.
     static func notifyPress(
-        _ key: UIView, pressed: Bool
+        _ key: UIView, pressed: Bool,
+        title: String? = nil
     ) {
         for handler in pressObservers.values {
-            handler(key, pressed)
+            handler(key, pressed, title)
         }
     }
     /// Geometry param from the theme pack, else the
@@ -766,9 +774,10 @@ final class ThemeUnderlayView: UIView {
         contentMode = .redraw
         KeyStyle.addPressObserver(
             owner: ObjectIdentifier(self)
-        ) { [weak self] key, pressed in
+        ) { [weak self] key, pressed, title in
             self?.setActive(key: key,
-                            pressed: pressed)
+                            pressed: pressed,
+                            title: title)
         }
     }
 
@@ -920,7 +929,8 @@ final class ThemeUnderlayView: UIView {
     }
 
     private func setActive(key: UIView,
-                           pressed: Bool) {
+                           pressed: Bool,
+                           title: String? = nil) {
         guard scene != nil else { return }
         let id = ObjectIdentifier(key)
         if !keyList.contains(where: { $0.id == id }) {
@@ -938,9 +948,13 @@ final class ThemeUnderlayView: UIView {
             // Live title: shift case flips do
             // not move frames, so the cached
             // collect may carry the old case.
-            title: (key as? KeyButton)?.titleText
+            // A restrike title (alternate/pick)
+            // wins over the face.
+            title: title
+                ?? (key as? KeyButton)?.titleText
                 ?? "delete",
-            pressed: pressed)
+            pressed: pressed,
+            restrike: title != nil)
     }
 
     /// Re-collect key frames only when they
@@ -1051,6 +1065,13 @@ final class KeyButton: UIControl {
 
     var onTap: (() -> Void)?
     var onAlternate: (() -> Void)?
+    /// Character the swipe-up alternate inserts,
+    /// when it differs from the key face; the
+    /// theme restrikes this glyph. Defaults to
+    /// the init alternate; creators whose
+    /// alternate is not on the face (nine-grid
+    /// digit hint, comma, #?! key) set it.
+    var alternateTitle: String?
     var onLongPress: (() -> Void)?
     /// Drag support: sliding on any key (except delete) moves the cursor.
     var onDragBegan: (() -> Void)?
@@ -1185,6 +1206,7 @@ final class KeyButton: UIControl {
         faceFontSize = fontSize
         faceBold = bold
 
+        alternateTitle = alternate
         mainLabel.text = title
         mainLabel.font = bold ? .systemFont(ofSize: fontSize, weight: .medium)
                               : .systemFont(ofSize: fontSize)
@@ -1690,6 +1712,11 @@ final class KeyButton: UIControl {
                 PerfLog.recordCounter("keyUndoAlt")
                 onUndoTouchDown?()
             }
+            if let alternateTitle {
+                KeyStyle.notifyPress(
+                    self, pressed: true,
+                    title: alternateTitle)
+            }
             onAlternate?()
         }
     }
@@ -1740,6 +1767,8 @@ final class KeyButton: UIControl {
             PerfLog.recordCounter("keyLongPick")
             let picked = longPressOptions[selectedOption]
             hideOptions()
+            KeyStyle.notifyPress(
+                self, pressed: true, title: picked)
             onPickOption?(picked)
         } else if dragging {
             dragging = false

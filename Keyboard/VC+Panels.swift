@@ -507,6 +507,7 @@ extension KeyboardViewController {
                 self.refreshCandidates()
             }
         }
+        key.alternateTitle = digit
         key.longPressOptions = letters.map { String($0) }
         key.onPickOption = { [weak self] option in
             guard let self else { return }
@@ -1265,6 +1266,7 @@ extension KeyboardViewController {
             commaUndo?()
             commaUndo = nil
         }
+        comma.alternateTitle = "。"
         comma.onAlternate = { [weak self] in
             guard let self else { return }
             self.feedback()
@@ -1688,6 +1690,7 @@ extension KeyboardViewController {
             self.commitBuffer()
             self.showPanel(.symbols)
         }
+        symbols.alternateTitle = "1"
         symbols.onAlternate = { [weak self] in
             guard let self else { return }
             self.feedback()
