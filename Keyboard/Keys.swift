@@ -658,13 +658,27 @@ final class ThemeCapLayer: CAShapeLayer {
                * KeyStyle.param(
                    "capsuleWidthRatio", 1.15) {
             // Tall key (nine-grid vertical return):
-            // rounded rect filling the cell like the
-            // reference layout, not a circle of
-            // cell-width diameter and not a capsule
-            // (2027-01-02).
-            rect = bounds.insetBy(
-                dx: KeyStyle.capParam("capInsetX", 1),
-                dy: KeyStyle.capParam("capInsetY", 2))
+            // rounded rect like the reference
+            // layout, not a circle of cell-width
+            // diameter and not a capsule
+            // (2027-01-02). Top/bottom edges align
+            // with the neighbouring rows' caps
+            // (centred capHeight in each row cell),
+            // not the cell edges -- filling the
+            // cell hung below the bottom row
+            // (2027-01-03).
+            let rowH = (bounds.height - 10) / 2
+            let rowCapH = min(
+                rowH + capExtra,
+                KeyStyle.param("capHeight", 40))
+            let insetY = (rowH - rowCapH) / 2
+            rect = CGRect(
+                x: KeyStyle.capParam("capInsetX", 1),
+                y: insetY,
+                width: bounds.width
+                    - KeyStyle.capParam("capInsetX", 1)
+                        * 2,
+                height: bounds.height - insetY * 2)
             tallRect = true
         } else if !forceCapsule,
            bounds.width <= bounds.height
