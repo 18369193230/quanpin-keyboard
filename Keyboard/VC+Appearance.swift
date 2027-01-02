@@ -180,9 +180,6 @@ extension KeyboardViewController {
                 key.applyStyle()
             } else if let key = view as? DeleteKey {
                 key.applyStyle()
-            } else if let block = view
-                as? NineGridReturnBlock {
-                block.applyStyle()
             } else if let mechanism = view
                 as? ThemeUnderlayView {
                 mechanism.refresh()

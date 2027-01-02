@@ -1,188 +1,6 @@
 import Darwin
 import UIKit
 
-/// Right block of the nine-grid panel. Draws the
-/// L-shaped return keycap as one shape behind its
-/// two touch segments (vertical segment at row 3
-/// right, horizontal segment across the bottom
-/// row's right columns), so the corner reads as a
-/// single key with no seam, gap or blank segment.
-final class NineGridReturnBlock: UIView {
-    weak var verticalSegment: UIView?
-    weak var bottomSegment: UIView?
-    var fillColor: UIColor = .gray {
-        didSet { setNeedsLayout() }
-    }
-    private let shape = CAShapeLayer()
-    /// Same Liquid Glass backing as every other
-    /// key (KeyButton.glassView), one piece per
-    /// segment exactly like a normal key. A
-    /// single glass masked to the L path rendered
-    /// nothing (the effect dies under a layer
-    /// mask), leaving bare ↵/换行 glyphs in decor
-    /// themes (device screenshots 2026-12-29,
-    /// 2027-01-02); solid fill instead was
-    /// rejected for not matching the other keys.
-    private let glassVertical = makeGlassView()
-    private let glassBottom = makeGlassView()
-    /// Press mask: segments are chromeHidden, so
-    /// neither draws its own highlight; the L
-    /// shape swaps fill while either segment is
-    /// pressed (user 2027-01-02: no press mask).
-    private var pressed = false {
-        didSet { if pressed != oldValue { setNeedsLayout() } }
-    }
-
-    override init(frame: CGRect) {
-        super.init(frame: frame)
-        shape.lineWidth = 0.5
-        shape.shadowColor = UIColor.black.cgColor
-        shape.shadowOffset = CGSize(width: 0, height: 1.5)
-        shape.shadowRadius = 0.5
-        layer.insertSublayer(shape, at: 0)
-        for glass in [glassVertical, glassBottom] {
-            if let glass { addSubview(glass) }
-        }
-        KeyStyle.addPressObserver(
-            owner: ObjectIdentifier(self)
-        ) { [weak self] key, pressed, _ in
-            guard let self,
-                  key === verticalSegment
-                      || key === bottomSegment
-            else { return }
-            self.pressed = pressed
-        }
-    }
-
-    deinit {
-        KeyStyle.removePressObserver(
-            owner: ObjectIdentifier(self))
-    }
-
-    /// KeyStyle changed (background image on/off):
-    /// re-read glass/border/shadow in layout, like
-    /// KeyButton.applyStyle.
-    func applyStyle() { setNeedsLayout() }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func traitCollectionDidChange(
-        _ previous: UITraitCollection?) {
-        super.traitCollectionDidChange(previous)
-        setNeedsLayout()
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        // Segment frames must be final before the
-        // L path is derived from them; the block's
-        // own bounds can settle a pass earlier and
-        // never change again.
-        for sub in subviews { sub.layoutIfNeeded() }
-        guard let verticalSegment, let bottomSegment
-        else { return }
-        let v = verticalSegment.convert(
-            verticalSegment.bounds, to: self)
-        let b = bottomSegment.convert(
-            bottomSegment.bounds, to: self)
-        guard v.width > 0, b.width > 0, b.minY > v.minY
-        else { return }
-        let r: CGFloat = 11
-        let path = UIBezierPath()
-        // Clockwise from the vertical segment's
-        // top-left; inner corner is concave.
-        path.move(to: CGPoint(x: v.minX + r, y: v.minY))
-        path.addLine(to: CGPoint(x: v.maxX - r, y: v.minY))
-        path.addQuadCurve(
-            to: CGPoint(x: v.maxX, y: v.minY + r),
-            controlPoint: CGPoint(x: v.maxX, y: v.minY))
-        path.addLine(to: CGPoint(x: b.maxX, y: b.maxY - r))
-        path.addQuadCurve(
-            to: CGPoint(x: b.maxX - r, y: b.maxY),
-            controlPoint: CGPoint(x: b.maxX, y: b.maxY))
-        path.addLine(to: CGPoint(x: b.minX + r, y: b.maxY))
-        path.addQuadCurve(
-            to: CGPoint(x: b.minX, y: b.maxY - r),
-            controlPoint: CGPoint(x: b.minX, y: b.maxY))
-        path.addLine(to: CGPoint(x: b.minX, y: b.minY + r))
-        path.addQuadCurve(
-            to: CGPoint(x: b.minX + r, y: b.minY),
-            controlPoint: CGPoint(x: b.minX, y: b.minY))
-        path.addLine(to: CGPoint(x: v.minX - r, y: b.minY))
-        path.addQuadCurve(
-            to: CGPoint(x: v.minX, y: b.minY - r),
-            controlPoint: CGPoint(x: v.minX, y: b.minY))
-        path.addLine(to: CGPoint(x: v.minX, y: v.minY + r))
-        path.addQuadCurve(
-            to: CGPoint(x: v.minX + r, y: v.minY),
-            controlPoint: CGPoint(x: v.minX, y: v.minY))
-        path.close()
-        shape.path = path.cgPath
-        shape.shadowPath = path.cgPath
-        // Mirror KeyButton exactly (resting
-        // background + glass alpha): decor themes
-        // keep the Liquid Glass ON at
-        // christmasGlassAlpha over a thinned cap
-        // tint -- that glass is what makes the cap
-        // read. This block used to zero the glass
-        // for decor and raise the tint instead,
-        // so the L return vanished into the body
-        // (device screenshots 2026-12-30 and
-        // 2027-01-02).
-        shape.fillColor = pressed
-            ? (KeyStyle.themedCap
-                ? KeyStyle.capPressedColor
-                : UIColor.systemGray2)
-                .resolvedColor(with: traitCollection)
-                .cgColor
-            : KeyStyle.themedCap
-            ? KeyStyle.capColor
-                .resolvedColor(with: traitCollection)
-                .cgColor
-            : KeyStyle.hasDecor
-            ? KeyStyle.capColor.withAlphaComponent(
-                KeyStyle.glassCapAlpha)
-                .resolvedColor(with: traitCollection)
-                .cgColor
-            : glassVertical != nil
-            ? UIColor.clear.cgColor
-            : (KeyStyle.backgroundActive
-                ? fillColor.withAlphaComponent(0.25)
-                : fillColor)
-                .resolvedColor(with: traitCollection)
-                .cgColor
-        shape.lineWidth = KeyStyle.themedCap ? 3 : 0.5
-        shape.strokeColor = KeyStyle.themedCap
-            ? KeyStyle.metalColor.cgColor
-            : UIColor(white: 1,
-                      alpha: KeyStyle.borderAlpha).cgColor
-        shape.shadowOpacity = KeyStyle.themedCap
-            ? 0.35 : KeyStyle.shadowOpacity
-        // Per-segment glass, frames exactly the
-        // segment rects like a normal key's; the
-        // vertical piece stretches over the row
-        // gap so the L reads continuous, with the
-        // tinted L shape beneath bridging corners.
-        let glassAlpha = KeyStyle.themedCap
-            ? 0 : (KeyStyle.overlayDecor
-                ? KeyStyle.christmasGlassAlpha
-                : KeyStyle.glassAlpha)
-        if let glassVertical {
-            glassVertical.frame = CGRect(
-                x: v.minX, y: v.minY,
-                width: v.width,
-                height: b.minY - v.minY)
-            glassVertical.alpha = glassAlpha
-        }
-        if let glassBottom {
-            glassBottom.frame = b
-            glassBottom.alpha = glassAlpha
-        }
-    }
-}
-
 extension KeyboardViewController {
     // MARK: - Content / panels
 
@@ -1654,8 +1472,8 @@ extension KeyboardViewController {
     /// layout (2026-12-29):
     ///   ， #?!  ABC  DEF  删除
     ///   。 GHI  JKL  MNO  0
-    ///   ？ PQRS TUV  WXYZ 换行┐
-    ///   123 空格 拼音 换行（L形大键，右侧+底栏右）
+    ///   ？ PQRS TUV  WXYZ 换行
+    ///   123 空格（长） 拼音 换行（竖直跨两行）
     /// Left column is a scrollable punctuation
     /// strip (， 。 ？ first, more below), like the
     /// number pad's left column; its first key ，
@@ -1763,62 +1581,43 @@ extension KeyboardViewController {
                              nineKey("TUV", digit: "8"),
                              nineKey("WXYZ", digit: "9")])
         row3.distribution = .fillEqually
-        // L-shaped return: vertical segment at row 3
-        // right, horizontal segment spanning the
-        // bottom row's right two columns. Neither
-        // segment draws its own chrome; the right
-        // block draws one L keycap behind both (see
-        // NineGridReturnBlock), so no seam or blank
-        // segment shows. Title lives on the bottom
-        // segment (makeReturnKey, so 发送/搜索 still
-        // update); the vertical segment carries ↵.
-        let returnVertical = sideKey("↵", fontSize: 20) {
-            [weak self] in self?.returnTapped()
-        }
-        returnVertical.onLongPress = { [weak self] in
-            self?.newlineTapped()
-        }
-        returnVertical.chromeHidden = true
-        let lower = rowStack([row3, returnVertical])
-        returnVertical.widthAnchor.constraint(
-            equalTo: row3.widthAnchor,
-            multiplier: 1.0 / 3.0, constant: -10.0 / 3.0)
-            .isActive = true
+        // Vertical return key spanning rows 3-4 at
+        // the right column, space lengthened into
+        // its old bottom span, every other key
+        // unmoved (user 2027-01-02, WeChat layout).
+        // One ordinary key, so its cap/press mask
+        // are the same mechanism as every other
+        // key -- the old L-shaped two-segment cap
+        // never rendered consistently.
         let space = makeSpaceKey(title: "空格")
         let toggle = makeToggleKey(
             width: nil, titleOverride: "拼音")
-        let returnKey = makeReturnKey(width: nil)
-        returnKey.chromeHidden = true
-        let row4 = rowStack([space, toggle, returnKey])
-        toggle.widthAnchor.constraint(
-            equalTo: space.widthAnchor).isActive = true
-        // Bottom segment spans two columns plus gap.
-        returnKey.widthAnchor.constraint(
+        let row4 = rowStack([space, toggle])
+        space.widthAnchor.constraint(
             equalTo: toggle.widthAnchor,
             multiplier: 2, constant: 5).isActive = true
+        let lowerLeft = UIStackView(
+            arrangedSubviews: [row3, row4])
+        lowerLeft.axis = .vertical
+        lowerLeft.spacing = 10
+        lowerLeft.distribution = .fillEqually
+        let returnKey = makeReturnKey(width: nil)
+        let lower = rowStack([lowerLeft, returnKey])
+        returnKey.widthAnchor.constraint(
+            equalTo: row3.widthAnchor,
+            multiplier: 1.0 / 3.0, constant: -10.0 / 3.0)
+            .isActive = true
         let rightStack = UIStackView(
-            arrangedSubviews: [row1, row2, lower, row4])
+            arrangedSubviews: [row1, row2, lower])
         rightStack.axis = .vertical
         rightStack.spacing = 10
-        rightStack.distribution = .fillEqually
-        let rightBlock = NineGridReturnBlock()
-        rightBlock.fillColor = functionKeyColor
-        rightBlock.verticalSegment = returnVertical
-        rightBlock.bottomSegment = returnKey
-        rightStack.translatesAutoresizingMaskIntoConstraints
-            = false
-        rightBlock.addSubview(rightStack)
-        NSLayoutConstraint.activate([
-            rightStack.topAnchor.constraint(
-                equalTo: rightBlock.topAnchor),
-            rightStack.bottomAnchor.constraint(
-                equalTo: rightBlock.bottomAnchor),
-            rightStack.leadingAnchor.constraint(
-                equalTo: rightBlock.leadingAnchor),
-            rightStack.trailingAnchor.constraint(
-                equalTo: rightBlock.trailingAnchor),
-        ])
-        let outer = rowStack([leftStack, rightBlock])
+        rightStack.distribution = .fill
+        row2.heightAnchor.constraint(
+            equalTo: row1.heightAnchor).isActive = true
+        lower.heightAnchor.constraint(
+            equalTo: row1.heightAnchor,
+            multiplier: 2, constant: 10).isActive = true
+        let outer = rowStack([leftStack, rightStack])
         // 123 lines up with the bottom row. Activated
         // only now: numbers (left column) and row4
         // (right block) have no common ancestor until
