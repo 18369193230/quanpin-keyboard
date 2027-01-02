@@ -263,6 +263,11 @@ struct ThemeMaterial: Codable, Equatable {
     var specNight: Double? = nil
     var exponent: Double? = nil
     var exponentNight: Double? = nil
+    /// Metalness 0..1: environment-reflection
+    /// shading instead of diffuse (generic,
+    /// pack-controlled; absent = 0).
+    var metal: Double? = nil
+    var metalNight: Double? = nil
 
     var isValid: Bool {
         ThemeStore.isValidMaterialName(name)
@@ -272,7 +277,7 @@ struct ThemeMaterial: Codable, Equatable {
                     ThemePack.rgb($0) != nil
                 }
             && [spec, specNight, exponent,
-                exponentNight]
+                exponentNight, metal, metalNight]
                 .compactMap { $0 }
                 .allSatisfy(ThemePack.paramValid)
     }

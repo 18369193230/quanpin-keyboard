@@ -186,6 +186,8 @@ final class MetalSceneRenderer: NSObject {
     private var device: MTLDevice?
     private var queue: MTLCommandQueue?
     private var pipeline: MTLRenderPipelineState?
+    private var depthState: MTLDepthStencilState?
+    private var depthTexture: MTLTexture?
     private var vertexBuffers: [MetalGeo: MTLBuffer] = [:]
     private var indexBuffers: [MetalGeo: MTLBuffer] = [:]
     private var indexCounts: [MetalGeo: Int] = [:]
@@ -300,10 +302,20 @@ final class MetalSceneRenderer: NSObject {
             desc.colorAttachments[0]
                 .destinationAlphaBlendFactor =
                 .oneMinusSourceAlpha
-            // No depth attachment: painter sort
-            // by instance z replaces it.
+            // Depth attachment: painter sort by
+            // instance z cannot resolve a closed
+            // solid's own back faces (typeball
+            // sphere mottled on device
+            // 2027-01-02); lessEqual keeps the
+            // sorted transparent layers intact.
             desc.depthAttachmentPixelFormat =
-                .invalid
+                .depth32Float
+            let ddesc = MTLDepthStencilDescriptor()
+            ddesc.depthCompareFunction = .lessEqual
+            ddesc.isDepthWriteEnabled = true
+            depthState = device
+                .makeDepthStencilState(
+                    descriptor: ddesc)
             let vdesc = MTLVertexDescriptor()
             vdesc.attributes[0].format = .float3
             vdesc.attributes[0].offset = 0
@@ -330,7 +342,7 @@ final class MetalSceneRenderer: NSObject {
             descriptor: dummyDesc)
         buildGeometryBuffers(device: device)
         instanceBuffer = device.makeBuffer(
-            length: Self.maxInstances * 96,
+            length: Self.maxInstances * 112,
             options: .storageModeShared)
         guard pipeline != nil,
               instanceBuffer != nil,
@@ -364,6 +376,8 @@ final class MetalSceneRenderer: NSObject {
         device = nil
         root.children = []
         glyphTexture = nil
+        depthTexture = nil
+        depthState = nil
         matColor = [:]
         matParams = [:]
         isViable = false
@@ -389,10 +403,15 @@ final class MetalSceneRenderer: NSObject {
     /// x specular strength, y Blinn exponent.
     func setMaterial(
         _ id: Int, color: SIMD4<Float>,
-        specular: Float, exponent: Float
+        specular: Float, exponent: Float,
+        metal: Float = 0
     ) {
         matColor[id] = color
-        matParams[id] = SIMD4(specular, exponent, 0, 0)
+        // z carries metalness until collect
+        // moves it to Instance.extra (params.z
+        // is overwritten with the shade).
+        matParams[id] = SIMD4(
+            specular, exponent, metal, 0)
     }
 
     /// Glyph atlas for shade .glyph nodes:
@@ -536,6 +555,7 @@ final class MetalSceneRenderer: NSObject {
         var model: simd_float4x4
         var color: SIMD4<Float>
         var params: SIMD4<Float>
+        var extra: SIMD4<Float>
     }
     private struct Uniforms {
         var viewProj: simd_float4x4
@@ -586,13 +606,15 @@ final class MetalSceneRenderer: NSObject {
             color.w *= node.alpha
             var params = matParams[node.mat]
                 ?? SIMD4(0, 1, 0, 0)
+            let metal = params.z
             params.z = node.shade.rawValue
             params.w = node.shade == .glyph
                 ? node.shadePhase
                 : Float(frameTime) + node.shadePhase
             flat.append((geo, Instance(
                 model: world, color: color,
-                params: params)))
+                params: params,
+                extra: SIMD4(metal, 0, 0, 0))))
         }
         for child in node.children {
             collectInstances(child, parent: world,
@@ -683,7 +705,7 @@ final class MetalSceneRenderer: NSObject {
             }
             let instances = ordered[runStart..<runEnd]
                 .map { $0.1 }
-            let bytes = instances.count * 96
+            let bytes = instances.count * 112
             instances.withUnsafeBytes { raw in
                 instanceBuffer.contents()
                     .advanced(by: offset)
@@ -697,7 +719,27 @@ final class MetalSceneRenderer: NSObject {
             runStart = runEnd
         }
 
+        if depthTexture == nil
+            || depthTexture!.width
+                != drawable.texture.width
+            || depthTexture!.height
+                != drawable.texture.height {
+            let dtex = MTLTextureDescriptor
+                .texture2DDescriptor(
+                    pixelFormat: .depth32Float,
+                    width: drawable.texture.width,
+                    height: drawable.texture.height,
+                    mipmapped: false)
+            dtex.usage = .renderTarget
+            dtex.storageMode = .private
+            depthTexture = device?
+                .makeTexture(descriptor: dtex)
+        }
         let pass = MTLRenderPassDescriptor()
+        pass.depthAttachment.texture = depthTexture
+        pass.depthAttachment.loadAction = .clear
+        pass.depthAttachment.clearDepth = 1
+        pass.depthAttachment.storeAction = .dontCare
         pass.colorAttachments[0].texture =
             drawable.texture
         pass.colorAttachments[0].loadAction = .clear
@@ -716,6 +758,7 @@ final class MetalSceneRenderer: NSObject {
         }
         enc.setRenderPipelineState(pipeline)
         enc.setCullMode(.none)
+        enc.setDepthStencilState(depthState)
         var uniforms = Uniforms(
             viewProj: viewProjMatrix(),
             lightDir: SIMD4(
@@ -949,6 +992,7 @@ final class MetalSceneRenderer: NSObject {
         float4x4 model;
         float4 color;
         float4 params;
+        float4 extra;
     };
     struct Uniforms {
         float4x4 viewProj;
@@ -964,6 +1008,7 @@ final class MetalSceneRenderer: NSObject {
         float3 localPos;
         float4 color;
         float4 params;
+        float metal;
     };
 
     vertex VertexOut twVertex(
@@ -986,6 +1031,7 @@ final class MetalSceneRenderer: NSObject {
         out.normal = normalize(nm * in.normal);
         out.color = inst.color;
         out.params = inst.params;
+        out.metal = inst.extra.x;
         return out;
     }
 
@@ -1002,6 +1048,15 @@ final class MetalSceneRenderer: NSObject {
             // material colour, shade lightly by
             // facing so characters wrap the
             // ball instead of floating flat.
+            // Back/limb glyph discs face away:
+            // discard instead of showing mirrored
+            // fragments past the silhouette
+            // (user 2027-01-02: one side floral).
+            if (dot(normalize(in.normal),
+                    normalize(u.camPos.xyz
+                        - in.worldPos)) <= 0.02) {
+                discard_fragment();
+            }
             constexpr sampler s(
                 filter::linear,
                 address::clamp_to_edge);
@@ -1121,6 +1176,28 @@ final class MetalSceneRenderer: NSObject {
                   in.params.y);
         float3 rgb = in.color.rgb * diffuse
             + spec;
+        if (in.metal > 0.001) {
+            // Generic metal: analytic environment
+            // reflection (dark floor, bright sky,
+            // horizon band) tinted by base colour,
+            // pack-controlled via material metal
+            // 0..1. Diffuse-only silver read as
+            // plastic grey on device
+            // (2027-01-02).
+            float3 r = reflect(-v, n);
+            float band = smoothstep(
+                -0.85, 0.95, r.y);
+            float horizon = pow(
+                1.0 - abs(r.y), 6.0) * 0.55;
+            float3 env = mix(
+                float3(0.10, 0.11, 0.13),
+                float3(1.15, 1.16, 1.18), band)
+                + horizon;
+            float3 metalRgb = in.color.rgb * env
+                + spec * 1.2;
+            rgb = mix(rgb, metalRgb,
+                      clamp(in.metal, 0.0, 1.0));
+        }
         return float4(rgb * alpha, alpha);
     }
     """

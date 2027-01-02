@@ -157,12 +157,13 @@ final class ThemeSceneEngine {
 
     private func setMaterial(
         _ id: Int, color: SIMD4<Float>,
-        specular: Float, exponent: Float
+        specular: Float, exponent: Float,
+        metal: Float = 0
     ) {
         matColors[id] = color
         renderer?.setMaterial(
             id, color: color, specular: specular,
-            exponent: exponent)
+            exponent: exponent, metal: metal)
     }
 
     /// Material id by name; unknown names get
@@ -230,7 +231,13 @@ final class ThemeSceneEngine {
                                     : "Exp"),
                     CGFloat(night
                         ? (m.exponentNight ?? expDay)
-                        : expDay))))
+                        : expDay))),
+                metal: Float(min(max(
+                    night
+                        ? (m.metalNight
+                            ?? m.metal ?? 0)
+                        : (m.metal ?? 0),
+                    0), 1)))
         }
         // Shadow alpha push knobs (legacy
         // names) ride the shadow material.
@@ -1727,9 +1734,13 @@ final class ThemeSceneEngine {
                 Float(sin(lat) * r),
                 Float(cos(lon) * cos(lat) * r))
             // Tangent, facing outward along the
-            // meridian (Ry*Rx node order).
+            // meridian. nodeMatrix composes
+            // Ry*Rx(-x)*Rz, so eulerX=+lat is
+            // Rx(-lat): normal along the radius.
+            // -lat faced inward (floral side,
+            // user 2027-01-02).
             disc.eulerY = Float(lon)
-            disc.eulerX = Float(-lat)
+            disc.eulerX = Float(lat)
             disc.scale = SIMD3(glyphR, glyphR, 1)
             disc.shade = .glyph
             disc.shadePhase = Float(i)
@@ -1771,17 +1782,23 @@ final class ThemeSceneEngine {
                     && $0.uppercased()
                         == title.uppercased()
             }) {
-                // Euler triple whose Ry*Rx*Rz is
-                // the exact inverse of the glyph's
-                // Ry(lon)*Rx(-lat) placement, so
-                // the glyph lands dead front and
-                // upright (verified numerically).
+                // Pressed letter goes to the BACK
+                // of the ball, facing the paper
+                // like a real Selectric strike
+                // (user 2027-01-02); the viewer
+                // sees the ball's reverse side.
+                // Target B = Ry(pi) * P^-1 with
+                // placement P = Ry(lon)*Rx(-lat),
+                // decomposed for nodeMatrix's
+                // Ry(y)*Rx(-x)*Rz(z) convention
+                // (verified numerically: glyph
+                // normal -Z, up +Y).
                 let (lon, lat) = ballLonLat(
                     index: idx, element: element)
                 var target = (
-                    x: asin(sin(lat) * cos(lon)),
-                    y: atan2(-sin(lon),
-                             cos(lat) * cos(lon)),
+                    x: asin(-sin(lat) * cos(lon)),
+                    y: atan2(sin(lon),
+                             -cos(lat) * cos(lon)),
                     z: atan2(-sin(lat) * sin(lon),
                              cos(lat)))
                 // Shortest arc from wherever the

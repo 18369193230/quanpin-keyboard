@@ -370,7 +370,7 @@ final class ThemeTests: XCTestCase {
                     "keyNight":1.1},
           "materials":[
             {"name":"ball","color":"ball",
-             "fallback":"#1C1C1E","spec":0.7,
+             "fallback":"#B8BBBF","spec":0.7,"metal":1,
              "exponent":60},
             {"name":"rail","color":"rail",
              "fallback":"#9A9C9E","spec":0.8,
@@ -388,7 +388,7 @@ final class ThemeTests: XCTestCase {
                        "J","K","L",
                        "Z","X","C","V","B","N","M"],
              "params":{"radius":26,"x":0.5,"y":34,
-                       "cols":10,"tiltRange":1.7,
+                       "cols":10,"tiltRange":2.9,
                        "strikeBack":5,
                        "strikeDrop":2,
                        "pressDuration":0.12,
@@ -413,7 +413,13 @@ final class ThemeTests: XCTestCase {
         // longitude, tiltRange is the latitude
         // span; no spinRange wobble param.
         XCTAssertEqual(ball?.param("tiltRange", 0),
-                       1.7)
+                       2.9)
+        // Metal material (2027-01-02): pack
+        // metalness drives env reflection.
+        XCTAssertEqual(
+            pack.effectiveScene?.materials?
+                .first { $0.name == "ball" }?.metal,
+            1)
         XCTAssertEqual(ball?.param("spinRange", -1),
                        -1)
     }

@@ -19,6 +19,7 @@ struct Instance {
     float4x4 model;
     float4 color;
     float4 params;
+    float4 extra;
 };
 struct Uniforms {
     float4x4 viewProj;
@@ -34,6 +35,7 @@ struct VertexOut {
     float3 localPos;
     float4 color;
     float4 params;
+    float metal;
 };
 
 vertex VertexOut twVertex(
@@ -56,6 +58,7 @@ vertex VertexOut twVertex(
     out.normal = normalize(nm * in.normal);
     out.color = inst.color;
     out.params = inst.params;
+    out.metal = inst.extra.x;
     return out;
 }
 
@@ -71,6 +74,15 @@ fragment float4 twFragment(
         // material colour, shade lightly by
         // facing so characters wrap the
         // ball instead of floating flat.
+        // Back/limb glyph discs face away:
+        // discard instead of showing mirrored
+        // fragments past the silhouette
+        // (user 2027-01-02: one side floral).
+        if (dot(normalize(in.normal),
+                normalize(u.camPos.xyz
+                    - in.worldPos)) <= 0.02) {
+            discard_fragment();
+        }
         constexpr sampler s(
             filter::linear,
             address::clamp_to_edge);
@@ -190,5 +202,27 @@ fragment float4 twFragment(
               in.params.y);
     float3 rgb = in.color.rgb * diffuse
         + spec;
+    if (in.metal > 0.001) {
+        // Generic metal: analytic environment
+        // reflection (dark floor, bright sky,
+        // horizon band) tinted by base colour,
+        // pack-controlled via material metal
+        // 0..1. Diffuse-only silver read as
+        // plastic grey on device
+        // (2027-01-02).
+        float3 r = reflect(-v, n);
+        float band = smoothstep(
+            -0.85, 0.95, r.y);
+        float horizon = pow(
+            1.0 - abs(r.y), 6.0) * 0.55;
+        float3 env = mix(
+            float3(0.10, 0.11, 0.13),
+            float3(1.15, 1.16, 1.18), band)
+            + horizon;
+        float3 metalRgb = in.color.rgb * env
+            + spec * 1.2;
+        rgb = mix(rgb, metalRgb,
+                  clamp(in.metal, 0.0, 1.0));
+    }
     return float4(rgb * alpha, alpha);
 }
