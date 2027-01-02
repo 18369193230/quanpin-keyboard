@@ -716,7 +716,7 @@ final class ThemeCapLayer: CAShapeLayer {
         ring.frame = bounds
         ring.path = UIBezierPath(
             roundedRect: ringRect,
-            cornerRadius: square
+            cornerRadius: square || tallRect
                 ? max(radius - ringInset, 0)
                 : ringRect.height / 2).cgPath
         let faceInset = KeyStyle.param(
@@ -727,7 +727,7 @@ final class ThemeCapLayer: CAShapeLayer {
         face.frame = bounds
         face.path = UIBezierPath(
             roundedRect: faceRect,
-            cornerRadius: square
+            cornerRadius: square || tallRect
                 ? max(radius - faceInset, 0)
                 : faceRect.height / 2).cgPath
         return rect
