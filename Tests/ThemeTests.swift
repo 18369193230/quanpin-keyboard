@@ -451,4 +451,19 @@ final class ThemeTests: XCTestCase {
         XCTAssertEqual(ball?.param("spinRange", -1),
                        -1)
     }
+
+    /// Chinese punctuation titles must find
+    /// their halfwidth pack glyphs (ball
+    /// rotation + paper printing).
+    func testGlyphKey_chinesePunctuation() {
+        XCTAssertEqual(ThemePack.glyphKey("，"), ",")
+        XCTAssertEqual(ThemePack.glyphKey("。"), ".")
+        XCTAssertEqual(ThemePack.glyphKey("？"), "?")
+        XCTAssertEqual(ThemePack.glyphKey("！"), "!")
+        XCTAssertEqual(ThemePack.glyphKey("；"), ";")
+        XCTAssertEqual(ThemePack.glyphKey("："), ":")
+        XCTAssertEqual(ThemePack.glyphKey("、"), ",")
+        XCTAssertEqual(ThemePack.glyphKey("q"), "Q")
+        XCTAssertEqual(ThemePack.glyphKey(","), ",")
+    }
 }

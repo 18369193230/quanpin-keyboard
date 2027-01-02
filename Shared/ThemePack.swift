@@ -131,6 +131,43 @@ struct ThemePack: Codable, Equatable {
         v.isFinite && v >= -1000 && v <= 1000
     }
 
+    /// Key title -> glyph lookup key. Chinese
+    /// mode titles are fullwidth/CJK punctuation
+    /// (，。？！；：) while pack glyphs carry
+    /// the halfwidth forms (, . ? ! ; :), so a
+    /// literal match never rotates/prints them
+    /// (user 2027-01-02). Normalize generically:
+    /// fullwidth ASCII folds to halfwidth, CJK
+    /// punctuation maps to its ASCII counterpart.
+    static func glyphKey(_ title: String) -> String {
+        let cjk: [Unicode.Scalar: Character] = [
+            "\u{3002}": ".", "\u{3001}": ",",
+            "\u{300C}": "\"", "\u{300D}": "\"",
+            "\u{300E}": "'", "\u{300F}": "'",
+            "\u{3010}": "[", "\u{3011}": "]",
+            "\u{300A}": "<", "\u{300B}": ">",
+            "\u{3008}": "<", "\u{3009}": ">",
+            "\u{00B7}": ".", "\u{2014}": "-",
+            "\u{2013}": "-", "\u{2018}": "'",
+            "\u{2019}": "'", "\u{201C}": "\"",
+            "\u{201D}": "\"", "\u{3000}": " ",
+        ]
+        var out = ""
+        for scalar in title.unicodeScalars {
+            if let mapped = cjk[scalar] {
+                out.append(mapped)
+            } else if (0xFF01...0xFF5E)
+                .contains(scalar.value),
+                let half = Unicode.Scalar(
+                    scalar.value - 0xFEE0) {
+                out.unicodeScalars.append(half)
+            } else {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out.uppercased()
+    }
+
     func decorElement(_ type: String) -> ThemeDecor? {
         decor?.first { $0.type == type }
     }

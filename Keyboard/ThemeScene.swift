@@ -2073,21 +2073,30 @@ final class ThemeSceneEngine {
                 0.45))
     }
 
+    /// Glyph index for a key title, via the
+    /// pack-level title normalization so
+    /// Chinese punctuation finds its glyph.
+    private func glyphIndex(
+        _ element: ThemeElement, title: String
+    ) -> Int? {
+        let key = ThemePack.glyphKey(title)
+        return (element.glyphs ?? []).firstIndex {
+            !$0.isEmpty
+                && ThemePack.glyphKey($0) == key
+        }
+    }
+
     private func pressBall(title: String,
                            frame: CGRect,
                            pressed: Bool) {
         guard let ball = ballNode,
               let element = ballElement else { return }
         if pressed {
-            let glyphs = element.glyphs ?? []
             ballFrom = (x: Double(ball.eulerX),
                         y: Double(ball.eulerY),
                         z: Double(ball.eulerZ))
-            if let idx = glyphs.firstIndex(where: {
-                !$0.isEmpty
-                    && $0.uppercased()
-                        == title.uppercased()
-            }) {
+            if let idx = glyphIndex(
+                element, title: title) {
                 // Pressed letter goes to the BACK
                 // of the ball, facing the paper
                 // like a real Selectric strike
@@ -2181,7 +2190,6 @@ final class ThemeSceneEngine {
         frame: CGRect
     ) {
         let cols = carriageCols(element)
-        let glyphs = element.glyphs ?? []
         if title == "delete" {
             guard carriageCol > 0 else { return }
             carriageCol -= 1
@@ -2201,11 +2209,7 @@ final class ThemeSceneEngine {
             feedPaper(element)
             return
         }
-        let idx = glyphs.firstIndex {
-            !$0.isEmpty
-                && $0.uppercased()
-                    == title.uppercased()
-        }
+        let idx = glyphIndex(element, title: title)
         guard idx != nil || frame.width > 110
         else { return }
         if let idx {
