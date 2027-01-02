@@ -17,6 +17,15 @@ final class ThemeTests: XCTestCase {
             "typewriter-blue")
     }
 
+    func testKeySound_toggle_roundTrips() {
+        let before = Settings.keySound
+        defer { Settings.keySound = before }
+        Settings.keySound = false
+        XCTAssertFalse(Settings.keySound)
+        Settings.keySound = true
+        XCTAssertTrue(Settings.keySound)
+    }
+
     func testNormalizedTheme_malformed_default() {
         XCTAssertEqual(
             Settings.normalizedTheme(nil), "default")

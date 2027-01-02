@@ -1086,7 +1086,8 @@ final class ClipboardPanelView: UIView, UITableViewDataSource, UITableViewDelega
 
 // MARK: - Settings panel
 //
-// Only keyboard height and haptics remain here; every other
+// Only keyboard height, haptics and key sound remain here;
+// every other
 // setting moved to the host app (shared via App Group).
 
 final class SettingsPanelView: UIView {
@@ -1141,6 +1142,21 @@ final class SettingsPanelView: UIView {
             guard let self else { return }
             self.onIntensityCommitted?(Double(self.slider.value))
         }, for: [.touchUpInside, .touchUpOutside, .touchCancel])
+
+        let soundTitle = UILabel()
+        soundTitle.text = "按键声音"
+        soundTitle.font = .systemFont(ofSize: 16, weight: .medium)
+        let soundSwitch = UISwitch()
+        soundSwitch.isOn = Settings.keySound
+        soundSwitch.addAction(UIAction { action in
+            guard let toggle = action.sender as? UISwitch
+            else { return }
+            Settings.keySound = toggle.isOn
+        }, for: .valueChanged)
+        let soundRow = UIStackView(
+            arrangedSubviews: [soundTitle, soundSwitch])
+        soundRow.axis = .horizontal
+        soundRow.alignment = .center
 
         let hint = UILabel()
         hint.text = "更新词库、云端/本地大模型、云端候选、落叶等设置在「自然双拼」App 里"
@@ -1200,7 +1216,7 @@ final class SettingsPanelView: UIView {
         }
         let stack = UIStackView(arrangedSubviews: [
             group("外观与手感", [heightTitle, heightSlider,
-                                titleRow, slider]),
+                                titleRow, slider, soundRow]),
             group("性能", [perfButton]),
             hint
         ])

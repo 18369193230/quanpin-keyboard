@@ -98,7 +98,7 @@ enum Settings {
         "kb_height", "haptic_intensity",
         "color_primary", "color_candidate", "color_key",
         "kb_bg_enabled", "kb_bg_dim",
-        "personal_learning", "kb_theme",
+        "personal_learning", "kb_theme", "key_sound",
     ]
 
     /// Reload the cache from the suite. Cheap (six keys);
@@ -282,6 +282,15 @@ enum Settings {
         get { (cached("haptic_intensity") as? NSNumber)?.doubleValue
             ?? 0.75 }
         set { write(newValue, "haptic_intensity") }
+    }
+
+    /// Theme key-press sound master switch. Default
+    /// on (packs that declare a sound play it, as
+    /// since 1.0.173); off silences every theme
+    /// without touching the pack's declaration.
+    static var keySound: Bool {
+        get { cached("key_sound") as? Bool ?? true }
+        set { write(newValue, "key_sound") }
     }
 
     private static func writeOptional(_ value: String?,

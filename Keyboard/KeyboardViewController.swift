@@ -730,7 +730,7 @@ var rerankWork: DispatchWorkItem?
             : UIColor(white: 0.72, alpha: 0.85) }
     }
 
-    /// Haptic feedback only, no keyboard sound. Intensity is adjustable
+    /// Haptic feedback. Intensity is adjustable
     /// in the settings panel; 0 turns it off. Needs Full Access on iOS.
     /// One prepared rigid generator reused for every key press:
     /// creating a generator per tap adds latency, which reads as a

@@ -64,6 +64,7 @@ private struct HomeView: View {
     @State private var catPaw = Settings.catPaw
     @State private var catPawStyle = Settings.catPawStyle
     @State private var catPawMode = Settings.catPawMode
+    @State private var keySound = Settings.keySound
     @State private var requestStatus = ""
     @State private var dictionaries: [CloudDictionary] = []
     @State private var dictionaryStatus: [String: String] = [:]
@@ -1490,6 +1491,10 @@ private struct HomeView: View {
                         Settings.fallingLeavesStyle = value
                     }
                 }
+                Toggle("按键声音", isOn: $keySound)
+                    .onChange(of: keySound) { value in
+                        Settings.keySound = value
+                    }
                 Toggle("小猫拍键", isOn: $catPaw)
                     .onChange(of: catPaw) { value in
                         Settings.catPaw = value
@@ -1594,6 +1599,7 @@ private struct HomeView: View {
             catPaw = Settings.catPaw
             catPawStyle = Settings.catPawStyle
             catPawMode = Settings.catPawMode
+            keySound = Settings.keySound
             bgEnabled = Settings.keyboardBackgroundEnabled
                 && KeyboardBackground.exists
             bgDim = Settings.keyboardBackgroundDim
@@ -2031,7 +2037,7 @@ private struct HomeView: View {
                 feature("整个键盘滑动移光标，删除键左滑删、右滑恢复", "cursorarrow.motionlines")
                 feature("剪贴板历史、表情、符号多分类", "doc.on.clipboard")
                 feature("数字键盘输算式，候选栏直接出结果", "plus.forwardslash.minus")
-                feature("震动强度可调，无键盘音效", "waveform")
+                feature("震动强度可调，按键声音可开关", "waveform")
             }
             .font(.subheadline)
         }
