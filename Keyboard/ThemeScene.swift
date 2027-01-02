@@ -2269,7 +2269,7 @@ final class ThemeSceneEngine {
                     element, "travelDuration", 0.16))
             return
         }
-        if title == "换行" {
+        if title == "换行" || title == "↵" {
             feedPaper(element)
             return
         }

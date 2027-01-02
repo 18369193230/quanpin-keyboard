@@ -510,7 +510,10 @@ extension KeyboardViewController {
         case .join: title = "加入"
         case .route: title = "路线"
         case .continue: title = "继续"
-        default: title = "换行"
+        // Nine-grid return carries the ↵ glyph
+        // like the reference layout; action
+        // titles （发送/搜索…) stay words.
+        default: title = isNineGrid ? "↵" : "换行"
         }
         returnButton?.setTitle(title)
     }

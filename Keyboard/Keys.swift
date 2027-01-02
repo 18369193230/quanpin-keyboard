@@ -646,6 +646,7 @@ final class ThemeCapLayer: CAShapeLayer {
             bounds.height + capExtra,
             KeyStyle.param("capHeight", 40))
         var rect: CGRect
+        var tallRect = false
         let square = KeyStyle.capSpec.shape
             == "square"
         if square {
@@ -657,16 +658,14 @@ final class ThemeCapLayer: CAShapeLayer {
                * KeyStyle.param(
                    "capsuleWidthRatio", 1.15) {
             // Tall key (nine-grid vertical return):
-            // vertical capsule filling the cell,
-            // not a circle of cell-width diameter
-            // (2027-01-02: giant round return cap).
-            let insetX = KeyStyle.param(
-                "capsuleInsetX", 1)
-            rect = CGRect(
-                x: -insetX,
-                y: -capExtra / 2,
-                width: bounds.width + insetX * 2,
-                height: bounds.height + capExtra)
+            // rounded rect filling the cell like the
+            // reference layout, not a circle of
+            // cell-width diameter and not a capsule
+            // (2027-01-02).
+            rect = bounds.insetBy(
+                dx: KeyStyle.capParam("capInsetX", 1),
+                dy: KeyStyle.capParam("capInsetY", 2))
+            tallRect = true
         } else if !forceCapsule,
            bounds.width <= bounds.height
                * KeyStyle.param(
@@ -692,8 +691,8 @@ final class ThemeCapLayer: CAShapeLayer {
         // Round caps are capsules (radius =
         // half height); square caps take the
         // declared corner radius.
-        let radius = square
-            ? KeyStyle.capParam("capCorner", 6)
+        let radius = square || tallRect
+            ? KeyStyle.capParam("capCorner", 11)
             : min(rect.width, rect.height) / 2
         glow.frame = bounds
         glow.path = UIBezierPath(
