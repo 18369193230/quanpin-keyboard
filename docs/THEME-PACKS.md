@@ -91,7 +91,7 @@ cap params：capCorner、capInsetX/Y（square）、serif（衬线字形）、del
 | `bulbGlow` | 每键彩灯光晕+整键点光源泛光（种子色相、暗玻璃静止），邻键朝源侧受光溢洒 | bulbInset/halo*/glow*/spill*/washMix、glowDuration |
 | `flurry` | 按下键内飘雪（白天；无雪键全量、有雪键轻量） | flurryBareCount/flurrySnowCount |
 | `falling` | 飘落效果（App 开关控制、样式由用户设置；scene params falling=0 的主题禁用） | — |
-| `typeball` | 球头：球体+真实字符纹理（glyphs 图集）+横杆，按键转/倾到对应字符朝前并撞击回弹 | radius/x/y/dz、cols、glyphRadius、tiltRange/spinRange、strikeBack/strikeDrop、pressDuration/releaseDuration、rail*；字符在 `glyphs` |
+| `typeball` | 球头：球体+真实字符纹理（glyphs 图集）+横杆，字符经纬均分贴满球面，按键球绕 Y/X 转到对应字符正对前方并撞击，松开停在该字符 | radius/x/y/dz、cols、glyphRadius、tiltRange（字符纬度总跨度，经度按 cols 均分整圈）、strikeBack/strikeDrop、pressDuration/releaseDuration、rail*；字符在 `glyphs` |
 
 原始组合（新主题自由拼装）：
 

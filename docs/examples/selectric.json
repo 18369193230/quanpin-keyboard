@@ -1,7 +1,7 @@
 {
  "id": "selectric",
  "name": "球型打字机",
- "version": "2027.01.02.1",
+ "version": "2027.01.02.3",
  "subtitle": "IBM Selectric 球头 · 方键帽",
  "mechanism": "scene",
  "format": 2,
@@ -25,8 +25,8 @@
   "wall": "#3A372E",
   "delete": "#B03A2E",
   "deleteDark": "#7E241C",
-  "ball": "#1C1C1E",
-  "ballDark": "#101012",
+  "ball": "#C9CCCF",
+  "ballDark": "#9EA1A6",
   "rail": "#9A9C9E",
   "railDark": "#6E7073"
  },
@@ -59,12 +59,12 @@
    {
     "name": "ball",
     "color": "ball",
-    "fallback": "#1C1C1E",
-    "fallbackDark": "#101012",
-    "spec": 0.7,
-    "specNight": 0.8,
-    "exponent": 60,
-    "exponentNight": 70
+    "fallback": "#C9CCCF",
+    "fallbackDark": "#9EA1A6",
+    "spec": 1.0,
+    "specNight": 1.0,
+    "exponent": 90,
+    "exponentNight": 90
    },
    {
     "name": "rail",
@@ -76,10 +76,10 @@
    },
    {
     "name": "glyph",
-    "fallback": "#E8DFC8",
+    "fallback": "#22201A",
     "spec": 0,
     "exponent": 1,
-    "fallbackDark": "#E8DFC8"
+    "fallbackDark": "#1A1916"
    },
    {
     "name": "carriage",
@@ -219,13 +219,12 @@
      "x": 0.5,
      "y": 33,
      "cols": 10,
-     "glyphRadius": 2.7,
-     "tiltRange": 0.9,
-     "spinRange": 1.6,
+     "glyphRadius": 4.4,
+     "tiltRange": 1.7,
      "strikeBack": 5,
      "strikeDrop": 2,
-     "pressDuration": 0.12,
-     "releaseDuration": 0.3,
+     "pressDuration": 0.16,
+     "releaseDuration": 0.18,
      "railRadius": 2.6,
      "railWFrac": 0.92,
      "railZ": -8,

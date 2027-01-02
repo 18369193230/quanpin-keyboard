@@ -1498,8 +1498,8 @@ final class ThemeSceneEngine {
     private var ballBase = SIMD3<Float>(0, 0, 0)
     private var ballElement: ThemeElement?
     private var ballK: Double = 0
-    private var ballFrom = (x: 0.0, z: 0.0)
-    private var ballTarget = (x: 0.0, z: 0.0)
+    private var ballFrom = (x: 0.0, y: 0.0, z: 0.0)
+    private var ballTarget = (x: 0.0, y: 0.0, z: 0.0)
 
     private func geoNamed(_ name: String?) -> MetalGeo {
         switch name {
@@ -1706,27 +1706,30 @@ final class ThemeSceneEngine {
         renderer?.setGlyphAtlas(glyphs)
         let cols = max(Int(ep(element, "cols", 11)), 1)
         let glyphR = Float(ep(element, "glyphRadius", 2.6))
+        // Glyphs evenly over the whole sphere:
+        // cols longitudes around the full circle,
+        // rows latitudes across tiltRange. Back
+        // glyphs rotate to the front on press
+        // (user 2027-01-02: letters evenly on
+        // the ball, ball rotates to the letter;
+        // the old front-hemisphere grid + X/Z
+        // wobble read as jitter).
         for (i, ch) in glyphs.enumerated()
         where !ch.isEmpty {
-            let col = i % cols
-            let row = i / cols
-            let rows = max(
-                (glyphs.count + cols - 1) / cols, 1)
-            let fx = cols == 1 ? 0
-                : Double(col) / Double(cols - 1) - 0.5
-            let fy = rows == 1 ? 0
-                : Double(row) / Double(rows - 1) - 0.5
+            let (lon, lat) = ballLonLat(
+                index: i, element: element)
             let disc = ball.add(MetalNode(
                 geo: .disc, mat: mat("glyph")))
-            let gx = Float(fx) * radius * 1.5
-            let gy = Float(-fy) * radius * 1.5
-            let gz = (radius * radius - gx * gx
-                - gy * gy)
+            let r = Double(radius) + ep(
+                element, "glyphLift", 0.7)
             disc.pos = SIMD3(
-                gx, gy,
-                (gz > 0 ? gz.squareRoot() : 0)
-                    + Float(ep(
-                        element, "glyphLift", 0.7)))
+                Float(sin(lon) * cos(lat) * r),
+                Float(sin(lat) * r),
+                Float(cos(lon) * cos(lat) * r))
+            // Tangent, facing outward along the
+            // meridian (Ry*Rx node order).
+            disc.eulerY = Float(lon)
+            disc.eulerX = Float(-lat)
             disc.scale = SIMD3(glyphR, glyphR, 1)
             disc.shade = .glyph
             disc.shadePhase = Float(i)
@@ -1735,61 +1738,121 @@ final class ThemeSceneEngine {
         ballElement = element
     }
 
+    /// Longitude/latitude of glyph `index`:
+    /// columns evenly around the full circle
+    /// (front centred between middle columns),
+    /// rows evenly across tiltRange.
+    private func ballLonLat(
+        index: Int, element: ThemeElement
+    ) -> (lon: Double, lat: Double) {
+        let cols = max(Int(ep(element, "cols", 11)), 1)
+        let count = element.glyphs?.count ?? 0
+        let rows = max((count + cols - 1) / cols, 1)
+        let lon = (Double(index % cols)
+            - Double(cols - 1) / 2)
+            / Double(cols) * 2 * Double.pi
+        let lat = (0.5 - (Double(index / cols) + 0.5)
+            / Double(rows))
+            * ep(element, "tiltRange", 0.9)
+        return (lon, lat)
+    }
+
     private func pressBall(title: String,
                            pressed: Bool) {
         guard let ball = ballNode,
               let element = ballElement else { return }
         if pressed {
             let glyphs = element.glyphs ?? []
-            let cols = max(
-                Int(ep(element, "cols", 11)), 1)
-            let idx = glyphs.firstIndex {
-                $0.uppercased() == title.uppercased()
-            } ?? glyphs.count / 2
-            let col = idx % cols
-            let row = idx / cols
-            let rows = max(
-                (glyphs.count + cols - 1) / cols, 1)
             ballFrom = (x: Double(ball.eulerX),
+                        y: Double(ball.eulerY),
                         z: Double(ball.eulerZ))
-            ballTarget = (
-                x: (rows == 1 ? 0
-                    : Double(row) / Double(rows - 1)
-                        - 0.5)
-                    * ep(element, "tiltRange", 0.9),
-                z: (cols == 1 ? 0
-                    : Double(col) / Double(cols - 1)
-                        - 0.5)
-                    * ep(element, "spinRange", 1.6))
+            if let idx = glyphs.firstIndex(where: {
+                !$0.isEmpty
+                    && $0.uppercased()
+                        == title.uppercased()
+            }) {
+                // Euler triple whose Ry*Rx*Rz is
+                // the exact inverse of the glyph's
+                // Ry(lon)*Rx(-lat) placement, so
+                // the glyph lands dead front and
+                // upright (verified numerically).
+                let (lon, lat) = ballLonLat(
+                    index: idx, element: element)
+                var target = (
+                    x: asin(sin(lat) * cos(lon)),
+                    y: atan2(-sin(lon),
+                             cos(lat) * cos(lon)),
+                    z: atan2(-sin(lat) * sin(lon),
+                             cos(lat)))
+                // Shortest arc from wherever the
+                // ball currently sits: fast typing
+                // never spins the long way or jumps.
+                func wrap(_ t: Double,
+                          _ cur: Double) -> Double {
+                    t + 2 * Double.pi
+                        * ((cur - t)
+                            / (2 * Double.pi)).rounded()
+                }
+                target = (x: wrap(target.x, ballFrom.x),
+                          y: wrap(target.y, ballFrom.y),
+                          z: wrap(target.z, ballFrom.z))
+                ballTarget = target
+            } else {
+                // No glyph for this key (space,
+                // delete...): strike only, the
+                // ball stays on its last letter,
+                // like the real machine.
+                ballTarget = ballFrom
+            }
+            let from = ballFrom
+            let target = ballTarget
+            let strikeFrom = ballK
+            animate(tag: "ball", from: 0,
+                    pressed: true,
+                    duration: ep(
+                        element, "pressDuration",
+                        0.12)) { [weak self] k in
+                guard let self,
+                      let ball = self.ballNode
+                else { return }
+                ball.eulerX = Float(
+                    from.x + (target.x - from.x) * k)
+                ball.eulerY = Float(
+                    from.y + (target.y - from.y) * k)
+                ball.eulerZ = Float(
+                    from.z + (target.z - from.z) * k)
+                self.ballK = strikeFrom
+                    + (1 - strikeFrom) * k
+                self.applyBallStrike(element)
+            }
+        } else {
+            // Release: strike springs back, ball
+            // stays rotated to the last letter
+            // (Selectric behaviour; returning to
+            // centre every key is the jitter).
+            animate(tag: "ball", from: ballK,
+                    pressed: false,
+                    duration: ep(
+                        element, "releaseDuration",
+                        0.3)) { [weak self] k in
+                guard let self, self.ballNode != nil
+                else { return }
+                self.ballK = k
+                self.applyBallStrike(element)
+            }
         }
-        animate(tag: "ball", from: ballK,
-                pressed: pressed,
-                duration: pressed
-                    ? ep(element, "pressDuration", 0.12)
-                    : ep(element, "releaseDuration",
-                         0.3)) { [weak self] k in
-            guard let self, let ball = self.ballNode
-            else { return }
-            self.ballK = k
-            ball.eulerX = Float(
-                self.ballFrom.x
-                    + (self.ballTarget.x
-                        - self.ballFrom.x) * k)
-            ball.eulerZ = Float(
-                self.ballFrom.z
-                    + (self.ballTarget.z
-                        - self.ballFrom.z) * k)
-            // Strike: dip toward the paper at
-            // full press, spring back on release.
-            ball.pos = SIMD3(
-                self.ballBase.x,
-                self.ballBase.y
-                    - Float(ep(element, "strikeDrop", 2)
-                        * k),
-                self.ballBase.z
-                    - Float(ep(element, "strikeBack", 5)
-                        * k))
-        }
+    }
+
+    private func applyBallStrike(
+        _ element: ThemeElement
+    ) {
+        guard let ball = ballNode else { return }
+        ball.pos = SIMD3(
+            ballBase.x,
+            ballBase.y - Float(
+                ep(element, "strikeDrop", 2) * ballK),
+            ballBase.z - Float(
+                ep(element, "strikeBack", 5) * ballK))
     }
 
     /// Primitive press binding: amounts from

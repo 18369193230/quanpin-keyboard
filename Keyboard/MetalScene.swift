@@ -103,6 +103,7 @@ enum MetalShade: Float {
 final class MetalNode {
     var pos = SIMD3<Float>(0, 0, 0)
     var eulerX: Float = 0
+    var eulerY: Float = 0
     var eulerZ: Float = 0
     var scale = SIMD3<Float>(1, 1, 1)
     var geo: MetalGeo?
@@ -548,16 +549,28 @@ final class MetalSceneRenderer: NSObject {
         -> simd_float4x4 {
         let cx = cos(node.eulerX)
         let sx = sin(node.eulerX)
+        let cy = cos(node.eulerY)
+        let sy = sin(node.eulerY)
         let cz = cos(node.eulerZ)
         let sz = sin(node.eulerZ)
-        // T * Rx * Rz * S, column-major.
+        // T * Ry * Rx * Rz * S, column-major.
+        // eulerY=0 reduces to the old Rx*Rz, so
+        // linkage/christmas nodes are unchanged;
+        // Y spin is what a typeball rotates on
+        // (user 2027-01-02: it must rotate, not
+        // wobble).
         let s = node.scale
         return simd_float4x4(columns: (
-            SIMD4(cz * s.x, cx * sz * s.x,
-                  sx * sz * s.x, 0),
-            SIMD4(-sz * s.y, cx * cz * s.y,
-                  sx * cz * s.y, 0),
-            SIMD4(0, -sx * s.z, cx * s.z, 0),
+            SIMD4((cy * cz + sy * sx * sz) * s.x,
+                  cx * sz * s.x,
+                  (-sy * cz + cy * sx * sz) * s.x,
+                  0),
+            SIMD4((-cy * sz + sy * sx * cz) * s.y,
+                  cx * cz * s.y,
+                  (sy * sz + cy * sx * cz) * s.y,
+                  0),
+            SIMD4(sy * cx * s.z, -sx * s.z,
+                  cy * cx * s.z, 0),
             SIMD4(node.pos.x, node.pos.y,
                   node.pos.z, 1)))
     }

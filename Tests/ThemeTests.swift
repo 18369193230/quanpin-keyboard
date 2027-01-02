@@ -388,8 +388,7 @@ final class ThemeTests: XCTestCase {
                        "J","K","L",
                        "Z","X","C","V","B","N","M"],
              "params":{"radius":26,"x":0.5,"y":34,
-                       "cols":11,"tiltRange":0.9,
-                       "spinRange":1.6,
+                       "cols":10,"tiltRange":1.7,
                        "strikeBack":5,
                        "strikeDrop":2,
                        "pressDuration":0.12,
@@ -409,5 +408,13 @@ final class ThemeTests: XCTestCase {
         // renderer textures them generically.
         XCTAssertTrue(
             ball?.glyphs?.contains("Q") ?? false)
+        // Rotation semantics (2027-01-02):
+        // glyphs wrap the full sphere by
+        // longitude, tiltRange is the latitude
+        // span; no spinRange wobble param.
+        XCTAssertEqual(ball?.param("tiltRange", 0),
+                       1.7)
+        XCTAssertEqual(ball?.param("spinRange", -1),
+                       -1)
     }
 }
