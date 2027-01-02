@@ -24,6 +24,13 @@ final class NineGridReturnBlock: UIView {
     /// not through their fill.
     private let glassView = makeGlassView()
     private let glassMask = CAShapeLayer()
+    /// Press mask: segments are chromeHidden, so
+    /// neither draws its own highlight; the L
+    /// shape swaps fill while either segment is
+    /// pressed (user 2027-01-02: no press mask).
+    private var pressed = false {
+        didSet { if pressed != oldValue { setNeedsLayout() } }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -37,6 +44,20 @@ final class NineGridReturnBlock: UIView {
             glassView.layer.mask = glassMask
             addSubview(glassView)
         }
+        KeyStyle.addPressObserver(
+            owner: ObjectIdentifier(self)
+        ) { [weak self] key, pressed, _ in
+            guard let self,
+                  key === verticalSegment
+                      || key === bottomSegment
+            else { return }
+            self.pressed = pressed
+        }
+    }
+
+    deinit {
+        KeyStyle.removePressObserver(
+            owner: ObjectIdentifier(self))
     }
 
     /// KeyStyle changed (background image on/off):
@@ -96,23 +117,29 @@ final class NineGridReturnBlock: UIView {
         path.close()
         shape.path = path.cgPath
         shape.shadowPath = path.cgPath
-        // Mirror KeyButton.restingBackground: with
-        // glass the fill stays clear and the glass is
-        // the cap; without glass the function fill
-        // shows (thinned over a background image).
-        // Decor themes (Christmas) turn the glass
-        // off and use a translucent cap colour --
-        // this block missed that branch, so the L
-        // return was clear fill + clear glass and
-        // vanished into the body (device screenshot
-        // 2026-12-30).
-        shape.fillColor = KeyStyle.themedCap
+        // Mirror KeyButton exactly (resting
+        // background + glass alpha): decor themes
+        // keep the Liquid Glass ON at
+        // christmasGlassAlpha over a thinned cap
+        // tint -- that glass is what makes the cap
+        // read. This block used to zero the glass
+        // for decor and raise the tint instead,
+        // so the L return vanished into the body
+        // (device screenshots 2026-12-30 and
+        // 2027-01-02).
+        shape.fillColor = pressed
+            ? (KeyStyle.themedCap
+                ? KeyStyle.capPressedColor
+                : UIColor.systemGray2)
+                .resolvedColor(with: traitCollection)
+                .cgColor
+            : KeyStyle.themedCap
             ? KeyStyle.capColor
                 .resolvedColor(with: traitCollection)
                 .cgColor
             : KeyStyle.hasDecor
             ? KeyStyle.capColor.withAlphaComponent(
-                KeyStyle.darkMode ? 0.38 : 0.45)
+                KeyStyle.glassCapAlpha)
                 .resolvedColor(with: traitCollection)
                 .cgColor
             : glassView != nil
@@ -132,8 +159,9 @@ final class NineGridReturnBlock: UIView {
         if let glassView {
             glassView.frame = bounds
             glassView.alpha = KeyStyle.themedCap
-                || KeyStyle.hasDecor
-                ? 0 : KeyStyle.glassAlpha
+                ? 0 : (KeyStyle.overlayDecor
+                    ? KeyStyle.christmasGlassAlpha
+                    : KeyStyle.glassAlpha)
             glassMask.frame = bounds
             glassMask.path = path.cgPath
         }
