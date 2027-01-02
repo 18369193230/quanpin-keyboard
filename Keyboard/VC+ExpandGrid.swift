@@ -244,6 +244,12 @@ extension KeyboardViewController {
         if clearAssocButton.isHidden != clearHidden {
             clearAssocButton.isHidden = clearHidden
         }
+        if clearTouchOverlay.isHidden != clearHidden {
+            clearTouchOverlay.isHidden = clearHidden
+        }
+        if !clearHidden, view.subviews.last !== clearTouchOverlay {
+            view.bringSubviewToFront(clearTouchOverlay)
+        }
         // Strip fills all width left of the visible right button
         // (expand 56pt, or clear 48pt, or the edge when neither).
         // Deactivate the old trailing constraint BEFORE activating

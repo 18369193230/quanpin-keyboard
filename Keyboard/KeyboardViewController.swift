@@ -467,6 +467,12 @@ var rerankWork: DispatchWorkItem?
     let candidateScroll = CandidateStripScrollView()
     let expandButton = UIButton(type: .system)
     let expandTouchOverlay = ExpandTouchOverlay()
+    /// Same view-level touch zone for the assoc
+    /// clear x (48x54 top-right): the button's
+    /// own frame/hit path intermittently ate
+    /// taps on device (2027-01-02), exactly the
+    /// failure the expand zone was built for.
+    let clearTouchOverlay = ExpandTouchOverlay()
     let clearAssocButton = UIButton(type: .system)
     let expandOverlay = UIView()
     let expandScroll = UIScrollView()

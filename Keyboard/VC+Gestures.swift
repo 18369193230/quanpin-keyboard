@@ -32,12 +32,14 @@ extension KeyboardViewController: UIGestureRecognizerDelegate {
                 touch.location(in: view))
         }
         if gestureRecognizer === clearTapRecognizer {
-            guard !clearAssocButton.isHidden else {
+            // Zone frame depends only on the root
+            // view (like expand), never on the
+            // strip's constraint state.
+            guard !clearTouchOverlay.isHidden else {
                 return false
             }
-            let frame = clearAssocButton.convert(
-                clearAssocButton.bounds, to: view)
-            return frame.contains(touch.location(in: view))
+            return clearTouchOverlay.frame.contains(
+                touch.location(in: view))
         }
         // The strip's own pan lives on candidateScroll; let it see
         // touches on the candidate buttons it must slide.

@@ -239,6 +239,27 @@ extension KeyboardViewController {
                 equalTo: view.trailingAnchor),
             expandTouchOverlay.widthAnchor.constraint(equalToConstant: 56)
         ])
+        // Clear-x zone, same construction. The two
+        // zones share the corner but never show
+        // together (expand needs a composition,
+        // clear needs none); refreshExpandOverlay
+        // keeps both hidden states in sync.
+        clearTouchOverlay.backgroundColor =
+            UIColor(white: 0, alpha: 0.01)
+        clearTouchOverlay.isHidden = true
+        clearTouchOverlay.isUserInteractionEnabled = true
+        clearTouchOverlay.isExclusiveTouch = false
+        clearTouchOverlay.isMultipleTouchEnabled = true
+        clearTouchOverlay.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(clearTouchOverlay)
+        NSLayoutConstraint.activate([
+            clearTouchOverlay.topAnchor.constraint(
+                equalTo: view.topAnchor),
+            clearTouchOverlay.heightAnchor.constraint(equalToConstant: 54),
+            clearTouchOverlay.trailingAnchor.constraint(
+                equalTo: view.trailingAnchor),
+            clearTouchOverlay.widthAnchor.constraint(equalToConstant: 48)
+        ])
 
         // WeChat number-pad punctuation bar: replaces the toolbar
         // while the nine-grid pad is up and nothing is composing.
