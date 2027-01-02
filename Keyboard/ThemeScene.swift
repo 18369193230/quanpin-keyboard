@@ -119,7 +119,7 @@ final class ThemeSceneEngine {
         carriageNode = nil
         carriageCol = 0
         inkNodes = [:]
-        feedingInk = []
+        inkHistory = []
     }
 
     func hasKey(_ id: ObjectIdentifier) -> Bool {
@@ -1536,7 +1536,8 @@ final class ThemeSceneEngine {
     private var carriageCol = 0
     private var carriageX: Float = 0
     private var inkNodes: [Int: MetalNode] = [:]
-    private var feedingInk: [MetalNode] = []
+    private var inkHistory:
+        [(node: MetalNode, age: Int)] = []
 
     private func geoNamed(_ name: String?) -> MetalGeo {
         switch name {
@@ -1895,15 +1896,27 @@ final class ThemeSceneEngine {
     ) {
         let paper = root.add(MetalNode(
             geo: .box, mat: mat("paper")))
+        // Scroll paper: sheet extends upward
+        // from the print line so fed lines
+        // stay visible rolled up behind the
+        // ball (user 2027-01-02).
+        let lineY = ep(
+            element, "paperY", Double(cy) + 30)
+        let scrollH = max(
+            ep(element, "paperScrollH",
+               ep(element, "paperH", 11)),
+            ep(element, "paperH", 11))
         paper.pos = SIMD3(
             0,
-            wy(CGFloat(ep(
-                element, "paperY", Double(cy) + 30))),
+            wy(CGFloat(lineY
+                - (scrollH
+                   - ep(element, "paperH", 11))
+                  / 2)),
             Float(ep(element, "paperZ", -14)))
         paper.scale = SIMD3(
             Float(layout.bounds.width * CGFloat(ep(
                 element, "paperWFrac", 0.97))),
-            Float(ep(element, "paperH", 11)),
+            Float(scrollH),
             Float(ep(element, "paperD", 2)))
     }
 
@@ -1928,14 +1941,15 @@ final class ThemeSceneEngine {
 
     private func moveCarriage(
         _ element: ThemeElement, col: Int,
-        duration: Double
+        duration: Double, delay: Double = 0
     ) {
         carriageCol = col
         let from = carriageX
         let to = carriageTargetX(element, col: col)
         animate(tag: "carriage", from: 0,
                 pressed: true,
-                duration: duration) { [weak self] k in
+                duration: duration,
+                delay: delay) { [weak self] k in
             guard let self else { return }
             self.carriageX = from
                 + (to - from) * Float(k)
@@ -1956,47 +1970,98 @@ final class ThemeSceneEngine {
         }
         let ink = root.add(MetalNode(
             geo: .disc, mat: mat("ink")))
+        // Ink sits on the back paper plane:
+        // compensate perspective shrink so it
+        // lands screen-aligned directly under
+        // the ball centre (user 2027-01-02:
+        // print was offset toward centre).
+        let z = Float(ep(element, "paperZ", -14))
+            + 1.5
+        let f = backFactor(z: z)
         let r = Float(ep(element, "inkRadius", 5))
+            * f
         ink.pos = SIMD3(
-            carriageTargetX(element, col: col),
+            carriageTargetX(element, col: col) * f,
             wy(CGFloat(ep(element, "paperY", 63))),
-            Float(ep(element, "paperZ", -14)) + 1.5)
+            z)
         ink.scale = SIMD3(-r, r * 1.18, 1)
         ink.shade = .glyph
         ink.shadePhase = Float(glyphIndex)
         inkNodes[col] = ink
     }
 
-    /// End of line: pull the strip up (ink
-    /// rises + fades), carriage returns left.
+    /// End of line: scroll the paper up like
+    /// a roll -- printed lines stay visible
+    /// above the print line, older lines
+    /// fainter and curled (squashed), only
+    /// lines past `paperLines` drop off
+    /// (user 2027-01-02). Carriage returns.
     private func feedPaper(
         _ element: ThemeElement
     ) {
-        let old = Array(inkNodes.values)
+        let keep = max(
+            Int(ep(element, "paperLines", 3)), 1)
+        inkHistory = inkHistory.map {
+            (node: $0.node, age: $0.age + 1)
+        } + inkNodes.values.map {
+            (node: $0, age: 1)
+        }
         inkNodes = [:]
-        feedingInk += old
-        let bases = old.map(\.pos)
+        let lineY = wy(CGFloat(
+            ep(element, "paperY", 63)))
         let rise = Float(ep(
-            element, "paperFeedRise", 14))
+            element, "paperFeedRise", 13))
+        let rows = inkHistory.map {
+            (node: $0.node, age: $0.age,
+             fromY: $0.node.pos.y,
+             fromA: $0.node.alpha,
+             fromS: $0.node.scale.y)
+        }
         animate(tag: "paperFeed", from: 0,
                 pressed: true,
                 duration: ep(
                     element, "paperFeedDuration",
                     0.45)) { [weak self] k in
             guard let self else { return }
-            for (node, base) in zip(old, bases) {
-                node.pos.y = base.y + rise * Float(k)
-                node.alpha = Float(1 - k)
+            for row in rows {
+                let targetY = lineY
+                    + rise * Float(row.age)
+                row.node.pos.y = row.fromY
+                    + (targetY - row.fromY)
+                    * Float(k)
+                // Older = fainter; past the
+                // kept lines it fades out.
+                let targetA: Float =
+                    row.age > keep ? 0
+                    : max(0.35,
+                          1 - 0.22
+                              * Float(row.age))
+                row.node.alpha = row.fromA
+                    + (targetA - row.fromA)
+                    * Float(k)
+                // Curl: oldest kept line
+                // squashes as it rolls over.
+                if row.age >= keep {
+                    let curl = Float(ep(
+                        element, "paperCurl",
+                        0.55))
+                    row.node.scale.y = row.fromS
+                        * (1 - (1 - curl)
+                           * Float(k))
+                }
             }
             if k >= 0.999 {
+                let dead = rows.filter {
+                    $0.age > keep
+                }.map(\.node)
                 self.root.children.removeAll {
-                    child in old.contains {
+                    child in dead.contains {
                         $0 === child
                     }
                 }
-                self.feedingInk.removeAll {
-                    node in old.contains {
-                        $0 === node
+                self.inkHistory.removeAll {
+                    entry in dead.contains {
+                        $0 === entry.node
                     }
                 }
             }
@@ -2150,10 +2215,15 @@ final class ThemeSceneEngine {
         if carriageCol >= cols - 1 {
             feedPaper(element)
         } else {
+            // Advance after the strike so the
+            // glyph prints directly under the
+            // ball before it moves on.
             moveCarriage(
                 element, col: carriageCol + 1,
                 duration: ep(
-                    element, "travelDuration", 0.16))
+                    element, "travelDuration", 0.16),
+                delay: ep(
+                    element, "pressDuration", 0.12))
         }
     }
 
@@ -2289,6 +2359,7 @@ final class ThemeSceneEngine {
     private func animate(
         tag: String, from: Double, pressed: Bool,
         duration: Double? = nil,
+        delay: Double = 0,
         apply: @escaping (Double) -> Void
     ) {
         anims.removeAll { $0.tag == tag }
@@ -2296,7 +2367,7 @@ final class ThemeSceneEngine {
             tag: tag, from: from,
             target: pressed ? 1 : 0,
             pressed: pressed,
-            start: CACurrentMediaTime(),
+            start: CACurrentMediaTime() + delay,
             duration: duration ?? (pressed
                 ? TypewriterLeverMath.pressDuration
                 : TypewriterLeverMath
@@ -2512,8 +2583,9 @@ final class ThemeSceneEngine {
             active = true
             var remaining: [Anim] = []
             for anim in anims {
-                let u = min(
-                    (now - anim.start) / anim.duration, 1)
+                let u = min(max(
+                    (now - anim.start) / anim.duration,
+                    0), 1)
                 let pr = anim.pressed
                     ? TypewriterLeverMath.pressK(u)
                     : 1 - TypewriterLeverMath

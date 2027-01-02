@@ -394,7 +394,8 @@ final class ThemeTests: XCTestCase {
                        "travel":1,"travelLeft":0.14,
                        "travelRight":0.86,
                        "travelStep":13,"paperY":63,
-                       "inkRadius":5,
+                       "inkRadius":5,"paperLines":3,
+                       "paperScrollH":40,
                        "strikeBack":5,
                        "strikeDrop":2,
                        "pressDuration":0.12,
@@ -427,6 +428,12 @@ final class ThemeTests: XCTestCase {
         XCTAssertEqual(
             ball?.param("travelStep", 0), 13)
         XCTAssertEqual(ball?.param("paperY", 0), 63)
+        // Scroll paper (2027-01-02): fed
+        // lines stay visible rolled up.
+        XCTAssertEqual(
+            ball?.param("paperLines", 0), 3)
+        XCTAssertEqual(
+            ball?.param("paperScrollH", 0), 40)
         // Metal material (2027-01-02): pack
         // metalness drives env reflection.
         XCTAssertEqual(

@@ -91,7 +91,7 @@ cap params：capCorner、capInsetX/Y（square）、serif（衬线字形）、del
 | `bulbGlow` | 每键彩灯光晕+整键点光源泛光（种子色相、暗玻璃静止），邻键朝源侧受光溢洒 | bulbInset/halo*/glow*/spill*/washMix、glowDuration |
 | `flurry` | 按下键内飘雪（白天；无雪键全量、有雪键轻量） | flurryBareCount/flurrySnowCount |
 | `falling` | 飘落效果（App 开关控制、样式由用户设置；scene params falling=0 的主题禁用） | — |
-| `typeball` | 球头：球体+真实字符纹理（glyphs 图集）+横杆，字符经纬均分贴满球面，按键球绕 Y/X 转到对应字符朝向球背面（纸面）并撞击，松开停在该字符 | radius/x/y/dz、cols、glyphRadius/glyphLift/glyphMirror（反字）、tiltRange（字符纬度总跨度，经度按 cols 均分整圈）、squash（截球压扁）、cap/capYFrac/capRadiusFrac/capHeightFrac（顶部黑盖，材质 ballCap）、teeth（底部锯齿数）、strikeBack/strikeDrop、pressDuration/releaseDuration、rail*、travel（字车走纸开关）/travelLeft/travelRight/travelStep/travelDuration/carriageReturnDuration、paperY/paperH/paperZ/paperWFrac/paperD（底部白纸条，材质 paper）、inkRadius（印字，材质 ink，图集反字自动翻正）、paperFeedRise/paperFeedDuration（满行扯纸上移淡出+球回最左）、stem*/base*（随字车走的支柱底座，材质 mount）；空格前进不印、删除退格擦字、换行扯纸回车；字符在 `glyphs` |
+| `typeball` | 球头：球体+真实字符纹理（glyphs 图集）+横杆，字符经纬均分贴满球面，按键球绕 Y/X 转到对应字符朝向球背面（纸面）并撞击，松开停在该字符 | radius/x/y/dz、cols、glyphRadius/glyphLift/glyphMirror（反字）、tiltRange（字符纬度总跨度，经度按 cols 均分整圈）、squash（截球压扁）、cap/capYFrac/capRadiusFrac/capHeightFrac（顶部黑盖，材质 ballCap）、teeth（底部锯齿数）、strikeBack/strikeDrop、pressDuration/releaseDuration、rail*、travel（字车走纸开关）/travelLeft/travelRight/travelStep/travelDuration/carriageReturnDuration、paperY/paperH/paperZ/paperWFrac/paperD（底部白纸条，材质 paper）、paperScrollH（纸面向上延伸高度，卷轴保留区）、inkRadius（印字在球正下方，材质 ink，图集反字自动翻正）、paperFeedRise/paperFeedDuration/paperLines/paperCurl（满行上卷：旧行上移保留渐隐、顶行卷曲压扁，超过 paperLines 才消失，球回最左）、stem*/base*（随字车走的支柱底座，材质 mount）；空格前进不印、删除退格擦字、换行扯纸回车；字符在 `glyphs` |
 
 原始组合（新主题自由拼装）：
 
