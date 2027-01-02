@@ -265,7 +265,7 @@ struct ThemeMaterial: Codable, Equatable {
     var exponentNight: Double? = nil
 
     var isValid: Bool {
-        ThemeStore.isValidID(name)
+        ThemeStore.isValidMaterialName(name)
             && [fallback, fallbackDark]
                 .compactMap { $0 }
                 .allSatisfy {
@@ -326,7 +326,7 @@ struct ThemeElement: Codable, Equatable {
             && (children?.count ?? 0) <= 32
             && (children ?? []).allSatisfy(\.isValid)
             && (material.map {
-                ThemeStore.isValidID($0)
+                ThemeStore.isValidMaterialName($0)
             } ?? true)
     }
 
@@ -874,6 +874,19 @@ enum ThemeStore {
         default:
             return nil
         }
+    }
+
+    /// Material names are camelCase
+    /// identifiers (snowShade, slotRim).
+    static func isValidMaterialName(
+        _ name: String
+    ) -> Bool {
+        !name.isEmpty && name.count <= 40
+            && name.allSatisfy {
+                $0.isASCII && ($0.isLetter
+                    || $0.isNumber
+                    || $0 == "-" || $0 == "_")
+            }
     }
 
     static func isValidID(_ id: String) -> Bool {
