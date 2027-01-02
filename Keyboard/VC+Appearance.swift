@@ -54,8 +54,8 @@ extension KeyboardViewController {
             || !(panel == .letters || panel == .numbers)
     }
 
-    var christmasThemed: Bool {
-        KeyStyle.christmasDecor
+    var overlayThemed: Bool {
+        KeyStyle.overlayDecor
     }
 
     /// True while a visible scene is
@@ -69,7 +69,7 @@ extension KeyboardViewController {
         func walk(_ view: UIView) {
             if found || view.isHidden { return }
             if let christmas = view
-                as? ChristmasSceneView,
+                as? ThemeOverlayView,
                christmas.falling3DActive {
                 found = true
                 return
@@ -84,13 +84,13 @@ extension KeyboardViewController {
     /// (letters + nine-grid overlays) with
     /// the 2D falling layer. Change-guarded:
     /// callers run per keystroke.
-    func setChristmasPaused(_ paused: Bool) {
+    func setOverlayPaused(_ paused: Bool) {
         guard paused != christmasSnowPaused
         else { return }
         christmasSnowPaused = paused
         func walk(_ view: UIView) {
             if let christmas = view
-                as? ChristmasSceneView {
+                as? ThemeOverlayView {
                 christmas.setPaused(paused)
             }
             view.subviews.forEach(walk)
@@ -111,7 +111,7 @@ extension KeyboardViewController {
         // while 3D flakes are on screen, so
         // nothing double-falls.
         guard Settings.fallingLeaves,
-              !KeyStyle.typewriter,
+              !KeyStyle.themedCap,
               !falling3DActive() else {
             leavesView.stop()
             return
@@ -184,10 +184,10 @@ extension KeyboardViewController {
                 as? NineGridReturnBlock {
                 block.applyStyle()
             } else if let mechanism = view
-                as? TypewriterMechanismView {
+                as? ThemeUnderlayView {
                 mechanism.refresh()
             } else if let christmas = view
-                as? ChristmasSceneView {
+                as? ThemeOverlayView {
                 christmas.refresh()
             }
             // Top five function buttons: metal round
@@ -195,7 +195,7 @@ extension KeyboardViewController {
             // no rods (user 2026-12-30).
             if let button = view as? UIButton,
                button.superview === toolbarStack {
-                if KeyStyle.typewriter {
+                if KeyStyle.themedCap {
                     button.backgroundColor = KeyStyle.capColor
                     button.layer.borderWidth = 2
                     button.layer.borderColor =
@@ -288,7 +288,7 @@ extension KeyboardViewController {
         // body, not the system label alone.
         candidateTextColor = KeyboardColorHex.color(
             Settings.colorCandidateHex)
-            ?? (KeyStyle.typewriter
+            ?? (KeyStyle.themedCap
                     && !KeyStyle.darkMode
                 ? UIColor(red: 0.13, green: 0.13,
                           blue: 0.14, alpha: 1)
@@ -304,7 +304,7 @@ extension KeyboardViewController {
         // caps + light candidate text at night
         // -- see candidateTextColor above).
         // Appearance itself is never forced.
-        view.backgroundColor = KeyStyle.typewriter
+        view.backgroundColor = KeyStyle.themedCap
             || KeyStyle.hasDecor
             ? KeyStyle.paperColor
             : UIColor(white: 0, alpha: 0.01)
@@ -317,7 +317,7 @@ extension KeyboardViewController {
         // A theme owns the body: the background
         // image must not show through it (device
         // screenshot: image bands over the preview).
-        let showBackground = !KeyStyle.typewriter
+        let showBackground = !KeyStyle.themedCap
             && !KeyStyle.hasDecor
             && Settings.keyboardBackgroundEnabled
             && KeyboardBackground.exists

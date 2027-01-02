@@ -48,9 +48,32 @@ enum KeyStyle {
     /// entries override the built-in colours below;
     /// mechanism picks the renderer.
     static var palette: ThemePack?
-    static var typewriter: Bool {
+    /// Declared keycap style (generic layer):
+    /// round/square caps draw the themed cap
+    /// layer, glass keeps system caps.
+    static var capSpec: ThemeCapSpec {
+        palette?.effectiveCap
+            ?? ThemeCapSpec(shape: "glass",
+                            params: nil)
+    }
+    static var themedCap: Bool {
         theme == "typewriter"
-            || palette?.mechanism == "typewriter"
+            || capSpec.shape == "round"
+            || capSpec.shape == "square"
+    }
+    /// Cap param: cap declaration wins, then
+    /// pack params, then default.
+    static func capParam(_ name: String,
+                         _ fallback: CGFloat)
+        -> CGFloat {
+        if let v = capSpec.params?[name],
+           ThemePack.paramValid(v) {
+            return CGFloat(v)
+        }
+        return param(name, fallback)
+    }
+    static var serifGlyphs: Bool {
+        capParam("serif", themedCap ? 1 : 0) != 0
     }
     /// Palette colour by key ("<key>Dark" at
     /// night, falling back to "<key>"), else
@@ -231,7 +254,7 @@ enum KeyStyle {
     /// into its slot toward the body.
     static func lift(_ view: UIView,
                      pressed: Bool) {
-        guard typewriter else {
+        guard themedCap else {
             view.transform = pressed
                 ? CGAffineTransform(
                     scaleX: 0.94, y: 0.92)
@@ -301,7 +324,7 @@ enum KeyStyle {
         // bodyDark falls back to built-in
         // charcoal at night, never to its light
         // day body.
-        if typewriter {
+        if themedCap {
             let key = darkMode ? "bodyDark" : "body"
             if let hex = palette?.palette[key],
                let (r, g, b, a) = ThemePack.rgb(hex) {
@@ -360,12 +383,17 @@ enum KeyStyle {
     static var hasDecor: Bool {
         !(palette?.decor?.isEmpty ?? true)
     }
-    /// Christmas decor up: snow/bulb declared
-    /// and the typewriter mechanism not up.
-    static var christmasDecor: Bool {
-        hasDecor && !typewriter
-            && (decor("snow") != nil
-                || decor("bulb") != nil)
+    /// Overlay decor up: a scene declared
+    /// over the caps (or legacy snow/bulb
+    /// decor) and no themed cap layer.
+    static var overlayDecor: Bool {
+        !themedCap
+            && ((palette?.effectiveScene
+                    .map { $0.layer != "under" }
+                    ?? false)
+                || (hasDecor
+                    && (decor("snow") != nil
+                        || decor("bulb") != nil)))
     }
     /// Glass key-face tint alpha under decor
     /// (cap colour showing through the glass).
@@ -399,7 +427,7 @@ enum KeyStyle {
 /// (width + 3, capped at height - 12) so caps sit
 /// dense like a real typewriter; touch geometry is
 /// still the whole cell.
-final class TypewriterCapLayer: CAShapeLayer {
+final class ThemeCapLayer: CAShapeLayer {
     private let wall = CAShapeLayer()
     private let ring = CAShapeLayer()
     private let face = CAShapeLayer()
@@ -562,7 +590,13 @@ final class TypewriterCapLayer: CAShapeLayer {
             bounds.height + capExtra,
             KeyStyle.param("capHeight", 40))
         let rect: CGRect
-        if !forceCapsule,
+        let square = KeyStyle.capSpec.shape
+            == "square"
+        if square {
+            rect = bounds.insetBy(
+                dx: KeyStyle.capParam("capInsetX", 1),
+                dy: KeyStyle.capParam("capInsetY", 2))
+        } else if !forceCapsule,
            bounds.width <= bounds.height
                * KeyStyle.param(
                    "capsuleWidthRatio", 1.15) {
@@ -581,14 +615,20 @@ final class TypewriterCapLayer: CAShapeLayer {
                 height: height)
         }
         capRect = rect
+        // Round caps are capsules (radius =
+        // half height); square caps take the
+        // declared corner radius.
+        let radius = square
+            ? KeyStyle.capParam("capCorner", 6)
+            : rect.height / 2
         wall.frame = bounds
         wall.path = UIBezierPath(
             roundedRect: rect.offsetBy(
                 dx: 0,
                 dy: KeyStyle.param("wallOffset", 3.2)),
-            cornerRadius: rect.height / 2).cgPath
+            cornerRadius: radius).cgPath
         path = UIBezierPath(roundedRect: rect,
-                            cornerRadius: rect.height / 2).cgPath
+                            cornerRadius: radius).cgPath
         shadowPath = path
         let ringInset = KeyStyle.param(
             "ringInset", 1)
@@ -598,7 +638,9 @@ final class TypewriterCapLayer: CAShapeLayer {
         ring.frame = bounds
         ring.path = UIBezierPath(
             roundedRect: ringRect,
-            cornerRadius: ringRect.height / 2).cgPath
+            cornerRadius: square
+                ? max(radius - ringInset, 0)
+                : ringRect.height / 2).cgPath
         let faceInset = KeyStyle.param(
             "faceInset", 2.2)
         let faceRect = rect.insetBy(
@@ -607,49 +649,41 @@ final class TypewriterCapLayer: CAShapeLayer {
         face.frame = bounds
         face.path = UIBezierPath(
             roundedRect: faceRect,
-            cornerRadius: faceRect.height / 2).cgPath
+            cornerRadius: square
+                ? max(radius - faceInset, 0)
+                : faceRect.height / 2).cgPath
         return rect
     }
 }
 
-/// Typewriter mechanism (user-corrected
-/// 2026-12-31): 17 flat metal strips vertical
-/// and parallel in the W-O band, heads resting
-/// in front of dark slot holes, feet on one
-/// common transverse shaft hidden behind the
-/// space row. Each key stem drops about one
-/// row and a middle link drives the nearest
-/// strip; pressing rotates the strip about
-/// the shaft so its head arcs into the body
-/// toward its slot (true Z, press-in). Space drives
-/// two small hinge groups. The motion is a
-/// real Metal 3D scene (TypewriterMetal.swift)
-/// sitting behind the caps; this view keeps
-/// the body gradient, the key/strip geometry
-/// collection, the stack insets, and a static
-/// 2D drawing of the same layout as the
-/// low-memory / pressure fallback. No active
-/// overlay ever paints over a key face.
-/// No touch.
-final class TypewriterMechanismView: UIView {
-    private var bandStart: CGFloat = 0
-    private var bandEnd: CGFloat = 0
-    private var stripTopY: CGFloat = 16
-    private var slotTopY: CGFloat = 7
-    private var pivotY: CGFloat = 226
-    /// GH home-row centre: strip hinge height.
-    private var hingeY: CGFloat = 121
-    private var rowPitch: CGFloat = 45
-    private var letterFrame: [ObjectIdentifier: CGRect] = [:]
+/// Underlay host for scenes declared behind
+/// the caps (layer "under"): body gradient,
+/// stack insets from pack params, key-frame
+/// collection, and the generic scene engine
+/// (ThemeScene.swift) on the shared Metal
+/// renderer. Low headroom / pressure
+/// cooldown falls back to the engine's
+/// static 2D projection of the same scene.
+/// No touch, never paints over a key face.
+final class ThemeUnderlayView: UIView {
     private var keyList:
-        [(id: ObjectIdentifier, frame: CGRect)] = []
+        [(id: ObjectIdentifier, frame: CGRect,
+          title: String)] = []
     private var spaceFrame: CGRect?
-    private var engine: TypewriterMetalEngine?
-    private let host = ThemeSceneHost(
-        probePrefix: "typewriter3d", onTop: false)
+    private var engine: ThemeSceneEngine?
+    private var fallbackEngine: ThemeSceneEngine?
+    private var fallbackSignature = 0
+    private var host: ThemeSceneHost?
     weak var stackTopConstraint: NSLayoutConstraint?
     weak var stackBottomConstraint: NSLayoutConstraint?
     weak var keyStack: UIStackView?
+
+    private var scene: ThemeSceneSpec? {
+        guard let s = KeyStyle.palette?
+            .effectiveScene, s.layer == "under"
+        else { return nil }
+        return s
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -659,7 +693,8 @@ final class TypewriterMechanismView: UIView {
         KeyStyle.addPressObserver(
             owner: ObjectIdentifier(self)
         ) { [weak self] key, pressed in
-            self?.setActive(key: key, pressed: pressed)
+            self?.setActive(key: key,
+                            pressed: pressed)
         }
     }
 
@@ -668,32 +703,16 @@ final class TypewriterMechanismView: UIView {
     }
 
     deinit {
-        // Unregister only our own press observer;
-        // a rebuilt panel's mechanism registers
-        // under its own identity. The scene dies
-        // with the view tree on hide (no probe
-        // here: it would flood the lifecycle ring
-        // every popup); pressure/theme teardowns
-        // below are explicit and probed.
         KeyStyle.removePressObserver(
             owner: ObjectIdentifier(self))
     }
 
     func refresh() {
-        // Preview row pitch is ~45pt, not the
-        // default 51: reserve the slot/strip
-        // strip on top, space-hinge strip at the
-        // bottom, and tighten row spacing, all
-        // by push params. Default theme restores
-        // 0/0/10.
-        let themed = KeyStyle.typewriter
-        // Keys shifted down 12 (user
-        // 2026-12-31): top 46->58, bottom
-        // reserve 24->12, stack height and
-        // key size unchanged, touch geometry
-        // moves with the stack. Rod heads,
-        // slots and GH hinges stay anchored
-        // (collectFrames), rods lengthen.
+        // Stack insets ride pack params (the
+        // typewriter pack reserves the strip
+        // band on top); no under-scene restores
+        // the default geometry.
+        let themed = scene != nil
         let inset: CGFloat = themed
             ? max(KeyStyle.param("topInset", 58),
                   KeyStyle.param("topInsetMin", 58))
@@ -724,56 +743,60 @@ final class TypewriterMechanismView: UIView {
             teardownEngine(probe: true, cooldown: 0)
             return
         }
-        engine?.updateColors()
+        engine?.registerMaterials()
         setNeedsDisplay()
         ensureEngine()
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        guard KeyStyle.typewriter else { return }
+        guard scene != nil else { return }
         collectFrames()
         ensureEngine()
         setNeedsDisplay()
     }
 
-    /// Build the 3D scene lazily via the shared
-    /// host (avail/cooldown gates, probes,
-    /// signature rebuild); otherwise the 2D
-    /// static drawing is the mechanism.
+    private func layout() -> ThemeSceneLayout {
+        ThemeSceneLayout(bounds: bounds,
+                         keys: keyList,
+                         spaceFrame: spaceFrame)
+    }
+
     private func ensureEngine() {
-        guard KeyStyle.typewriter,
+        guard let scene,
               bounds.width > 100, bounds.height > 100,
-              bandEnd > bandStart,
-              letterFrame.count > 10
+              keyList.count > 10
         else { return }
+        if host == nil {
+            host = ThemeSceneHost(
+                probePrefix: scene.probe
+                    ?? "theme3d",
+                onTop: false)
+        }
+        guard let host else { return }
         host.ensure(
             host: self, signature: layoutSignature(),
             build: { [weak self] renderer in
                 guard let self else { return }
-                engine = TypewriterMetalEngine(
-                    renderer: renderer,
-                    layout: sceneLayout())
+                engine = ThemeSceneEngine(
+                    renderer: renderer, spec: scene,
+                    layout: layout())
             },
             onChanged: { [weak self] in
                 self?.setNeedsDisplay()
             })
     }
 
-    /// draw() runs after layout, when key frames
-    /// are finally valid (layoutSubviews can run
-    /// before the key stack has laid out); build
-    /// or reposition the scene on the next runloop
-    /// instead of inside draw.
     private func scheduleEnsureEngine() {
-        host.scheduleEnsure { [weak self] in
+        host?.scheduleEnsure { [weak self] in
             self?.ensureEngine()
         }
     }
 
-    private func teardownEngine(probe: Bool,
-                                cooldown: TimeInterval) {
-        host.teardown(
+    private func teardownEngine(
+        probe: Bool, cooldown: TimeInterval
+    ) {
+        host?.teardown(
             probe: probe, cooldown: cooldown,
             clear: { [weak self] in
                 self?.engine?.clearState()
@@ -782,179 +805,73 @@ final class TypewriterMechanismView: UIView {
             onChanged: { [weak self] in
                 self?.setNeedsDisplay()
             })
+        if host?.renderer == nil {
+            engine = nil
+        }
     }
 
     func teardownForMemoryPressure() {
         teardownEngine(probe: true, cooldown: 60)
     }
 
-    private func sceneLayout() -> TypewriterSceneLayout {
-        TypewriterSceneLayout(
-            bounds: bounds, bandStart: bandStart,
-            bandEnd: bandEnd, stripTopY: stripTopY,
-            slotTopY: slotTopY, pivotY: pivotY,
-            hingeY: hingeY,
-            rowPitch: rowPitch,
-            keys: keyList, spaceFrame: spaceFrame)
-    }
-
-    /// Rounded geometry fingerprint; rebuild
-    /// only when this changes.
     private func layoutSignature() -> Int {
-        ThemeSceneHost.signature(
-            [Int(bounds.width), Int(bounds.height),
-             Int(bandStart.rounded()),
-             Int(bandEnd.rounded()),
-             Int(stripTopY.rounded()),
-             Int(slotTopY.rounded()),
-             Int(pivotY.rounded()),
-             Int(hingeY.rounded()),
-             Int(rowPitch.rounded())],
-            frames: keyList.map { $0.frame })
+        var values = [Int(bounds.width),
+                      Int(bounds.height),
+                      KeyStyle.darkMode ? 1 : 0]
+        values += (KeyStyle.palette?.version
+            ?? "").utf8.map { Int($0) }
+        values += KeyStyle.theme.utf8.map { Int($0) }
+        return ThemeSceneHost.signature(
+            values, frames: keyList.map(\.frame))
     }
 
-    /// Pressed linkage: hand the key to the 3D
-    /// engine (its stem sinks, the link drives
-    /// the nearest strip out of its slot). With
-    /// no engine (fallback/cooldown) the static
-    /// rods simply stay put -- never an overlay.
-    private func setActive(key: UIView, pressed: Bool) {
-        guard KeyStyle.typewriter else { return }
-        // letterFrame is filled by layout/draw; if
-        // a press lands before either (or the panel
-        // was rebuilt), collect synchronously so
-        // the trigger cannot silently miss.
-        if letterFrame[ObjectIdentifier(key)] == nil
-            || bandEnd <= bandStart {
+    private func setActive(key: UIView,
+                           pressed: Bool) {
+        guard scene != nil else { return }
+        let id = ObjectIdentifier(key)
+        if !keyList.contains(where: { $0.id == id }) {
             collectFrames()
         }
-        guard let frame = letterFrame[
-            ObjectIdentifier(key)] else { return }
-        if let engine,
-           !engine.hasKey(ObjectIdentifier(key)) {
-            // Panel rebuilt under the scene:
-            // bindings keyed by dead view ids,
-            // press would silently miss (same
-            // guard as Christmas bulbs).
+        guard let entry = keyList.first(
+            where: { $0.id == id }) else { return }
+        if let engine, !engine.hasKey(id) {
             collectFrames()
-            host.invalidateSignature()
+            host?.invalidateSignature()
         }
         ensureEngine()
         engine?.setPressed(
-            id: ObjectIdentifier(key),
-            frame: frame, pressed: pressed)
+            id: id, frame: entry.frame,
+            title: entry.title, pressed: pressed)
     }
 
-    /// Collect key frames/comb geometry without
-    /// waiting for draw (press trigger must never
-    /// miss). draw() refreshes the same data.
     private func collectFrames() {
         guard let container = superview else { return }
         let found = ThemeSceneHost.keyFrames(
             in: container, excluding: self,
             convertTo: self)
-        let frames = found.map { $0.frame }
-        let letters = found.map {
-            (ObjectIdentifier($0.view), $0.frame)
+        guard found.count > 10 else { return }
+        keyList = found.map {
+            (id: ObjectIdentifier($0.view),
+             frame: $0.frame,
+             title: ($0.view as? KeyButton)?
+                 .titleText ?? "delete")
         }
-        guard frames.count > 10 else { return }
-        letterFrame = Dictionary(
-            uniqueKeysWithValues: letters)
-        keyList = letters.map { (id: $0.0, frame: $0.1) }
-        spaceFrame = frames
+        spaceFrame = found.map(\.frame)
             .filter { $0.width > 100 }
             .max { $0.width < $1.width }
-        let topY = frames.map(\.midY).min() ?? 0
-        let bottomY = frames.map(\.midY).max()
-            ?? bounds.height - 30
-        // Common shaft hides behind the space
-        // row; strip feet never show below it.
-        pivotY = spaceFrame?.midY ?? bottomY
-        let topRow = frames
-            .filter { abs($0.midY - topY) < 10 }
-            .sorted { $0.midX < $1.midX }
-        if topRow.count >= 9 {
-            // Strip band (reference videos): W to
-            // O key centres (second to second-last
-            // top-row keys). Heads sit low in the
-            // reserved strip above the Q row, slot
-            // tops just above the heads: the tall
-            // black slot+head read as a row of
-            // hooks/loops standing over the caps
-            // (device 2026-12-31), so the whole
-            // slot/head assembly is lowered and
-            // shortened into the body plane.
-            // Slot assembly shifted right by a
-            // quarter slot width (11.5/4, user
-            // 2026-12-31), then back left by
-            // half of that (user 2026-12-31);
-            // strip heads follow sideways so
-            // they stay centred in the holes.
-            let bandOffset = KeyStyle.param(
-                "bandOffset", 1.45)
-            bandStart = topRow[1].midX + bandOffset
-            bandEnd = topRow[topRow.count - 2].midX
-                + bandOffset
-            // Slots raised clear of the Q caps
-            // (user 2026-12-31: holes too small,
-            // too close to the keys), then up
-            // another third of the slot height
-            // (28/3). The strip heads do NOT
-            // follow that last raise (user
-            // 2026-12-31: raise the holes, not
-            // the rods): heads stay at the
-            // pre-raise height, 15.3 below the
-            // slot top, slot taller than head
-            // with headroom to spare.
-            // Anchored absolute (pre-shift
-            // derived values): keys moved
-            // down 12, heads/holes do not.
-            stripTopY = KeyStyle.param(
-                "stripTopY", 30)
-            slotTopY = KeyStyle.param(
-                "slotTopY", 14.7)
-        }
-        // Row pitch scales the key stem length
-        // (about one row, never past the shaft).
-        var rowMids: [CGFloat] = []
-        for y in frames.map(\.midY).sorted() {
-            if rowMids.last.map({ abs($0 - y) > 10 })
-                ?? true {
-                rowMids.append(y)
-            }
-        }
-        // GH home row (second row) carries the
-        // strip hinges.
-        if rowMids.count > 1 {
-            // GH hinge anchored pre-shift.
-            hingeY = rowMids[1]
-                - KeyStyle.param("hingeDrop", 12)
-        }
-        let pitches = zip(
-            rowMids, rowMids.dropFirst()
-        ).map { $1 - $0 }.filter { $0 > 20 }
-        if let first = pitches.first {
-            rowPitch = first
-        }
     }
 
     override func draw(_ rect: CGRect) {
-        guard KeyStyle.typewriter,
-              superview != nil else { return }
-        // Body light falloff for depth: lighter at
-        // top, darker at bottom. Drawn in both
-        // modes; the 3D scene is transparent over
-        // it, the 2D fallback adds static rods.
+        guard let scene, superview != nil else {
+            return
+        }
+        // Body light falloff for depth.
         if let ctx = UIGraphicsGetCurrentContext() {
             let base = KeyStyle.paperColor
             var r: CGFloat = 0, g: CGFloat = 0
             var b: CGFloat = 0, a: CGFloat = 0
             base.getRed(&r, green: &g, blue: &b,
                         alpha: &a)
-            // Lerp toward white/black, not a
-            // multiplier: x1.06/x0.88 on the
-            // charcoal night body crushed the
-            // falloff to nothing.
             let lift = KeyStyle.param(
                 "bodyGradLight", 0.07)
             let fall = KeyStyle.param(
@@ -972,402 +889,34 @@ final class TypewriterMechanismView: UIView {
                          darkC.cgColor] as CFArray,
                 locations: [0, 1]) {
                 ctx.drawLinearGradient(
-                    grad,
-                    start: CGPoint(x: 0, y: 0),
+                    grad, start: CGPoint(x: 0, y: 0),
                     end: CGPoint(x: 0,
                                  y: bounds.height),
                     options: [])
             }
         }
         collectFrames()
-        if host.renderer == nil
-            || layoutSignature() != host.signature {
+        if host?.renderer == nil
+            || layoutSignature() != host?.signature {
             scheduleEnsureEngine()
         }
-        // 3D scene active: it draws strips,
-        // links and space groups; drawing here
-        // would double every line.
-        guard engine == nil, bandEnd > bandStart
+        // 3D scene active: it draws everything.
+        guard engine == nil, keyList.count > 10
         else { return }
-        drawStaticMechanism()
-    }
-
-    /// 2D fallback (low headroom / pressure
-    /// cooldown / scene not built yet): the same
-    /// slot holes, hinged straight flat strips,
-    /// key stems
-    /// with middle links, and space hinge
-    /// groups, static. No active overlay --
-    /// that sticker motion is exactly what was
-    /// rejected.
-    private func drawStaticMechanism() {
-        let rod = KeyStyle.metalDarkColor
-        // Shared geometry params (same names
-        // the 3D scene reads; defaults are the
-        // current hard-coded values).
-        let stripWidth = KeyStyle.param(
-            "stripWidth", 4)
-        let stemWidth = KeyStyle.param(
-            "stemWidth", 3.4)
-        let linkWidth = KeyStyle.param(
-            "linkWidth", 2.9)
-        let earSize = KeyStyle.param("earSize", 5.8)
-        let earCorner = KeyStyle.param(
-            "earCorner", 1.5)
-        let rivetCapSize = KeyStyle.param(
-            "rivetCapSize", 3.4)
-        func stroke(_ path: UIBezierPath, _ color: UIColor,
-                    _ width: CGFloat) {
-            color.setStroke()
-            path.lineWidth = width
-            path.lineCapStyle = .round
-            path.stroke()
+        // Static 2D projection of the declared
+        // scene (cached per layout signature).
+        let sig = layoutSignature()
+        if fallbackEngine == nil
+            || sig != fallbackSignature {
+            fallbackSignature = sig
+            fallbackEngine = ThemeSceneEngine(
+                renderer: nil, spec: scene,
+                layout: layout())
         }
-        func flatBar(_ a: CGPoint, _ b: CGPoint,
-                     width: CGFloat) {
-            let path = UIBezierPath()
-            path.move(to: a)
-            path.addLine(to: b)
-            stroke(path, rod, width)
-            // Bands offset perpendicular to the
-            // bar (x-only offset put the bands
-            // along horizontal runs instead of
-            // across them -- global audit
-            // 2026-12-31). Highlight toward
-            // top-left, edge opposite.
-            let dx = b.x - a.x
-            let dy = b.y - a.y
-            let len = max(
-                (dx * dx + dy * dy).squareRoot(), 1)
-            var nx = -dy / len
-            var ny = dx / len
-            if ny > 0 || (ny == 0 && nx > 0) {
-                nx = -nx
-                ny = -ny
-            }
-            func band(_ off: CGFloat)
-                -> UIBezierPath {
-                let p = UIBezierPath()
-                p.move(to: CGPoint(
-                    x: a.x + nx * off,
-                    y: a.y + ny * off))
-                p.addLine(to: CGPoint(
-                    x: b.x + nx * off,
-                    y: b.y + ny * off))
-                return p
-            }
-            stroke(band(width * KeyStyle.param(
-                       "highlightOffsetRatio", 0.22)),
-                   KeyStyle.rodHighlightColor,
-                   width * KeyStyle.param(
-                       "highlightWidthRatio", 0.2))
-            stroke(band(-width * KeyStyle.param(
-                       "edgeOffsetRatio", 0.34)),
-                   KeyStyle.rodEdgeColor,
-                   width * KeyStyle.param(
-                       "edgeWidthRatio", 0.16))
-        }
-        let centers = TypewriterLeverMath
-            .combCenters(
-                count: TypewriterLeverMath.combCount,
-                bandStart: Double(bandStart),
-                bandEnd: Double(bandEnd))
-        // Capsule slots behind the strip
-        // heads (user 2027-01-01: 9 wide,
-        // straight sides, round ends, top
-        // anchored; width = 2*slotHalfWidth,
-        // corner radius = slotHalfWidth).
-        let slotHalfWidth = KeyStyle.param(
-            "slotHalfWidth", 4.5)
-        let slotH = stripTopY - slotTopY
-            + KeyStyle.param("slotExtraHeight", 8.7)
-        for center in centers {
-            let cx = CGFloat(center)
-            let slot = UIBezierPath(
-                roundedRect: CGRect(
-                    x: cx - slotHalfWidth,
-                    y: slotTopY,
-                    width: slotHalfWidth * 2,
-                    height: slotH),
-                cornerRadius: slotHalfWidth)
-            KeyStyle.slotColor.setFill()
-            slot.fill()
-            // Steel rim so the slot still reads
-            // as a hole in the charcoal night
-            // body (and a machined edge by day);
-            // rim alpha rides in the palette.
-            slot.lineWidth = KeyStyle.param(
-                KeyStyle.darkMode
-                    ? "slotRimWidthDark"
-                    : "slotRimWidth",
-                KeyStyle.darkMode ? 1 : 0.5)
-            KeyStyle.slotRimColor.setStroke()
-            slot.stroke()
-        }
-        // Flat strips: two straight segments
-        // joined at the GH-row hinge, head to
-        // the shaft behind the space row. Hinge
-        // drawn Q/A-style: ear plate + pin cap
-        // facing the viewer (user 2026-12-31).
-        let points = TypewriterLeverMath
-            .stripPoints(
-                topY: Double(stripTopY),
-                pivotY: Double(pivotY),
-                hingeY: Double(hingeY))
-        for center in centers {
-            let cx = CGFloat(center)
-            // Back-plane shadow strip at the
-            // 3D scene's rest projection
-            // (fixed light (-70,110,460),
-            // plane z=-18: offset +2.7 right,
-            // +4.3 down). 2D is static, so
-            // it cannot follow a press;
-            // slots/rods share centers
-            // exactly here, no perspective.
-            let shadowW = KeyStyle.param(
-                "stripShadowWidth", 3.2)
-            stroke(UIBezierPath(rect: CGRect(
-                x: cx + KeyStyle.param(
-                    "stripShadowOffsetX", 0.7),
-                y: stripTopY + KeyStyle.param(
-                    "stripShadowOffsetY", 4.3),
-                width: shadowW,
-                height: pivotY - stripTopY)),
-                UIColor.black.withAlphaComponent(
-                    KeyStyle.param(
-                        KeyStyle.darkMode
-                            ? "stripShadowAlphaDark"
-                            : "stripShadowAlpha",
-                        KeyStyle.darkMode
-                            ? 0.22 : 0.18)),
-                shadowW)
-            for i in 1..<points.count {
-                let a = points[i - 1]
-                let b = points[i]
-                flatBar(
-                    CGPoint(x: cx + CGFloat(a.x),
-                            y: CGFloat(a.y)),
-                    CGPoint(x: cx + CGFloat(b.x),
-                            y: CGFloat(b.y)),
-                    width: stripWidth)
-            }
-            let headWidth = KeyStyle.param(
-                "headWidth", 4.4)
-            let head = UIBezierPath(ovalIn: CGRect(
-                x: cx - headWidth / 2,
-                y: stripTopY - KeyStyle.param(
-                    "headTopOffset", 1),
-                width: headWidth,
-                height: KeyStyle.param(
-                    "headHeight", 9)))
-            rod.setFill()
-            head.fill()
-            let ear = UIBezierPath(
-                roundedRect: CGRect(
-                    x: cx - earSize / 2,
-                    y: hingeY - earSize / 2,
-                    width: earSize, height: earSize),
-                cornerRadius: earCorner)
-            rod.setFill()
-            ear.fill()
-            let cap = UIBezierPath(ovalIn: CGRect(
-                x: cx - rivetCapSize / 2,
-                y: hingeY - rivetCapSize / 2,
-                width: rivetCapSize,
-                height: rivetCapSize))
-            KeyStyle.holeRodColor.setFill()
-            cap.fill()
-        }
-        // Key roles: shared geometry math,
-        // same as the 3D scene.
-        let roles = TypewriterLeverMath.keyRoles(
-            frames: keyList.map {
-                (x: Double($0.frame.midX),
-                 y: Double($0.frame.midY),
-                 w: Double($0.frame.width))
-            })
-        let edgeIdx = roles.edge
-        let skipIdx = roles.skip.union(roles.bare)
-
-        // Key stems (about one row) + middle
-        // links to the nearest strip, visible
-        // in the row gaps.
-        for (keyIdx, key) in keyList.enumerated()
-        where key.frame.width <= 110
-            && !skipIdx.contains(keyIdx) {
-            guard let index = TypewriterLeverMath
-                .nearestCombIndex(
-                    x: Double(key.frame.midX),
-                    centers: centers)
-            else { continue }
-            let capBottom = key.frame.maxY
-                - KeyStyle.param("stemTopInset", 3)
-            let isEdge = edgeIdx.contains(keyIdx)
-            let stemLen = isEdge
-                ? KeyStyle.param("stemEdgeLength", 4)
-                : min(
-                    rowPitch * KeyStyle.param(
-                        "stemPitchRatio", 0.62),
-                    max(pivotY - capBottom
-                            - KeyStyle.param(
-                                "stemPivotInset", 4),
-                        KeyStyle.param(
-                            "stemMinLength", 8)))
-            let stemEndY = capBottom + stemLen
-            flatBar(
-                CGPoint(x: key.frame.midX,
-                        y: capBottom),
-                CGPoint(x: key.frame.midX,
-                        y: stemEndY),
-                width: stemWidth)
-            let attachY = isEdge
-                ? min(CGFloat(TypewriterLeverMath
-                    .edgeAttachY(
-                        capBottom: Double(capBottom))),
-                    pivotY - KeyStyle.param(
-                        "edgeAttachPivotInset", 24))
-                : CGFloat(TypewriterLeverMath
-                    .attachY(
-                        stemEndY: Double(stemEndY),
-                        stripTopY: Double(stripTopY),
-                        pivotY: Double(pivotY)))
-            let attachX = CGFloat(centers[index])
-            // Every key: straight down, hinge,
-            // straight across -- no diagonal.
-            let elbow = CGPoint(
-                x: key.frame.midX, y: attachY)
-            flatBar(
-                CGPoint(x: key.frame.midX,
-                        y: stemEndY),
-                elbow, width: linkWidth)
-            flatBar(elbow,
-                    CGPoint(x: attachX,
-                            y: attachY),
-                    width: linkWidth)
-            let ear = UIBezierPath(
-                roundedRect: CGRect(
-                    x: elbow.x - earSize / 2,
-                    y: elbow.y - earSize / 2,
-                    width: earSize, height: earSize),
-                cornerRadius: earCorner)
-            rod.setFill()
-            ear.fill()
-            let cap = UIBezierPath(ovalIn: CGRect(
-                x: elbow.x - rivetCapSize / 2,
-                y: elbow.y - rivetCapSize / 2,
-                width: rivetCapSize,
-                height: rivetCapSize))
-            KeyStyle.holeRodColor.setFill()
-            cap.fill()
-            // First-row long rod mid hinge.
-            if !isEdge,
-               abs(key.frame.midY
-                   - (keyList.map(\.frame.midY)
-                       .min() ?? 0)) < 10 {
-                let midY = (stemEndY + attachY) / 2
-                let mEar = UIBezierPath(
-                    roundedRect: CGRect(
-                        x: elbow.x - earSize / 2,
-                        y: midY - earSize / 2,
-                        width: earSize,
-                        height: earSize),
-                    cornerRadius: earCorner)
-                rod.setFill()
-                mEar.fill()
-                let mCap = UIBezierPath(
-                    ovalIn: CGRect(
-                        x: elbow.x - rivetCapSize / 2,
-                        y: midY - rivetCapSize / 2,
-                        width: rivetCapSize,
-                        height: rivetCapSize))
-                KeyStyle.holeRodColor.setFill()
-                mCap.fill()
-            }
-        }
-        // Two small space hinge groups: mount
-        // plate, two rivets, centre link, flat
-        // hook foot each side.
-        if let space = spaceFrame {
-            // Space-group sizes are the 2D
-            // values; the 3D scene reads the
-            // same params and applies its own
-            // 0.7 group scale on top.
-            let groupSpread = KeyStyle.param(
-                "spaceGroupSpread", 0.196)
-            let plateW = KeyStyle.param(
-                "spacePlateW", 16.66)
-            let plateH = KeyStyle.param(
-                "spacePlateH", 5.39)
-            let rivetSpread = KeyStyle.param(
-                "spaceRivetSpread", 5.64)
-            let rivetSize = KeyStyle.param(
-                "spaceRivetSize", 1.67)
-            let rodLen = KeyStyle.param(
-                "spaceRodLen", 7.35)
-            let hookSpread = KeyStyle.param(
-                "spaceHookSpread", 7.35)
-            let hookLen = KeyStyle.param(
-                "spaceHookLen", 11.76)
-            let footLen = KeyStyle.param(
-                "spaceHookFootLen", 2.45)
-            for fx in [
-                space.midX - space.width * groupSpread,
-                space.midX + space.width * groupSpread,
-            ] {
-                let top = space.maxY - KeyStyle.param(
-                    "spaceTopInset", 1)
-                let plate = UIBezierPath(
-                    roundedRect: CGRect(
-                        x: fx - plateW / 2, y: top,
-                        width: plateW, height: plateH),
-                    cornerRadius: KeyStyle.param(
-                        "spacePlateCorner", 2.1))
-                rod.withAlphaComponent(
-                    KeyStyle.param(
-                        "spacePlateAlpha", 0.92)
-                ).setFill()
-                plate.fill()
-                for rx in [fx - rivetSpread,
-                           fx + rivetSpread] {
-                    let rivet = UIBezierPath(
-                        ovalIn: CGRect(
-                            x: rx - rivetSize / 2,
-                            y: top + KeyStyle.param(
-                                "spaceRivetYOffset",
-                                1.86),
-                            width: rivetSize,
-                            height: rivetSize))
-                    KeyStyle.holeRodColor.setFill()
-                    rivet.fill()
-                }
-                flatBar(
-                    CGPoint(x: fx, y: top + plateH),
-                    CGPoint(x: fx,
-                            y: top + plateH + rodLen),
-                    width: KeyStyle.param(
-                        "spaceRodW", 3.43))
-                for hx in [fx - hookSpread,
-                           fx + hookSpread] {
-                    flatBar(
-                        CGPoint(x: hx, y: top),
-                        CGPoint(x: hx,
-                                y: top + hookLen),
-                        width: KeyStyle.param(
-                            "spaceHookW", 2.21))
-                    flatBar(
-                        CGPoint(x: hx,
-                                y: top + hookLen),
-                        CGPoint(
-                            x: hx + (hx < fx
-                                ? footLen : -footLen),
-                            y: top + hookLen),
-                        width: KeyStyle.param(
-                            "spaceHookFootW", 1.96))
-                }
-            }
-        }
+        fallbackEngine?.draw2D(in: bounds)
     }
 }
+
 
 /// A keyboard key: tap fires `onTap`, swipe up fires `onAlternate`,
 /// long press fires `onLongPress` when set.
@@ -1421,7 +970,7 @@ final class KeyButton: UIControl {
         didSet { applyStyle() }
     }
     private var restingBackground: UIColor {
-        if chromeHidden || KeyStyle.typewriter {
+        if chromeHidden || KeyStyle.themedCap {
             return .clear
         }
         if KeyStyle.hasDecor, !solidBackground {
@@ -1441,7 +990,7 @@ final class KeyButton: UIControl {
     var highlightedBackground: UIColor = UIColor.systemGray2
 
     private let glassView = makeGlassView()
-    private let cap = TypewriterCapLayer()
+    private let cap = ThemeCapLayer()
     private var decor = KeyDecorLayers()
     /// Christmas 3D overlay covers this key:
     /// 3D owns snow+glow/halo; bulb/motifs
@@ -1561,7 +1110,7 @@ final class KeyButton: UIControl {
         // Creation sites pass the default glyph colour;
         // under the typewriter theme (and no custom
         // colour) the themed glyph wins.
-        mainLabel.textColor = KeyStyle.typewriter
+        mainLabel.textColor = KeyStyle.themedCap
             && KeyStyle.keyColor == nil
             ? KeyStyle.glyphColor : color
     }
@@ -1571,22 +1120,22 @@ final class KeyButton: UIControl {
     /// appearance settings change; cheap layer writes
     /// only, no allocation.
     func applyStyle() {
-        let themed = KeyStyle.typewriter
+        let themed = KeyStyle.themedCap
         let glyph = KeyStyle.keyColor
             ?? (themed || KeyStyle.hasDecor
                 ? KeyStyle.glyphColor : .label)
         mainLabel.textColor = glyph
         altLabel.textColor = glyph.withAlphaComponent(0.65)
         hintLabel.textColor = glyph.withAlphaComponent(0.65)
-        altLabel.font = themed
+        altLabel.font = KeyStyle.serifGlyphs
             ? KeyStyle.serifFont(size: 10.5, bold: false)
             : .systemFont(ofSize: 11)
-        hintLabel.font = themed
+        hintLabel.font = KeyStyle.serifGlyphs
             ? KeyStyle.serifFont(size: 10.5, bold: false)
             : .systemFont(ofSize: 10)
         // Typewriter glyphs ~15% smaller
         // (user 2026-12-31); hints unchanged.
-        mainLabel.font = themed
+        mainLabel.font = KeyStyle.serifGlyphs
             ? KeyStyle.serifFont(
                 size: min(faceFontSize, 21) * 0.85,
                 bold: faceBold)
@@ -1601,7 +1150,7 @@ final class KeyButton: UIControl {
         // stay sharp; cap tint thinned so
         // it no longer washes pink.
         glassView?.alpha = chromeHidden || themed
-            ? 0 : (KeyStyle.christmasDecor
+            ? 0 : (KeyStyle.overlayDecor
                 ? KeyStyle.christmasGlassAlpha
                 : KeyStyle.glassAlpha)
         layer.borderWidth = themed || chromeHidden
@@ -1640,7 +1189,7 @@ final class KeyButton: UIControl {
         // capsule layer; the button itself stays
         // square and clear (a rounded-rect button
         // stretched the cap into an oval).
-        let themed = KeyStyle.typewriter
+        let themed = KeyStyle.themedCap
         let radius: CGFloat = themed ? 0 : 11
         if layer.cornerRadius != radius {
             layer.cornerRadius = radius
@@ -1692,9 +1241,9 @@ final class KeyButton: UIControl {
     private func setHighlighted(_ highlighted: Bool) {
         isHighlightedKey = highlighted
         backgroundColor = highlighted && !chromeHidden
-            && !KeyStyle.typewriter && !KeyStyle.hasDecor
+            && !KeyStyle.themedCap && !KeyStyle.hasDecor
             ? highlightedBackground : restingBackground
-        if KeyStyle.typewriter {
+        if KeyStyle.themedCap {
             cap.setPressed(highlighted)
             cap.setFaceColor(highlighted
                 ? (solidBackground ? highlightedBackground
@@ -2133,7 +1682,7 @@ final class DeleteKey: UIControl {
     private weak var activeTouch: UITouch?
     private let step: CGFloat = 28
     private let glassView = makeGlassView()
-    private let cap = TypewriterCapLayer()
+    private let cap = ThemeCapLayer()
     private var decor = KeyDecorLayers()
     /// See KeyButton.suppressSnowGlowDecor.
     var suppressSnowGlowDecor = false {
@@ -2181,23 +1730,23 @@ final class DeleteKey: UIControl {
     /// glass thins over a background image.
     func applyStyle() {
         // Typewriter: red cap, cream glyph.
-        label.textColor = KeyStyle.typewriter
+        label.textColor = KeyStyle.themedCap
             ? UIColor(red: 0.97, green: 0.93,
                       blue: 0.85, alpha: 1)
             : KeyStyle.keyColor ?? .label
-        glassView?.alpha = KeyStyle.typewriter
-            ? 0 : (KeyStyle.christmasDecor
+        glassView?.alpha = KeyStyle.themedCap
+            ? 0 : (KeyStyle.overlayDecor
                 ? KeyStyle.christmasGlassAlpha
                 : KeyStyle.glassAlpha)
-        layer.borderWidth = KeyStyle.typewriter ? 0 : 0.5
-        layer.borderColor = KeyStyle.typewriter
+        layer.borderWidth = KeyStyle.themedCap ? 0 : 0.5
+        layer.borderColor = KeyStyle.themedCap
             ? UIColor.clear.cgColor
             : UIColor(white: 1,
                       alpha: KeyStyle.borderAlpha).cgColor
-        layer.shadowOpacity = KeyStyle.typewriter
+        layer.shadowOpacity = KeyStyle.themedCap
             ? 0 : KeyStyle.shadowOpacity
-        cap.isHidden = !KeyStyle.typewriter
-        if KeyStyle.typewriter && !isHighlightedKey {
+        cap.isHidden = !KeyStyle.themedCap
+        if KeyStyle.themedCap && !isHighlightedKey {
             cap.setFaceColor(KeyStyle.deleteCapColor)
         }
         if !isHighlightedKey {
@@ -2215,7 +1764,7 @@ final class DeleteKey: UIControl {
     }
 
     private var restingBackground: UIColor {
-        if KeyStyle.typewriter {
+        if KeyStyle.themedCap {
             return .clear
         }
         if KeyStyle.hasDecor {
@@ -2239,7 +1788,7 @@ final class DeleteKey: UIControl {
             layer.shadowPath = UIBezierPath(
                 roundedRect: bounds, cornerRadius: layer.cornerRadius).cgPath
         }
-        let radius: CGFloat = KeyStyle.typewriter ? 0 : 11
+        let radius: CGFloat = KeyStyle.themedCap ? 0 : 11
         if layer.cornerRadius != radius {
             layer.cornerRadius = radius
             shadowPathSize = .zero
@@ -2250,17 +1799,17 @@ final class DeleteKey: UIControl {
         glassView?.layer.cornerRadius = 11
         // Delete is a red capsule, not a circle.
         _ = cap.layout(in: bounds, forceCapsule: true)
-        cap.isHidden = !KeyStyle.typewriter
+        cap.isHidden = !KeyStyle.themedCap
         label.frame = bounds
     }
 
     private func setHighlighted(_ highlighted: Bool) {
         isHighlightedKey = highlighted
         backgroundColor = highlighted
-            && !KeyStyle.typewriter && !KeyStyle.hasDecor
+            && !KeyStyle.themedCap && !KeyStyle.hasDecor
             ? UIColor.systemGray2
             : restingBackground
-        if KeyStyle.typewriter {
+        if KeyStyle.themedCap {
             cap.setPressed(highlighted)
             cap.setFaceColor(highlighted
                 ? KeyStyle.deletePressedColor

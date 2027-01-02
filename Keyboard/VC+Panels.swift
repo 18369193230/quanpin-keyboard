@@ -106,7 +106,7 @@ final class NineGridReturnBlock: UIView {
         // return was clear fill + clear glass and
         // vanished into the body (device screenshot
         // 2026-12-30).
-        shape.fillColor = KeyStyle.typewriter
+        shape.fillColor = KeyStyle.themedCap
             ? KeyStyle.capColor
                 .resolvedColor(with: traitCollection)
                 .cgColor
@@ -122,16 +122,16 @@ final class NineGridReturnBlock: UIView {
                 : fillColor)
                 .resolvedColor(with: traitCollection)
                 .cgColor
-        shape.lineWidth = KeyStyle.typewriter ? 3 : 0.5
-        shape.strokeColor = KeyStyle.typewriter
+        shape.lineWidth = KeyStyle.themedCap ? 3 : 0.5
+        shape.strokeColor = KeyStyle.themedCap
             ? KeyStyle.metalColor.cgColor
             : UIColor(white: 1,
                       alpha: KeyStyle.borderAlpha).cgColor
-        shape.shadowOpacity = KeyStyle.typewriter
+        shape.shadowOpacity = KeyStyle.themedCap
             ? 0.35 : KeyStyle.shadowOpacity
         if let glassView {
             glassView.frame = bounds
-            glassView.alpha = KeyStyle.typewriter
+            glassView.alpha = KeyStyle.themedCap
                 || KeyStyle.hasDecor
                 ? 0 : KeyStyle.glassAlpha
             glassMask.frame = bounds
@@ -1525,7 +1525,7 @@ extension KeyboardViewController {
         // reserves the rod-tip strip above row 1.
         let stack = verticalStack([row1, row2, row3, bottom])
         let container = UIView()
-        let mechanism = TypewriterMechanismView()
+        let mechanism = ThemeUnderlayView()
         mechanism.refresh()
         container.addSubview(mechanism)
         container.addSubview(stack)
@@ -1555,7 +1555,7 @@ extension KeyboardViewController {
                 equalTo: container.trailingAnchor),
         ])
         mechanism.refresh()
-        mountChristmasOverlay(in: container)
+        mountThemeOverlay(in: container)
         return container
     }
 
@@ -1569,10 +1569,10 @@ extension KeyboardViewController {
     /// flakes under the glass). Same mount
     /// for the full keyboard and nine-grid;
     /// numbers/symbols panels keep 2D.
-    private func mountChristmasOverlay(
+    private func mountThemeOverlay(
         in container: UIView
     ) {
-        let overlay = ChristmasSceneView()
+        let overlay = ThemeOverlayView()
         // 3D falling up/down flips the 2D
         // falling layer (hide / resume).
         overlay.onFallingStateChanged = {
@@ -1790,7 +1790,7 @@ extension KeyboardViewController {
             outer.trailingAnchor.constraint(
                 equalTo: container.trailingAnchor),
         ])
-        mountChristmasOverlay(in: container)
+        mountThemeOverlay(in: container)
         return container
     }
 

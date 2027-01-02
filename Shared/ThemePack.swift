@@ -9,26 +9,56 @@ import Foundation
 /// The host app downloads it into the App Group
 /// themes/ directory after sha256 verification;
 /// the keyboard only reads the installed file.
-/// A pack carries data only -- palette + which
-/// built-in mechanism renders it -- never code,
-/// so a new colourway needs only a manifest
-/// entry + JSON on the server. New mechanisms
-/// (new shapes/motion) still need an app build.
+/// A pack carries data only, never code.
+/// Format 2 (user 2027-01-02: the theme
+/// system is a generic rendering layer, every
+/// future theme ships by push): the pack
+/// declares the keycap style (`cap`) and the
+/// whole 3D scene (`scene`: material table +
+/// element generators + press actions), and
+/// one generic interpreter renders it. The
+/// app knows element kinds (band strips, key
+/// links, snow piles, bulb glow, primitives,
+/// a typeball...), never theme names, so a
+/// new theme is a new composition of elements
+/// in a pushed JSON. Only a genuinely new
+/// element kind needs an app build, once.
+/// `mechanism` stays for old builds: a format
+/// 2 pack for an existing theme keeps its old
+/// mechanism value, so a pre-1.0.164 build
+/// ignores the unknown cap/scene fields and
+/// renders palette/params/decor as before; a
+/// brand-new theme uses mechanism "scene",
+/// which old builds reject at install (safe,
+/// never a crash or half-render).
 struct ThemePack: Codable, Equatable {
     let id: String
     let name: String
     let version: String
     let subtitle: String?
-    /// Built-in renderer: "typewriter" (round caps
-    /// + rods) or "glass" (default caps, recoloured).
+    /// Legacy renderer pick for old builds:
+    /// "typewriter" / "glass" / "scene" (new
+    /// themes only the generic layer can read).
     let mechanism: String
+    /// Pack format revision; absent = 1
+    /// (palette/params/decor only, scene is
+    /// synthesised from mechanism+decor).
+    var format: Int? = nil
+    /// Keycap style declaration (shape +
+    /// geometry params). Absent: derived from
+    /// mechanism (typewriter = round, else
+    /// glass).
+    var cap: ThemeCapSpec? = nil
+    /// Generic scene description. Absent:
+    /// synthesised for legacy packs.
+    var scene: ThemeSceneSpec? = nil
     var palette: [String: String]
     /// Geometry knobs for the mechanism (points /
     /// pitch ratios), so hole/rod size and position
     /// ship by push too, not only colours. Missing
     /// keys use the renderer's built-in defaults;
     /// values are range-checked in isValid.
-    var params: [String: Double]?
+    var params: [String: Double]? = nil
     /// Declarative decoration elements rendered by
     /// the generic interpreter (2026-12-30, Baidu-
     /// style skin packs): a pack declares WHAT to
@@ -42,13 +72,46 @@ struct ThemePack: Codable, Equatable {
     var isValid: Bool {
         ThemeStore.isValidID(id)
             && (mechanism == "typewriter"
-                || mechanism == "glass")
+                || mechanism == "glass"
+                || mechanism == "scene")
+            && (format ?? 1) >= 1
+            && (format ?? 1) <= 2
             && palette.values.allSatisfy {
                 ThemePack.rgb($0) != nil
             }
             && Self.paramsValid(params)
             && (decor ?? []).allSatisfy(\.isValid)
             && (decor?.count ?? 0) <= 16
+            && (cap?.isValid ?? true)
+            && (scene?.isValid ?? true)
+    }
+
+    /// Keycap style the generic layer applies:
+    /// declared cap wins, legacy mechanism
+    /// derives it, so old packs render as-is.
+    var effectiveCap: ThemeCapSpec {
+        cap ?? ThemeCapSpec(
+            shape: mechanism == "typewriter"
+                ? "round" : "glass",
+            params: nil)
+    }
+
+    /// Scene the generic interpreter renders:
+    /// declared scene wins; a legacy pack
+    /// synthesises the equivalent scene from
+    /// mechanism + decor (same elements, same
+    /// params), so a pack pushed before format
+    /// 2 renders identically on the new layer.
+    var effectiveScene: ThemeSceneSpec? {
+        if let scene { return scene }
+        if mechanism == "typewriter" {
+            return .bandLinkage
+        }
+        if decorElement("snow") != nil
+            || decorElement("bulb") != nil {
+            return .pileGlow(decor: decor ?? [])
+        }
+        return nil
     }
 
     /// Param range rule, one place for
@@ -105,9 +168,9 @@ struct ThemePack: Codable, Equatable {
 /// half-renders.
 struct ThemeDecor: Codable, Equatable {
     let type: String
-    var params: [String: Double]?
-    var colors: [String]?
-    var style: String?
+    var params: [String: Double]? = nil
+    var colors: [String]? = nil
+    var style: String? = nil
 
     static let knownTypes: Set<String> = [
         "snow", "leaves", "bulb", "catHat",
@@ -150,6 +213,348 @@ struct ThemeDecor: Codable, Equatable {
         case 1: return dark
         default: return true
         }
+    }
+}
+
+/// Keycap style: shape picks the cap
+/// geometry the generic layer draws
+/// ("round" capsule-in-cell with metal ring,
+/// "square" rounded-rect cap with ring,
+/// "glass" system Liquid Glass recoloured by
+/// palette), params tune it (capGrow,
+/// capHeight, ringInset, faceInset,
+/// capCorner, serif, deleteCapsule,
+/// pressScale...; missing = built-in
+/// defaults, <name>Dark = night variant).
+struct ThemeCapSpec: Codable, Equatable {
+    let shape: String
+    var params: [String: Double]? = nil
+
+    static let knownShapes: Set<String> = [
+        "round", "square", "glass",
+    ]
+    var isValid: Bool {
+        Self.knownShapes.contains(shape)
+            && ThemePack.paramsValid(params)
+    }
+    func param(_ name: String,
+               _ fallback: Double) -> Double {
+        guard let v = params?[name],
+              ThemePack.paramValid(v)
+        else { return fallback }
+        return v
+    }
+}
+
+/// One material in the scene table: colour
+/// from a palette key ("rod", night reads
+/// "rodDark") or a literal hex, with literal
+/// fallbacks per mode when the palette lacks
+/// the key; Blinn specular/exponent per mode.
+/// Element generators reference materials by
+/// name, so a pushed theme recolours the
+/// whole scene from its palette alone.
+struct ThemeMaterial: Codable, Equatable {
+    let name: String
+    var color: String? = nil
+    var fallback: String? = nil
+    var fallbackDark: String? = nil
+    var spec: Double? = nil
+    var specNight: Double? = nil
+    var exponent: Double? = nil
+    var exponentNight: Double? = nil
+
+    var isValid: Bool {
+        ThemeStore.isValidID(name)
+            && [fallback, fallbackDark]
+                .compactMap { $0 }
+                .allSatisfy {
+                    ThemePack.rgb($0) != nil
+                }
+            && [spec, specNight, exponent,
+                exponentNight]
+                .compactMap { $0 }
+                .allSatisfy(ThemePack.paramValid)
+    }
+}
+
+/// One scene element: `type` picks a generic
+/// generator in the interpreter, `params`
+/// tunes it (geometry in pt, ratios, counts,
+/// press-action amounts; <name>Dark night
+/// variants), `mode` gates day/night (0/1/2,
+/// absent = element default), `colors` /
+/// `style` / `glyphs` carry element data
+/// (typeball characters), `children` compose
+/// groups. Unknown types are rejected at
+/// install so a typo'd pack never
+/// half-renders; a new element kind is the
+/// one thing that still needs an app build.
+struct ThemeElement: Codable, Equatable {
+    let type: String
+    var mode: Double? = nil
+    var params: [String: Double]? = nil
+    var colors: [String]? = nil
+    var style: String? = nil
+    var glyphs: [String]? = nil
+    var children: [ThemeElement]? = nil
+    /// Material table name for primitive /
+    /// group / typeball elements.
+    var material: String? = nil
+
+    static let knownTypes: Set<String> = [
+        // Compound generators (layout +
+        // press motion built from primitives).
+        "bandStrips", "keyLinks", "spaceGroups",
+        "snowPiles", "frostShards", "bulbGlow",
+        "flurry", "falling", "typeball",
+        // Raw composition for new themes.
+        "primitive", "group",
+    ]
+
+    var isValid: Bool {
+        Self.knownTypes.contains(type)
+            && ThemePack.paramsValid(params)
+            && (mode.map {
+                $0 == 0 || $0 == 1 || $0 == 2
+            } ?? true)
+            && (colors ?? []).allSatisfy {
+                ThemePack.rgb($0) != nil
+            }
+            && (colors?.count ?? 0) <= 16
+            && (glyphs?.count ?? 0) <= 128
+            && (children?.count ?? 0) <= 32
+            && (children ?? []).allSatisfy(\.isValid)
+            && (material.map {
+                ThemeStore.isValidID($0)
+            } ?? true)
+    }
+
+    func param(_ name: String,
+               _ fallback: Double) -> Double {
+        guard let v = params?[name],
+              ThemePack.paramValid(v)
+        else { return fallback }
+        return v
+    }
+
+    /// Day/night visibility; missing mode
+    /// keeps the element's built-in default.
+    func showsIn(dark: Bool,
+                 defaultMode: Double) -> Bool {
+        switch mode ?? defaultMode {
+        case 0: return !dark
+        case 1: return dark
+        default: return true
+        }
+    }
+}
+
+/// The generic scene description: which side
+/// of the caps it renders on, lighting,
+/// frame rate, instance ceiling, material
+/// table and element list. `layer` is
+/// "under" (behind caps), "over" (above
+/// caps) or "overDayUnderNight" (above by
+/// day, behind the glass at night).
+/// `probe` names the memory-probe lifecycle
+/// counters (log continuity per theme).
+/// Scene params: ambientDay/Night,
+/// keyDay/Night, fpsDay/fpsNight, ceiling,
+/// falling (0 forbids the falling-decor
+/// effect in this theme), suppress2D (1 =
+/// scene owns the 2D snow/glow it covers).
+struct ThemeSceneSpec: Codable, Equatable {
+    let layer: String
+    var probe: String? = nil
+    var params: [String: Double]? = nil
+    var materials: [ThemeMaterial]? = nil
+    var elements: [ThemeElement]
+
+    static let knownLayers: Set<String> = [
+        "under", "over", "overDayUnderNight",
+    ]
+    var isValid: Bool {
+        Self.knownLayers.contains(layer)
+            && ThemePack.paramsValid(params)
+            && (materials?.count ?? 0) <= 32
+            && (materials ?? []).allSatisfy(\.isValid)
+            && elements.count <= 32
+            && elements.allSatisfy(\.isValid)
+    }
+    func param(_ name: String,
+               _ fallback: Double) -> Double {
+        guard let v = params?[name],
+              ThemePack.paramValid(v)
+        else { return fallback }
+        return v
+    }
+    func element(_ type: String) -> ThemeElement? {
+        elements.first { $0.type == type }
+    }
+
+    /// Legacy typewriter mechanism as a scene:
+    /// band of flat strips + per-key stem/link
+    /// + space hinge groups, behind the caps,
+    /// falling decor forbidden. All geometry
+    /// numbers ride the pack params (the
+    /// interpreter defaults equal the built-in
+    /// values), so this spec is pure structure.
+    static var bandLinkage: ThemeSceneSpec {
+        ThemeSceneSpec(
+            layer: "under", probe: "typewriter3d",
+            params: ["falling": 0,
+                     "ambientDay": 0.48,
+                     "keyDay": 0.95,
+                     "ambientNight": 0.27,
+                     "keyNight": 1.18],
+            materials: [
+                ThemeMaterial(
+                    name: "strip", color: "rod",
+                    fallback: "#D9DBE0",
+                    fallbackDark: "#80858C",
+                    spec: 0.6, specNight: 0.7,
+                    exponent: 44,
+                    exponentNight: 56),
+                ThemeMaterial(
+                    name: "link", color: "metal",
+                    fallback: "#D9DBE0",
+                    fallbackDark: "#858890",
+                    spec: 0.65, specNight: 0.7,
+                    exponent: 48,
+                    exponentNight: 56),
+                ThemeMaterial(
+                    name: "plate", color: "rod",
+                    fallback: "#D9DBE0",
+                    fallbackDark: "#80858C",
+                    spec: 0.55, specNight: 0.65,
+                    exponent: 36,
+                    exponentNight: 44),
+                ThemeMaterial(
+                    name: "rivet", color: "rivet",
+                    fallback: "#D9DBE0",
+                    fallbackDark: "#858B94",
+                    spec: 0.95, specNight: 0.95,
+                    exponent: 80,
+                    exponentNight: 80),
+                ThemeMaterial(
+                    name: "highlight",
+                    color: "rodHighlight",
+                    fallback: "#BFC4CC8C",
+                    fallbackDark: "#ADB2BD80",
+                    spec: 0.4, specNight: 0.4,
+                    exponent: 24,
+                    exponentNight: 24),
+                ThemeMaterial(
+                    name: "edge", color: "rodEdge3D",
+                    fallback: "#8C8F96",
+                    fallbackDark: "#4D4F57",
+                    spec: 0.15, specNight: 0.15,
+                    exponent: 12,
+                    exponentNight: 12),
+                ThemeMaterial(
+                    name: "slot", color: "slot",
+                    fallback: "#424449",
+                    fallbackDark: "#141618",
+                    spec: 0, specNight: 0,
+                    exponent: 1, exponentNight: 1),
+                ThemeMaterial(
+                    name: "slotRim",
+                    color: "slotRim",
+                    fallback: "#61636980",
+                    fallbackDark: "#4042474C",
+                    spec: 0.3, specNight: 0.25,
+                    exponent: 40,
+                    exponentNight: 40),
+                ThemeMaterial(
+                    name: "shadow",
+                    fallback: "#0000002E",
+                    fallbackDark: "#00000038",
+                    spec: 0, specNight: 0,
+                    exponent: 1, exponentNight: 1),
+            ],
+            elements: [
+                ThemeElement(type: "bandStrips"),
+                ThemeElement(type: "keyLinks"),
+                ThemeElement(type: "spaceGroups"),
+            ])
+    }
+
+    /// Legacy Christmas decor as a scene:
+    /// seeded snow piles + frost shards by
+    /// day, per-key bulb glow at night, press
+    /// flurry; above caps by day, behind the
+    /// glass at night, instance ceiling 768.
+    /// Element params are copied from the
+    /// pack's decor entries so a legacy pack
+    /// keeps every tuned number.
+    static func pileGlow(
+        decor: [ThemeDecor]
+    ) -> ThemeSceneSpec {
+        func el(_ type: String,
+                from decorType: String
+        ) -> ThemeElement {
+            let d = decor.first {
+                $0.type == decorType
+            }
+            return ThemeElement(
+                type: type,
+                mode: d?.params?["mode"],
+                params: d?.params,
+                colors: d?.colors, style: d?.style)
+        }
+        return ThemeSceneSpec(
+            layer: "overDayUnderNight",
+            probe: "christmas3d",
+            params: ["ceiling": 768,
+                     "suppress2D": 1,
+                     "ambientDay": 0.72,
+                     "keyDay": 0.55,
+                     "ambientNight": 0.34,
+                     "keyNight": 0.85,
+                     "fpsDay": 30,
+                     "fpsNight": 60],
+            materials: [
+                ThemeMaterial(
+                    name: "snow", color: "snow",
+                    fallback: "#FFFFFF",
+                    spec: 1.4, exponent: 72),
+                ThemeMaterial(
+                    name: "particle",
+                    color: "particle",
+                    fallback: "#FFFFFF",
+                    spec: 0.9, exponent: 56),
+                ThemeMaterial(
+                    name: "melt", color: "melt",
+                    fallback: "#F0FAFFD9",
+                    spec: 1.6, exponent: 96),
+                ThemeMaterial(
+                    name: "snowShade",
+                    color: "snowShade",
+                    fallback: "#DBEBFF",
+                    spec: 0.9, exponent: 56),
+                ThemeMaterial(
+                    name: "flake", color: "flake",
+                    fallback: "#FFFFFF",
+                    fallbackDark: "#FFEED6",
+                    spec: 0.2, exponent: 10),
+                ThemeMaterial(
+                    name: "frost", color: "frost",
+                    fallback: "#C7E6FF",
+                    spec: 1.8, exponent: 120),
+                ThemeMaterial(
+                    name: "flakeShade",
+                    color: "flakeShade",
+                    fallback: "#B3CFF2",
+                    fallbackDark: "#D1BFA8",
+                    spec: 0.1, exponent: 8),
+            ],
+            elements: [
+                el("snowPiles", from: "snow"),
+                el("frostShards", from: "frost"),
+                el("bulbGlow", from: "bulb"),
+                el("flurry", from: "snow"),
+            ])
     }
 }
 
@@ -224,7 +629,7 @@ enum ThemeStore {
     static func builtInPack(id: String) -> ThemePack? {
         switch id {
         case "christmas":
-            return ThemePack(
+            var pack = ThemePack(
                 id: "christmas", name: "圣诞",
                 version: "2026.12.30.1",
                 subtitle: "积雪 · 彩灯 · 圣诞帽",
@@ -329,6 +734,12 @@ enum ThemeStore {
                                params: nil, colors: nil,
                                style: "christmas-tree"),
                 ])
+            pack.format = 2
+            pack.cap = ThemeCapSpec(
+                shape: "glass", params: nil)
+            pack.scene = .pileGlow(
+                decor: pack.decor ?? [])
+            return pack
         case "typewriter":
             // Built-in palette/params mirror the
             // renderer's hard-coded defaults
@@ -338,7 +749,7 @@ enum ThemeStore {
             // falling back to this pack renders
             // identically; a newer pushed pack
             // still wins via isCurrent.
-            return ThemePack(
+            var pack = ThemePack(
                 id: "typewriter", name: "复古打字机",
                 version: builtInTypewriterVersion,
                 subtitle: "圆键帽 · 连杆 · 日夜跟随系统",
@@ -453,6 +864,13 @@ enum ThemeStore {
                     "stripShadowAlphaDark": 0.22,
                 ],
                 decor: nil)
+            pack.format = 2
+            pack.cap = ThemeCapSpec(
+                shape: "round",
+                params: ["serif": 1,
+                         "deleteCapsule": 1])
+            pack.scene = .bandLinkage
+            return pack
         default:
             return nil
         }

@@ -681,10 +681,10 @@ extension KeyboardViewController {
         guard viewTreeBuilt else { return }
         func walk(_ view: UIView) {
             if let mechanism = view
-                as? TypewriterMechanismView {
+                as? ThemeUnderlayView {
                 mechanism.teardownForMemoryPressure()
             } else if let christmas = view
-                as? ChristmasSceneView {
+                as? ThemeOverlayView {
                 christmas.teardownForMemoryPressure()
             }
             view.subviews.forEach(walk)
