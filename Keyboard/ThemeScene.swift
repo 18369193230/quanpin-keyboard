@@ -1670,15 +1670,12 @@ final class ThemeSceneEngine {
     }
 
     /// Typeball (IBM Selectric): a sphere in
-    /// the top band carrying glyph discs;
-    /// pressing a key rotates/tilts the ball
-    /// so that key's glyph faces front, then
-    /// it strikes back and returns. Glyph
-    /// characters ride the pack (`glyphs`);
-    /// discs mark their positions (text
-    /// texture is a future renderer
-    /// capability, the format already carries
-    /// the characters).
+    /// the top band carrying real characters
+    /// (glyph atlas texture, one disc per
+    /// pack `glyphs` entry); pressing a key
+    /// rotates/tilts the ball so that key's
+    /// character faces front, then it
+    /// strikes back and returns.
     private func buildTypeball(
         _ element: ThemeElement
     ) {
@@ -1706,9 +1703,11 @@ final class ThemeSceneEngine {
                 * CGFloat(ep(element, "railWFrac", 0.8))),
             Float(ep(element, "railRadius", 2)))
         let glyphs = element.glyphs ?? []
+        renderer?.setGlyphAtlas(glyphs)
         let cols = max(Int(ep(element, "cols", 11)), 1)
         let glyphR = Float(ep(element, "glyphRadius", 2.6))
-        for (i, _) in glyphs.enumerated() {
+        for (i, ch) in glyphs.enumerated()
+        where !ch.isEmpty {
             let col = i % cols
             let row = i / cols
             let rows = max(
@@ -1725,9 +1724,12 @@ final class ThemeSceneEngine {
                 - gy * gy)
             disc.pos = SIMD3(
                 gx, gy,
-                gz > 0 ? gz.squareRoot() : 0)
+                (gz > 0 ? gz.squareRoot() : 0)
+                    + Float(ep(
+                        element, "glyphLift", 0.7)))
             disc.scale = SIMD3(glyphR, glyphR, 1)
-            disc.shade = .unlit
+            disc.shade = .glyph
+            disc.shadePhase = Float(i)
         }
         ballNode = ball
         ballElement = element

@@ -89,6 +89,12 @@ enum MetalShade: Float {
     // time twinkle. params.w carries
     // frame time + node phase.
     case wetSnow = 5
+    // Textured glyph disc: fragment samples
+    // the glyph atlas (cell index rides
+    // shadePhase) and tints by material
+    // colour (typeball characters, user
+    // 2027-01-02: discs were too abstract).
+    case glyph = 6
 }
 
 /// Minimal scene node: transform + optional
@@ -204,6 +210,9 @@ final class MetalSceneRenderer: NSObject {
     private let inFlightLock = NSLock()
     private var displayLink: CADisplayLink?
     private var firstFrameLogged = false
+    private var glyphTexture: MTLTexture?
+    private var glyphCols = 1
+    private var glyphRows = 1
     private var matColor: [Int: SIMD4<Float>] = [:]
     private var matParams: [Int: SIMD4<Float>] = [:]
     private var frameTime: CFTimeInterval = 0
@@ -308,6 +317,16 @@ final class MetalSceneRenderer: NSObject {
         } catch {
             return
         }
+        // 1x1 dummy so fragment texture(0)
+        // is bound even without glyphs.
+        let dummyDesc = MTLTextureDescriptor
+            .texture2DDescriptor(
+                pixelFormat: .rgba8Unorm,
+                width: 1, height: 1,
+                mipmapped: false)
+        dummyDesc.usage = .shaderRead
+        glyphTexture = device.makeTexture(
+            descriptor: dummyDesc)
         buildGeometryBuffers(device: device)
         instanceBuffer = device.makeBuffer(
             length: Self.maxInstances * 96,
@@ -343,6 +362,7 @@ final class MetalSceneRenderer: NSObject {
         queue = nil
         device = nil
         root.children = []
+        glyphTexture = nil
         matColor = [:]
         matParams = [:]
         isViable = false
@@ -372,6 +392,82 @@ final class MetalSceneRenderer: NSObject {
     ) {
         matColor[id] = color
         matParams[id] = SIMD4(specular, exponent, 0, 0)
+    }
+
+    /// Glyph atlas for shade .glyph nodes:
+    /// characters rendered once (white on
+    /// transparent, stroked for a raised
+    /// look) into one small texture; packs
+    /// declare `glyphs`, cell index is the
+    /// node's shadePhase. 64px cells, at
+    /// most 128 glyphs -> <=512x512 RGBA
+    /// (~1MB worst case, ~0.25MB typical).
+    func setGlyphAtlas(_ characters: [String]) {
+        guard let device, !characters.isEmpty
+        else { return }
+        let cell = 64
+        glyphCols = max(Int(
+            Double(characters.count)
+                .squareRoot().rounded(.up)), 1)
+        glyphRows = (characters.count
+            + glyphCols - 1) / glyphCols
+        let w = glyphCols * cell
+        let h = glyphRows * cell
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = 1
+        fmt.opaque = false
+        let image = UIGraphicsImageRenderer(
+            size: CGSize(width: w, height: h),
+            format: fmt).image { _ in
+            let font = UIFont(
+                name: "Georgia-Bold", size: 42)
+                ?? UIFont.boldSystemFont(ofSize: 42)
+            let para = NSMutableParagraphStyle()
+            para.alignment = .center
+            for (i, ch) in characters.enumerated()
+            where !ch.isEmpty {
+                let rect = CGRect(
+                    x: (i % glyphCols) * cell,
+                    y: (i / glyphCols) * cell + 8,
+                    width: cell, height: cell)
+                let attrs: [NSAttributedString.Key:
+                    Any] = [
+                    .font: font,
+                    .paragraphStyle: para,
+                    .foregroundColor: UIColor.white,
+                    .strokeColor: UIColor.white,
+                    .strokeWidth: -6,
+                ]
+                (ch as NSString).draw(
+                    in: rect, withAttributes: attrs)
+            }
+        }
+        guard let cg = image.cgImage else { return }
+        let desc = MTLTextureDescriptor
+            .texture2DDescriptor(
+                pixelFormat: .rgba8Unorm,
+                width: w, height: h,
+                mipmapped: false)
+        desc.usage = .shaderRead
+        guard let tex = device.makeTexture(
+            descriptor: desc) else { return }
+        var pixels = [UInt8](
+            repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(
+            data: &pixels, width: w, height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo
+                .premultipliedLast.rawValue)
+        else { return }
+        ctx.draw(cg, in: CGRect(
+            x: 0, y: 0, width: w, height: h))
+        tex.replace(
+            region: MTLRegionMake2D(0, 0, w, h),
+            mipmapLevel: 0, withBytes: pixels,
+            bytesPerRow: w * 4)
+        glyphTexture = tex
     }
 
     func requestFrame() {
@@ -445,6 +541,7 @@ final class MetalSceneRenderer: NSObject {
         var lightDir: SIMD4<Float>
         var fillDir: SIMD4<Float>
         var camPos: SIMD4<Float>
+        var glyphAtlas: SIMD4<Float>
     }
 
     private func nodeMatrix(_ node: MetalNode)
@@ -477,8 +574,9 @@ final class MetalSceneRenderer: NSObject {
             var params = matParams[node.mat]
                 ?? SIMD4(0, 1, 0, 0)
             params.z = node.shade.rawValue
-            params.w = Float(frameTime)
-                + node.shadePhase
+            params.w = node.shade == .glyph
+                ? node.shadePhase
+                : Float(frameTime) + node.shadePhase
             flat.append((geo, Instance(
                 model: world, color: color,
                 params: params)))
@@ -617,13 +715,18 @@ final class MetalSceneRenderer: NSObject {
                 0.26),
             camPos: SIMD4(
                 0, worldH * 0.045, camDist,
-                ambient))
+                ambient),
+            glyphAtlas: SIMD4(
+                Float(glyphCols), Float(glyphRows),
+                0, 0))
         enc.setVertexBytes(
             &uniforms, length: MemoryLayout<Uniforms>
                 .stride, index: 2)
         enc.setFragmentBytes(
             &uniforms, length: MemoryLayout<Uniforms>
                 .stride, index: 2)
+        enc.setFragmentTexture(
+            glyphTexture, index: 0)
         for (geo, byteOffset, count) in draws {
             guard let vb = vertexBuffers[geo],
                   let ib = indexBuffers[geo],
@@ -839,6 +942,7 @@ final class MetalSceneRenderer: NSObject {
         float4 lightDir;
         float4 fillDir;
         float4 camPos;
+        float4 glyphAtlas;
     };
     struct VertexOut {
         float4 clip [[position]];
@@ -874,9 +978,38 @@ final class MetalSceneRenderer: NSObject {
 
     fragment float4 twFragment(
         VertexOut in [[stage_in]],
-        constant Uniforms &u [[buffer(2)]])
+        constant Uniforms &u [[buffer(2)]],
+        texture2d<float> glyphTex
+            [[texture(0)]])
     {
         float alpha = in.color.a;
+        if (in.params.z > 5.5) {
+            // Glyph disc: sample the atlas cell
+            // (index in params.w), tint by
+            // material colour, shade lightly by
+            // facing so characters wrap the
+            // ball instead of floating flat.
+            constexpr sampler s(
+                filter::linear,
+                address::clamp_to_edge);
+            float cols = max(u.glyphAtlas.x, 1.0);
+            float rows = max(u.glyphAtlas.y, 1.0);
+            float idx = floor(in.params.w + 0.5);
+            float2 cell = float2(
+                fmod(idx, cols), floor(idx / cols));
+            float2 uv = (cell + float2(
+                in.localPos.x * 0.5 + 0.5,
+                0.5 - in.localPos.y * 0.5))
+                / float2(cols, rows);
+            float a = alpha
+                * glyphTex.sample(s, uv).a;
+            float3 n = normalize(in.normal);
+            float face = 0.55 + 0.45 * max(
+                dot(n, normalize(
+                    u.lightDir.xyz)), 0.0);
+            return float4(
+                in.color.rgb * face * a, a);
+        }
         if (in.params.z > 4.5) {
             // Wet melting snow: diffuse clamped
             // near white (never grey), strong

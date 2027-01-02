@@ -404,5 +404,10 @@ final class ThemeTests: XCTestCase {
             .element("typeball")
         XCTAssertEqual(ball?.glyphs?.count, 36)
         XCTAssertEqual(ball?.param("radius", 0), 26)
+        // Glyph atlas capability: characters
+        // ride the pack (incl. blank cells),
+        // renderer textures them generically.
+        XCTAssertTrue(
+            ball?.glyphs?.contains("Q") ?? false)
     }
 }

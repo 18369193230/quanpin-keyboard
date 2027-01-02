@@ -25,6 +25,7 @@ struct Uniforms {
     float4 lightDir;
     float4 fillDir;
     float4 camPos;
+    float4 glyphAtlas;
 };
 struct VertexOut {
     float4 clip [[position]];
@@ -60,9 +61,37 @@ vertex VertexOut twVertex(
 
 fragment float4 twFragment(
     VertexOut in [[stage_in]],
-    constant Uniforms &u [[buffer(2)]])
+    constant Uniforms &u [[buffer(2)]],
+    texture2d<float> glyphTex [[texture(0)]])
 {
     float alpha = in.color.a;
+    if (in.params.z > 5.5) {
+        // Glyph disc: sample the atlas cell
+        // (index in params.w), tint by
+        // material colour, shade lightly by
+        // facing so characters wrap the
+        // ball instead of floating flat.
+        constexpr sampler s(
+            filter::linear,
+            address::clamp_to_edge);
+        float cols = max(u.glyphAtlas.x, 1.0);
+        float rows = max(u.glyphAtlas.y, 1.0);
+        float idx = floor(in.params.w + 0.5);
+        float2 cell = float2(
+            fmod(idx, cols), floor(idx / cols));
+        float2 uv = (cell + float2(
+            in.localPos.x * 0.5 + 0.5,
+            0.5 - in.localPos.y * 0.5))
+            / float2(cols, rows);
+        float a = alpha
+            * glyphTex.sample(s, uv).a;
+        float3 n = normalize(in.normal);
+        float face = 0.55 + 0.45 * max(
+            dot(n, normalize(u.lightDir.xyz)),
+            0.0);
+        return float4(
+            in.color.rgb * face * a, a);
+    }
     if (in.params.z > 4.5) {
         // Wet melting snow: diffuse clamped
         // near white (never grey), strong

@@ -41,7 +41,7 @@ App 里只有一个通用解释器（`Keyboard/ThemeScene.swift`）+ 共享 Meta
 }
 ```
 
-完整球头草案见 `docs/examples/selectric.json`（未上服务器；单测 `testSelectricDraft_expressible` 保证格式可表达）。
+完整球头草案见 `docs/examples/selectric.json`（单测 `testSelectricDraft_expressible` 保证格式可表达）。
 
 ### 兼容规则（旧包/旧 App）
 
@@ -91,7 +91,7 @@ cap params：capCorner、capInsetX/Y（square）、serif（衬线字形）、del
 | `bulbGlow` | 每键彩灯光晕+整键点光源泛光（种子色相、暗玻璃静止），邻键朝源侧受光溢洒 | bulbInset/halo*/glow*/spill*/washMix、glowDuration |
 | `flurry` | 按下键内飘雪（白天；无雪键全量、有雪键轻量） | flurryBareCount/flurrySnowCount |
 | `falling` | 飘落效果（App 开关控制、样式由用户设置；scene params falling=0 的主题禁用） | — |
-| `typeball` | 球头：球体+字符盘+横杆，按键转/倾到对应字符朝前并撞击回弹 | radius/x/y/dz、cols、glyphRadius、tiltRange/spinRange、strikeBack/strikeDrop、pressDuration/releaseDuration、rail*；字符在 `glyphs` |
+| `typeball` | 球头：球体+真实字符纹理（glyphs 图集）+横杆，按键转/倾到对应字符朝前并撞击回弹 | radius/x/y/dz、cols、glyphRadius、tiltRange/spinRange、strikeBack/strikeDrop、pressDuration/releaseDuration、rail*；字符在 `glyphs` |
 
 原始组合（新主题自由拼装）：
 
