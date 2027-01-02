@@ -637,7 +637,7 @@ final class ThemeCapLayer: CAShapeLayer {
         let height = min(
             bounds.height + capExtra,
             KeyStyle.param("capHeight", 40))
-        let rect: CGRect
+        var rect: CGRect
         let square = KeyStyle.capSpec.shape
             == "square"
         if square {
@@ -664,7 +664,7 @@ final class ThemeCapLayer: CAShapeLayer {
         }
         // Row stagger shifts the drawn cap
         // only; the cell (touch) stays put.
-        let rect = rect.offsetBy(dx: dx, dy: 0)
+        rect = rect.offsetBy(dx: dx, dy: 0)
         capRect = rect
         // Round caps are capsules (radius =
         // half height); square caps take the
