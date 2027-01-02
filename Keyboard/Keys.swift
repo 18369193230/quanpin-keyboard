@@ -3962,16 +3962,30 @@ enum ThemeDecorRenderer {
     /// Expand-icon variant image (christmas tree),
     /// drawn once and cached by the caller.
     private static var cachedTreeIcon: UIImage?
+    private static var cachedTreeWidth: CGFloat = 0
     static func expandIconImage(
         style: String?
     ) -> UIImage? {
         guard style == "christmas-tree" else {
             return nil
         }
-        if let cachedTreeIcon { return cachedTreeIcon }
-        let size = CGSize(width: 24, height: 28)
+        // Width from the pack (expandIcon decor
+        // "size", default 24) so resizing the
+        // tree is a pack push, not a package
+        // (user 2027-01-02: smaller).
+        let width = CGFloat(
+            KeyStyle.decor("expandIcon")?
+                .param("size", 24) ?? 24)
+        if let cachedTreeIcon,
+           cachedTreeWidth == width {
+            return cachedTreeIcon
+        }
+        let size = CGSize(
+            width: width, height: width * 28 / 24)
         let image = UIGraphicsImageRenderer(
-            size: size).image { _ in
+            size: size).image { ctx in
+            ctx.cgContext.scaleBy(
+                x: width / 24, y: width / 24)
             let green = UIColor(
                 red: 0.15, green: 0.45,
                 blue: 0.25, alpha: 1)
@@ -4007,6 +4021,7 @@ enum ThemeDecorRenderer {
             }
         }.withRenderingMode(.alwaysOriginal)
         cachedTreeIcon = image
+        cachedTreeWidth = width
         return image
     }
 
