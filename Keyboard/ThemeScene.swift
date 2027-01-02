@@ -2177,14 +2177,18 @@ final class ThemeSceneEngine {
             }
             let from = ballFrom
             let target = ballTarget
-            let strikeFrom = ballK
+            // Rotation and strike are separate
+            // anims: a fast tap releases before
+            // the ball finishes turning, and the
+            // release must not cancel the turn
+            // mid-flight (shared tag froze the
+            // ball behind the letters).
             animate(tag: "ball", from: 0,
                     pressed: true,
                     duration: ep(
                         element, "pressDuration",
                         0.12)) { [weak self] k in
-                guard let self,
-                      let ball = self.ballNode
+                guard let ball = self?.ballNode
                 else { return }
                 ball.eulerX = Float(
                     from.x + (target.x - from.x) * k)
@@ -2192,8 +2196,16 @@ final class ThemeSceneEngine {
                     from.y + (target.y - from.y) * k)
                 ball.eulerZ = Float(
                     from.z + (target.z - from.z) * k)
-                self.ballK = strikeFrom
-                    + (1 - strikeFrom) * k
+            }
+            animate(tag: "ballStrike", from: ballK,
+                    pressed: true,
+                    duration: ep(
+                        element, "pressDuration",
+                        0.12)) { [weak self] k in
+                guard let self,
+                      self.ballNode != nil
+                else { return }
+                self.ballK = k
                 self.applyBallStrike(element)
             }
         } else {
@@ -2201,7 +2213,7 @@ final class ThemeSceneEngine {
             // stays rotated to the last letter
             // (Selectric behaviour; returning to
             // centre every key is the jitter).
-            animate(tag: "ball", from: ballK,
+            animate(tag: "ballStrike", from: ballK,
                     pressed: false,
                     duration: ep(
                         element, "releaseDuration",
@@ -2255,13 +2267,24 @@ final class ThemeSceneEngine {
         } else {
             // Advance after the strike so the
             // glyph prints directly under the
-            // ball before it moves on.
+            // ball before it moves on. When the
+            // carriage is already behind (fast
+            // typing re-armed the delay every
+            // key and it never moved), skip the
+            // delay and catch up now; the fixed
+            // duration over a longer distance
+            // is the speed-up.
+            let caughtUp = abs(
+                carriageX - carriageTargetX(
+                    element, col: carriageCol)) < 1
             moveCarriage(
                 element, col: carriageCol + 1,
                 duration: ep(
                     element, "travelDuration", 0.16),
-                delay: ep(
-                    element, "pressDuration", 0.12))
+                delay: caughtUp
+                    ? ep(element, "pressDuration",
+                         0.12)
+                    : 0)
         }
     }
 
